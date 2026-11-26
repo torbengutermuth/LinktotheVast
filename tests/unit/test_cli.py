@@ -1,0 +1,87 @@
+"""CLI wiring: download → load → status, without network access."""
+
+import json
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from bioactivity_linker.cli import app
+from bioactivity_linker.ingestion.http import RetryPolicy, make_client
+from bioactivity_linker.ingestion.sources import chembl
+from bioactivity_linker.ingestion.sources.pdb import download as pdb_download
+
+runner = CliRunner()
+
+
+def test_help():
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    assert "download" in result.output and "load" in result.output
+
+
+def test_pdb_download_load_status(tmp_path, monkeypatch, pdb_transport):
+    monkeypatch.setattr(pdb_download, "make_client",
+                        lambda: make_client(transport=pdb_transport))
+    data_dir = str(tmp_path)
+
+    result = runner.invoke(app, ["download", "pdb", "--data-dir", data_dir, "--release", "r1",
+                                 "--no-progress"])
+    assert result.exit_code == 0, result.output
+    assert "ligands: complete" in result.output
+
+    result = runner.invoke(app, ["load", "pdb", "--data-dir", data_dir])
+    assert result.exit_code == 0, result.output
+    assert "ligand_instances:" in result.output
+    assert (tmp_path / "pdb" / "r1" / "pdb.sqlite").is_file()
+
+    result = runner.invoke(app, ["status", "--data-dir", data_dir])
+    assert result.exit_code == 0
+    assert "pdb r1: complete" in result.output
+    assert "database: complete" in result.output
+
+
+def test_pdb_download_exits_nonzero_when_incomplete(tmp_path, monkeypatch):
+    import httpx
+
+    failing = httpx.MockTransport(lambda request: httpx.Response(
+        200, json=["1ABC"]) if request.method == "GET" else httpx.Response(500))
+    monkeypatch.setattr(pdb_download, "make_client", lambda: make_client(transport=failing))
+    monkeypatch.setattr(
+        "bioactivity_linker.ingestion.sources.pdb.ligands.GRAPHQL_RETRY",
+        RetryPolicy(attempts=1, sleep=lambda _s: None),
+    )
+    result = runner.invoke(app, ["download", "pdb", "--data-dir", str(tmp_path), "--release",
+                                 "r1", "--part", "ligands", "--no-progress"])
+    assert result.exit_code == 1
+    assert "1 entries failed" in result.output
+
+
+def test_load_without_download_fails(tmp_path):
+    result = runner.invoke(app, ["load", "pdb", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1
+
+
+def test_chembl_command_uses_data_dir(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(data_dir, version, *, keep_archive, progress):
+        seen.update(data_dir=data_dir, version=version, keep_archive=keep_archive)
+        return chembl.ChemblRelease("37", Path(data_dir) / "chembl" / "37",
+                                    Path(data_dir) / "chembl" / "37" / "chembl_37.db")
+
+    monkeypatch.setattr(chembl, "download_chembl", fake)
+    result = runner.invoke(app, ["download", "chembl", "--data-dir", str(tmp_path),
+                                 "--version", "37", "--keep-archive"])
+    assert result.exit_code == 0, result.output
+    assert seen == {"data_dir": tmp_path, "version": "37", "keep_archive": True}
+
+
+def test_data_dir_defaults_to_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "from-env"))
+    (tmp_path / "from-env" / "chembl" / "37").mkdir(parents=True)
+    (tmp_path / "from-env" / "chembl" / "37" / "manifest.json").write_text(json.dumps(
+        {"source": "chembl", "release": "37", "complete": True,
+         "items": {"sqlite": {"status": "complete"}}}))
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0
+    assert "chembl 37: complete" in result.output

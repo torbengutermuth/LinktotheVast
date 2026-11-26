@@ -25,8 +25,10 @@ downloaded by script. See
 
 - **raw**: downloaded files under `DATA_DIR`, keyed by source and release,
   with checksums. Never modified after download.
-- **staging**: one PostgreSQL schema per source, bulk-loaded with `COPY`. ChEMBL
-  can be restored from its PostgreSQL dump into its own schema.
+- **staging**: source data in queryable form. For now this is SQLite: the
+  official ChEMBL SQLite release, and `pdb.sqlite` built from the PDB downloads
+  (decision D6a). The target is one PostgreSQL schema per source, with ChEMBL
+  restored from its PostgreSQL dump.
 - **core**: source records, registered molecules, unique sequences, targets,
   and activity and structure entries (see [`data-model.md`](data-model.md)).
 - **derived**: molecule links, BLAST alignments, target links, and entry

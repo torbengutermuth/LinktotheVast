@@ -7,9 +7,10 @@ registered and linked to each other, targets are linked through BLAST sequence
 comparison, and an activity entry is linked to a structure entry when both
 their molecules and their targets are linked.
 
-The project is at the **scaffolding stage**: the repository layout and intended
-responsibilities are in place, but ingestion, registration, linking, and the
-database schema are not implemented yet. Decisions and open questions are
+The project is at an **early stage**: downloading PDB and ChEMBL data is
+implemented and tested (see [Downloading data](#downloading-data)).
+Registration, sequence comparison, linking, and the core database schema are
+not implemented yet. Decisions and open questions are
 tracked in [`docs/decisions.md`](docs/decisions.md).
 
 ## Linking model
@@ -105,13 +106,14 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 
 ## Roadmap
 
-1. Answer the open questions in [`docs/decisions.md`](docs/decisions.md)
+1. ~~Download infrastructure for PDB and ChEMBL~~ (done).
+2. Answer the open questions in [`docs/decisions.md`](docs/decisions.md)
    (review of the flagged unwanted-ligand codes, experimental methods).
-2. **Vertical slice:** PDB + ChEMBL for one target family (for example,
+3. **Vertical slice:** PDB + ChEMBL for one target family (for example,
    kinases or aminergic GPCRs), end to end, against a small committed fixture
    set.
-3. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
-4. Scale to full releases (bulk loading, indexing, run management).
+4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
+5. Move staging data into PostgreSQL and scale to full releases.
 
 ## Local development
 
@@ -120,23 +122,46 @@ Install [uv](https://docs.astral.sh/uv/), then from the repository root:
 ```bash
 cp .env.example .env
 uv sync
-docker compose up -d postgres
-uv run pytest
+uv run pytest                 # offline unit tests
+uv run pytest -m network      # live checks against RCSB, wwPDB and EBI
 ```
 
-The Compose file starts a local PostgreSQL 16 instance and persists its data in
-a named Docker volume. `.env.example` contains development-only credentials;
-change them for your local setup and do not commit `.env`. Downloaded source
-files go under `DATA_DIR` (default `./data`, ignored by git). The schema and
-migrations have not been implemented yet. Once they are added, setup will also
-include a database migration command.
+Downloaded source files go under `DATA_DIR` (default `./data`, ignored by
+git). `.env.example` also contains development-only PostgreSQL credentials for
+`compose.yaml`. Change them for your local setup and do not commit `.env`.
 
 BLAST+ is an external program and is not installed by `uv`. Install it
 separately (for example, from your system package manager or bioconda).
 
-Run the project command with `uv run bioactivity-linker --help`. At this stage
-it is only a CLI entry point scaffold; no ingestion or linking commands are
-available yet.
+## Downloading data
+
+```bash
+uv run bioactivity-linker download pdb      # CCD, SEQRES, ligand placements
+uv run bioactivity-linker load pdb          # build DATA_DIR/pdb/<release>/pdb.sqlite
+uv run bioactivity-linker download chembl   # latest ChEMBL as SQLite
+uv run bioactivity-linker status            # what is downloaded and complete
+```
+
+Every command can be interrupted and re-run: finished parts are skipped, and
+partial files are resumed or discarded, never treated as complete. Each
+release has a `manifest.json` with URLs, sizes, SHA-256 checksums, and the
+status of each part.
+
+| Source | What is downloaded | Where |
+| --- | --- | --- |
+| PDB | Chemical Component Dictionary (`components.cif.gz`) | `DATA_DIR/pdb/<date>/` |
+| PDB | SEQRES sequences of all chains (`pdb_seqres.txt.gz`) | same |
+| PDB | Per entry, via the RCSB GraphQL API: ligand instances and positions (`resid_chain`), neighbouring polymer residues and chains, covalent links, chain IDs, method, resolution, citation | same, `ligands/batch_*.json.gz` |
+| ChEMBL | Official SQLite release, via `chembl-downloader`, SHA-256 verified | `DATA_DIR/chembl/<version>/` |
+
+PDB coordinate files are **not** downloaded. `load pdb` turns a PDB release
+into SQLite tables (`ccd_components`, `seqres`, `ligand_instances`,
+`ligand_chain_contacts`, …); see
+[`ingestion/README.md`](src/bioactivity_linker/ingestion/README.md) for the
+table list and example queries.
+
+ChEMBL is stored as SQLite for now because no PostgreSQL server is running
+locally yet. Run `uv run bioactivity-linker --help` for all options.
 
 ## Repository layout
 
@@ -145,10 +170,13 @@ available yet.
 ├── docs/                         Architecture, data model, decisions
 ├── migrations/                   Database migration area (planned)
 ├── src/bioactivity_linker/
-│   ├── db/                       PostgreSQL access and schema
+│   ├── cli.py                    Command-line interface
+│   ├── config.py                 Settings (DATA_DIR)
+│   ├── resources/                Unwanted-ligand list
+│   ├── db/                       PostgreSQL access and schema (planned)
 │   ├── ingestion/sources/        Source adapters
 │   ├── molecules/                Registration and molecule linking
 │   ├── sequences/                BLAST comparison and target linking
 │   └── linking/                  Structure/activity entry linking
-└── tests/                        Automated tests
+└── tests/                        Unit tests, live integration tests, fixtures
 ```

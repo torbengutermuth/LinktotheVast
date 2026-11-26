@@ -26,9 +26,12 @@ Details:
   `activity_entries` in [`data-model.md`](data-model.md)).
 - **Structure entry targets [Q3]:** the target is **all protein chains** of the PDB entry.
   For each ligand instance, the chains close to it are recorded separately.
-  *Proposed:* store the minimum heavy-atom distance per (ligand instance,
-  chain). A chain counts as close within 5 Å; the cutoff can change without
-  recomputation.
+  *Implemented:* coordinate files are not downloaded. Instead, closeness comes
+  from RCSB's precomputed neighbours (`rcsb_target_neighbors`): one row per
+  polymer residue within about 5 Å of the ligand, with the closest atom pair.
+  For each (ligand instance, chain) the minimum distance and the number of
+  neighbouring residues are stored (`ligand_chain_contacts`). Cutoffs up to
+  5 Å can be applied in queries. Larger cutoffs would need coordinates.
 - **One entry per ligand molecule** *(Proposed):* each structure has one structure entry per distinct registered ligand
   molecule. Several copies of the same ligand in one PDB entry belong to a single
   structure entry, which keeps the list of ligand instances.
@@ -116,6 +119,18 @@ until they have been decided (Q10).
 - ligand chemistry comes from the Chemical Component Dictionary (CCD);
 - covalently bound ligands are included and flagged;
 - peptide and oligosaccharide ligands are excluded at first.
+
+### D6a. Staging storage: Accepted for now
+
+No PostgreSQL server is available locally yet, so downloaded data is staged in
+SQLite:
+
+- ChEMBL as the official SQLite release (`DATA_DIR/chembl/<version>/`);
+- PDB as `pdb.sqlite`, built by `bioactivity-linker load pdb`.
+
+The PDB loader uses SQLAlchemy and already accepts a PostgreSQL URL
+(`--database-url`). ChEMBL will be restored from its PostgreSQL dump once a
+server is running.
 
 ### D6. Persistence: Proposed
 
