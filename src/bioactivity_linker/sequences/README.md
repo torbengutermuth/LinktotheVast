@@ -1,10 +1,27 @@
-# Sequence matching
+# Sequences and target linking
 
-This package will compare entries in the normalized `sequences` table and
-persist queryable alignments and residue-level differences. BLAST and MMseqs2
-are candidate search engines; selection, parameters, and executable versions
-should be recorded with each run. Expected alignment evidence includes
-identity, coverage, coordinates, score, and mutations/substitutions.
+This package compares all sequences with BLAST and links targets. See decision
+D3 in
+[`../../../docs/decisions.md`](../../../docs/decisions.md).
 
-`matching.py` is currently a placeholder. The search engine and the meaning of
-“match” thresholds have not yet been selected.
+## Planned responsibilities
+
+1. **Deduplicate** identical amino-acid sequences from all targets so each
+   one is stored once.
+2. **BLAST all-against-all:** build a BLAST database of the unique sequences
+   and run `blastp` with every sequence as a query. Store hits with identity,
+   alignment length, coverage of both sequences, mismatches, gaps, E-value, and
+   bit score.
+3. **Link targets:** two targets are linked if at least one sequence pair
+   passes the identity rule: ≥ 90 % identity on the best HSP, the alignment
+   covers ≥ 70 % of the shorter sequence, and E-value ≤ 1e-10. Sequences
+   shorter than 30 residues are not BLASTed.
+4. **Keep all links:** each target link records the best identity and how many
+   sequences of each target are linked. Choosing the best match among several
+   linked targets is a later step.
+
+BLAST+ is an external program and must be installed separately (system
+package, bioconda, or a container). Record its version and parameters with
+each run.
+
+`matching.py` is currently a placeholder.

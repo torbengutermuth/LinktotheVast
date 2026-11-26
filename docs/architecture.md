@@ -1,65 +1,99 @@
 # Architecture and data flow
 
-The project is organized as four pipeline components over one PostgreSQL-backed
-normalized data store. Components should be independently runnable and
-repeatable: source records retain their origin, and derived results should be
-traceable to the inputs and tool/configuration that produced them.
+The project links **activity entries** to **structure entries** (see the
+linking model in the [README](../README.md#linking-model)). Pipeline
+components run over one PostgreSQL data store. Each component is
+independently runnable and repeatable: source records keep their origin, and
+derived results are traceable to the inputs, tools, and configuration that
+produced them. Decisions and open questions are in
+[`decisions.md`](decisions.md).
 
-## 1. Ingestion
+## Data sources
 
-`src/bioactivity_linker/ingestion/` owns acquisition and source-specific
-parsing/transformations. Each source adapter handles its own release/download
-process, source formats, and mapping to the shared entities. Initial adapters
-are planned for:
+| Source | Produces |
+| --- | --- |
+| **PDB** (+ Chemical Component Dictionary) | Structure entries: ligands, chains, entity sequences, citations |
+| **ChEMBL** | Activity entries: molecules, measurements, assays, documents, target sequences |
+| **BindingDB** | Activity entries: molecules, measurements, target sequences, DOIs |
+| **PDBbind** | Both activity and structure entries; its own pairs are the validation set |
 
-- **PDBBind** — complex structures and associated binding-affinity records.
-- **ChEMBL** — activities, assays, targets, and compounds.
-- **PDB** — structures, chains, polymer sequences, and ligand identifiers.
-- **BindingDB** — binding measurements, targets/sequences, and compounds.
+Licensing and acquisition differ per source; PDBbind in particular cannot be
+downloaded by script. See
+[`../src/bioactivity_linker/ingestion/README.md`](../src/bioactivity_linker/ingestion/README.md).
 
-Ingestion should preserve source record IDs, source release/version, units, and
-raw measurement context rather than silently collapsing records that happen
-to look equivalent.
+## Storage layers
 
-## 2. Molecule registry
+- **raw**: downloaded files under `DATA_DIR`, keyed by source and release,
+  with checksums. Never modified after download.
+- **staging**: one PostgreSQL schema per source, bulk-loaded with `COPY`. ChEMBL
+  can be restored from its PostgreSQL dump into its own schema.
+- **core**: source records, registered molecules, unique sequences, targets,
+  and activity and structure entries (see [`data-model.md`](data-model.md)).
+- **derived**: molecule links, BLAST alignments, target links, and entry
+  links, each tagged with the `pipeline_run` that produced it.
 
-`src/bioactivity_linker/molecules/` reads molecule records and uses RDKit to
-standardize structures and assign stable registry identities. It should retain
-both the submitted structure and standardized representation. A relationship
-table should describe exact identity separately from partial/substructure
-relationships, including the method and evidence used to establish each one.
+## Components
 
-## 3. Sequence matching
+### 1. Ingestion
 
-`src/bioactivity_linker/sequences/` compares sequences in the normalized
-sequence table. BLAST and MMseqs2 are candidate engines; they are external
-programs rather than Python libraries, so the implementation should make the
-selected executable, parameters, and version explicit. Persist alignments and
-their identity, coverage, coordinates, and mutation/substitution details so
-results can be inspected without rerunning the search.
+`src/bioactivity_linker/ingestion/` handles acquisition and source-specific
+parsing. Each adapter implements three idempotent steps, keyed by source
+release:
 
-## 4. Structure/activity linker
+1. `fetch`: download raw files.
+2. `transform`: parse them into staging rows.
+3. `load`: COPY and SQL into core.
 
-`src/bioactivity_linker/linking/` combines PDB structure/chain records,
-sequence alignments, molecule registrations, and activity provenance to
-produce explicit links to PDBBind, ChEMBL, and BindingDB records. A link should
-record whether a match exists and expose its supporting evidence: sequence
-identity/coverage and molecule relation (identical, related, or unmatched),
-along with source IDs and the matching run/version. Keep the individual
-evidence dimensions queryable; avoid hiding them in a single opaque score.
+Adapters create source molecules, target sequences, and activity or structure
+entries. The PDB adapter skips ligands on the unwanted-ligand list (D5) and
+records ligand–chain distances. They keep source record IDs, release, units, and raw measurement
+context.
+
+### 2. Molecule registry and molecule linking
+
+`src/bioactivity_linker/molecules/` standardizes source molecules and assigns
+registry molecules. It computes per-molecule keys (structure, parent,
+constitution, stereo, scaffold) and derives molecule links of the types in
+decision D2 by joining on those keys. Structure logic is pure Python over RDKit
+objects; a thin layer handles persistence.
+
+### 3. Sequences and target linking
+
+`src/bioactivity_linker/sequences/`:
+
+1. Deduplicates sequences.
+2. Runs BLAST all-against-all over the unique sequences and stores the
+   alignments.
+3. Links targets that share at least one sequence pair passing the identity
+   rule (D3), recording the number of linked sequences on each side.
+
+The BLAST+ version and parameters are recorded per run.
+
+### 4. Entry linking
+
+`src/bioactivity_linker/linking/` joins structure entries and activity
+entries through molecule links **and** target links, and records the
+evidence from both (D4).
 
 ## Data flow
 
 ```text
-PDBBind ─┐
-ChEMBL ──┼─> source adapters ─> normalized PostgreSQL entities
-PDB ─────┤                          │
-BindingDB┘                          ├─> RDKit molecule registry/results
-                                    ├─> sequence alignment/results
-                                    └─> structure/activity links + evidence
+PDB/CCD, PDBbind ──────> structure entries ─┐
+ChEMBL, BindingDB, PDBbind > activity entries ┤
+                                              │
+              molecules ──> registry ──> molecule links ─┐
+              sequences ──> BLAST ────> target links ────┤
+                                                         │
+             entry links (molecule link AND target link) ─> validation vs PDBbind
 ```
 
-Suggested implementation boundaries are reflected in the `src/` package.
-Keep database access and shared entity definitions under `db/`; pipeline
-components should depend on those shared interfaces rather than on one
-another's internal parsing code.
+Molecule linking and target linking do not depend on each other. Entry
+linking depends on both.
+
+## Boundaries
+
+Database access and shared entity definitions live under `db/`. Pipeline
+components depend on those shared interfaces, not on one another's parsing
+code. Scientific logic (standardization, key computation, BLAST output
+parsing, link rules) is kept free of database I/O so it can be unit tested on
+small inputs.

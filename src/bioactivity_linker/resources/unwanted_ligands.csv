@@ -1,0 +1,208 @@
+het_code,categories,ccd_name,ccd_type,status,note,source
+1PE,Precipitating_Agents,PENTAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+2PE,Precipitating_Agents,NONAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+3CO,Ions,COBALT (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+3PE,Precipitating_Agents,"1,2-Distearoyl-sn-glycerophosphoethanolamine",non-polymer,review,"CCD 3PE is a phospholipid (DSPE), not a PEG",ActivityFinder SI Table S3
+4MO,Ions,MOLYBDENUM(IV) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+4PE,Precipitating_Agents,"3-(2-DEOXY-5-O-PHOSPHONO-BETA-D-ERYTHRO-PENTOFURANOSYL)-6-METHYL-3H-PYRROLO[2,3-D]PYRIMIDIN-2-OL",DNA linking,review,"CCD 4PE is a modified DNA nucleotide, not a PEG",ActivityFinder SI Table S3
+6MO,Ions,MOLYBDENUM(VI) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+ACE,Organic_Solvents_And_Additives,ACETYL GROUP,non-polymer,exclude,,ActivityFinder SI Table S3
+ACN,Cryoprotectants;Precipitating_Agents;Organic_Solvents_And_Additives,ACETONE,non-polymer,exclude,,ActivityFinder SI Table S3
+ACO,Organic_Solvents_And_Additives,ACETYL COENZYME *A,non-polymer,review,CCD ACO is acetyl coenzyme A,ActivityFinder SI Table S3
+ACT,Precipitating_Agents;Buffer_Molecules,ACETATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+ACY,Other_Ions_And_Molecules,ACETIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+ADA,Buffer_Molecules,alpha-D-galactopyranuronic acid,"D-saccharide, alpha linking",review,"CCD ADA is galacturonic acid, not ADA buffer",ActivityFinder SI Table S3
+AG,Ions;Heavy_Metal_Compounds,SILVER ION,non-polymer,exclude,,ActivityFinder SI Table S3
+AL,Ions;Other_Ions_And_Molecules,ALUMINUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+AMS,Precipitating_Agents,3-MERCURI-4-AMINOBENZENESULFONAMIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+AR,Ions,ARGON,non-polymer,exclude,,ActivityFinder SI Table S3
+AU,Ions;Heavy_Metal_Compounds,GOLD ION,non-polymer,exclude,,ActivityFinder SI Table S3
+AU3,Ions,GOLD 3+ ION,non-polymer,exclude,,ActivityFinder SI Table S3
+AZI,Other_Ions_And_Molecules,AZIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+B3C,Detergents,"benzyl [(1R)-1-({(2S,4R)-2-({(1S)-5-amino-1-[(S)-1,3-benzoxazol-2-yl(hydroxy)methyl]pentyl}carbamoyl)-4-[(4-methylbenzyl)oxy]pyrrolidin-1-yl}carbonyl)-3-phenylpropyl]carbamate",non-polymer,review,"CCD B3C is a peptidomimetic inhibitor, not a detergent",ActivityFinder SI Table S3
+BA,Ions;Other_Ions_And_Molecules,BARIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+BDN,Organic_Solvents_And_Additives,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+BEN,Organic_Solvents_And_Additives,BENZAMIDINE,non-polymer,review,CCD BEN is benzamidine (protease ligand); benzene is BNZ,ActivityFinder SI Table S3
+BES,Buffer_Molecules,2-(3-AMINO-2-HYDROXY-4-PHENYL-BUTYRYLAMINO)-4-METHYL-PENTANOIC ACID,non-polymer,review,"CCD BES is bestatin (aminopeptidase inhibitor), not BES buffer",ActivityFinder SI Table S3
+BIS,Buffer_Molecules,"1,1,5,5-TETRAFLUOROPHOSPHOPENTYLPHOSPHONIC ACID ADENYLATE ESTER",non-polymer,review,"CCD BIS is an adenylate ester, not bis-tris",ActivityFinder SI Table S3
+BME,Reducing_Agents,BETA-MERCAPTOETHANOL,non-polymer,exclude,,ActivityFinder SI Table S3
+BNG,Detergents,nonyl beta-D-glucopyranoside,D-saccharide,exclude,,ActivityFinder SI Table S3
+BOG,Detergents,octyl beta-D-glucopyranoside,D-saccharide,exclude,,ActivityFinder SI Table S3
+BR,Ions;Other_Ions_And_Molecules,BROMIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+BTO,Organic_Solvents_And_Additives,"4-[3-(3-NITROPHENYL)-1,2,4-OXADIAZOL-5-YL]BUTANOIC ACID",non-polymer,review,"CCD BTO is an oxadiazole butanoic acid, not a solvent",ActivityFinder SI Table S3
+BU3,Reducing_Agents,"(R,R)-2,3-BUTANEDIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+C12E8,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+C12E9,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+C8E,Detergents,(HYDROXYETHYLOXY)TRI(ETHYLOXY)OCTANE,non-polymer,exclude,,ActivityFinder SI Table S3
+CA,Ions;Other_Ions_And_Molecules,CALCIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CAC,Buffer_Molecules,CACODYLATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CD,Ions;Heavy_Metal_Compounds,CADMIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CE,Ions,CERIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CHAPS,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+CHAPSO,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+CHC,Organic_Solvents_And_Additives,6-ETHYL-CHENODEOXYCHOLIC ACID,non-polymer,review,"CCD CHC is 6-ethyl-chenodeoxycholic acid (obeticholic acid), not chloroform",ActivityFinder SI Table S3
+CHX,Organic_Solvents_And_Additives,CYCLOHEXANE,non-polymer,exclude,,ActivityFinder SI Table S3
+CIT,Precipitating_Agents;Buffer_Molecules;Other_Ions_And_Molecules,CITRIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+CL,Ions;Other_Ions_And_Molecules,CHLORIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CMO,Ions,CARBON MONOXIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+CO,Ions;Other_Ions_And_Molecules,COBALT (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CO3,Other_Ions_And_Molecules,CARBONATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CPS,Detergents,3-[(3-CHOLAMIDOPROPYL)DIMETHYLAMMONIO]-1-PROPANESULFONATE,non-polymer,exclude,,ActivityFinder SI Table S3
+CR,Ions;Other_Ions_And_Molecules,CHROMIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CS,Ions;Other_Ions_And_Molecules,CESIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CU,Ions;Other_Ions_And_Molecules,COPPER (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CU1,Ions;Other_Ions_And_Molecules,COPPER (I) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CU2,Other_Ions_And_Molecules,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+CYF,Detergents,"5-[2-(2-AMINO-2-CARBAMOYL-ETHYLSULFANYL)-ACETYLAMINO]-2-(3,6-DIHYDROXY-9,9A-DIHYDRO-3H-XANTHEN-9-YL)-BENZOIC ACID",L-peptide linking,review,"CCD CYF is a fluorescein-labelled cysteine, not a detergent",ActivityFinder SI Table S3
+CYH,Detergents,CYCLOHEXANONE,non-polymer,exclude,,ActivityFinder SI Table S3
+CYN,Ions,CYANIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+CYS,Reducing_Agents,CYSTEINE,L-peptide linking,exclude,,ActivityFinder SI Table S3
+DCM,Organic_Solvents_And_Additives,2'-DEOXYCYTIDINE-5'-MONOPHOSPHATE,non-polymer,review,"CCD DCM is dCMP, not dichloromethane",ActivityFinder SI Table S3
+DDM,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+DDN,Detergents,"3,4-DIHYDRO-2'-DEOXYURIDINE-5'-MONOPHOSPHATE",DNA linking,review,"CCD DDN is a dUMP derivative, not a detergent",ActivityFinder SI Table S3
+DEC,Detergents,SEBACIC ACID,non-polymer,review,"CCD DEC is sebacic acid, not a detergent",ActivityFinder SI Table S3
+DET,Organic_Solvents_And_Additives,"UNDECYLAMINE-N,N-DIMETHYL-N-OXIDE",non-polymer,exclude,,ActivityFinder SI Table S3
+DM,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+DMF,Organic_Solvents_And_Additives,DIMETHYLFORMAMIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+DMS,Solvents;Organic_Solvents_And_Additives,DIMETHYL SULFOXIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+DTE,Reducing_Agents,7-CL-D-TRYPTOPHAN,non-polymer,review,"CCD DTE is 7-chloro-D-tryptophan, not dithioerythritol",ActivityFinder SI Table S3
+DTO,Organic_Solvents_And_Additives,"1-HYDROXYSULFANYL-4-MERCAPTO-BUTANE-2,3-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+DTT,Reducing_Agents,"2,3-DIHYDROXY-1,4-DITHIOBUTANE",non-polymer,exclude,,ActivityFinder SI Table S3
+DUM,Dummies,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+DY,Heavy_Metal_Compounds,DYSPROSIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+EDO,Cryoprotectants,"1,2-ETHANEDIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+EOH,Cryoprotectants;Precipitating_Agents;Organic_Solvents_And_Additives,ETHANOL,non-polymer,exclude,,ActivityFinder SI Table S3
+EPE,Buffer_Molecules,4-(2-HYDROXYETHYL)-1-PIPERAZINE ETHANESULFONIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+ER,Heavy_Metal_Compounds,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+ETA,Organic_Solvents_And_Additives,ETHANOLAMINE,L-peptide COOH carboxy terminus,exclude,,ActivityFinder SI Table S3
+EU,Ions;Heavy_Metal_Compounds,EUROPIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+EU3,Ions,EUROPIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+F,Ions;Other_Ions_And_Molecules,FLUORIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+FC12,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+FC14,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+FE,Ions;Other_Ions_And_Molecules,FE (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+FE2,Ions;Other_Ions_And_Molecules,FE (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+FE3,Other_Ions_And_Molecules,4-(2-aminoethyl)-3-chlorobenzoic acid,non-polymer,review,CCD FE3 is an aminoethyl chlorobenzoic acid; the Fe(III) ion is FE,ActivityFinder SI Table S3
+FMT,Precipitating_Agents;Other_Ions_And_Molecules,FORMIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+FOR,Organic_Solvents_And_Additives,FORMYL GROUP,non-polymer,exclude,,ActivityFinder SI Table S3
+GA,Ions,GALLIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+GD,Ions;Heavy_Metal_Compounds,GADOLINIUM ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+GD3,Ions,GADOLINIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+GOL,Solvents;Cryoprotectants,GLYCEROL,non-polymer,exclude,,ActivityFinder SI Table S3
+GSH,Reducing_Agents,Glutathione,peptide-like,review,Glutathione is a genuine substrate/cofactor (e.g. glutathione transferases),ActivityFinder SI Table S3
+GST,Purification_Tags_And_Linkers,GERANYL S-THIOLODIPHOSPHATE,non-polymer,review,"CCD GST is geranyl S-thiolodiphosphate, not a GST tag",ActivityFinder SI Table S3
+HCO3,Other_Ions_And_Molecules,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+HDM,Detergents,DIMETHYL PROPIONATE ESTER HEME,non-polymer,review,"CCD HDM is a heme ester, not a detergent",ActivityFinder SI Table S3
+HDZ,Ions,NITROGEN MOLECULE,non-polymer,exclude,,ActivityFinder SI Table S3
+HEX,Detergents;Organic_Solvents_And_Additives,HEXANE,non-polymer,exclude,,ActivityFinder SI Table S3
+HEZ,Buffer_Molecules,"HEXANE-1,6-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+HG,Ions;Heavy_Metal_Compounds,MERCURY (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+HIS,Purification_Tags_And_Linkers,HISTIDINE,L-peptide linking,exclude,,ActivityFinder SI Table S3
+HO,Ions;Heavy_Metal_Compounds,HOLMIUM ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+HO3,Ions,HOLMIUM (III) ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+HTG,Detergents,heptyl 1-thio-beta-D-glucopyranoside,D-saccharide,exclude,,ActivityFinder SI Table S3
+IDA,Purification_Tags_And_Linkers,(2-CARBAMOYLMETHYL-5-PROPYL-OCTAHYDRO-INDOL-7-YL)ACETIC ACID,non-polymer,review,"CCD IDA is an octahydroindole derivative, not iminodiacetic acid",ActivityFinder SI Table S3
+IMD,Buffer_Molecules,IMIDAZOLE,non-polymer,exclude,,ActivityFinder SI Table S3
+IOD,Ions;Other_Ions_And_Molecules,IODIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+IPA,Cryoprotectants;Precipitating_Agents;Organic_Solvents_And_Additives,ISOPROPYL ALCOHOL,non-polymer,exclude,,ActivityFinder SI Table S3
+IPH,Organic_Solvents_And_Additives,PHENOL,non-polymer,exclude,,ActivityFinder SI Table S3
+IR3,Ions;Heavy_Metal_Compounds,IRIDIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+K,Ions;Other_Ions_And_Molecules,POTASSIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+KR,Ions,KRYPTON,non-polymer,exclude,,ActivityFinder SI Table S3
+LA,Ions,LANTHANUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+LDA,Detergents,LAURYL DIMETHYLAMINE-N-OXIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+LDAO,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+LI,Ions;Other_Ions_And_Molecules,LITHIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+LMT,Detergents,DODECYL-BETA-D-MALTOSIDE,D-saccharide,exclude,,ActivityFinder SI Table S3
+LU,Ions;Heavy_Metal_Compounds,LUTETIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+MAL,Precipitating_Agents;Buffer_Molecules,,,not_in_ccd,Retired CCD code; oligosaccharides are branched entities since the 2020 remediation,ActivityFinder SI Table S3
+MBP,Purification_Tags_And_Linkers,"1-[(2-AMINO-6,9-DIHYDRO-1H-PURIN-6-YL)OXY]-3-METHYL-2-BUTANOL",non-polymer,review,"CCD MBP is a purine derivative, not maltose-binding protein",ActivityFinder SI Table S3
+MES,Buffer_Molecules,2-(N-MORPHOLINO)-ETHANESULFONIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+MG,Ions;Other_Ions_And_Molecules,MAGNESIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+MLI,Cryoprotectants;Precipitating_Agents;Buffer_Molecules;Other_Ions_And_Molecules,MALONATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+MN,Ions;Other_Ions_And_Molecules,MANGANESE (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+MO,Other_Ions_And_Molecules,MOLYBDENUM ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+MOH,Buffer_Molecules;Organic_Solvents_And_Additives,METHANOL,non-polymer,exclude,,ActivityFinder SI Table S3
+MPD,Cryoprotectants;Precipitating_Agents;Organic_Solvents_And_Additives,"(4S)-2-METHYL-2,4-PENTANEDIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+MTT,Organic_Solvents_And_Additives,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+NA,Ions;Other_Ions_And_Molecules,SODIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+NG,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+NH4,Other_Ions_And_Molecules,AMMONIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+NI,Ions;Other_Ions_And_Molecules,NICKEL (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+NMM,Organic_Solvents_And_Additives,(2S)-2-amino-5-[(N-methylcarbamimidoyl)amino]pentanoic acid,L-peptide linking,review,"CCD NMM is N-methylarginine (NOS inhibitor), not an additive",ActivityFinder SI Table S3
+NO3,Other_Ions_And_Molecules,NITRATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+NP40,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+NTA,Purification_Tags_And_Linkers,NITRILOTRIACETIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+NTG,Detergents,"5-(1,4-oxazepan-4-yl)pyridine-2-carbonitrile",non-polymer,review,"CCD NTG is a pyridine-carbonitrile fragment, not a detergent",ActivityFinder SI Table S3
+O,Other_Ions_And_Molecules,OXYGEN ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+O2,Other_Ions_And_Molecules,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+OG,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+OH,Other_Ions_And_Molecules,HYDROXIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+OS4,Ions;Heavy_Metal_Compounds,OSMIUM 4+ ION,non-polymer,exclude,,ActivityFinder SI Table S3
+OTG,Detergents,2-deoxy-2-{[(2-methylphenyl)carbonyl]amino}-alpha-D-glucopyranose,"D-saccharide, alpha linking",review,"CCD OTG is an N-acyl glucosamine, not octyl thioglucoside",ActivityFinder SI Table S3
+OXL,Other_Ions_And_Molecules,OXALATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+OXY,Ions,OXYGEN MOLECULE,non-polymer,exclude,,ActivityFinder SI Table S3
+P33,Precipitating_Agents,"3,6,9,12,15,18-HEXAOXAICOSANE-1,20-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+P4G,Precipitating_Agents,1-ETHOXY-2-(2-ETHOXYETHOXY)ETHANE,non-polymer,exclude,,ActivityFinder SI Table S3
+P6G,Precipitating_Agents,HEXAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+P8K,Precipitating_Agents,hexyl(octoxy)phosphinic acid,non-polymer,review,"CCD P8K is a phosphinic acid, not PEG 8000",ActivityFinder SI Table S3
+PB,Ions;Heavy_Metal_Compounds,LEAD (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PD,Ions,PALLADIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PDO,Organic_Solvents_And_Additives,"1,3-PROPANDIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+PE3,Precipitating_Agents,"3,6,9,12,15,18,21,24,27,30,33,36,39-TRIDECAOXAHENTETRACONTANE-1,41-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+PE4,Precipitating_Agents,2-{2-[2-(2-{2-[2-(2-ETHOXY-ETHOXY)-ETHOXY]-ETHOXY}-ETHOXY)-ETHOXY]-ETHOXY}-ETHANOL,non-polymer,exclude,,ActivityFinder SI Table S3
+PE5,Precipitating_Agents,"3,6,9,12,15,18,21,24-OCTAOXAHEXACOSAN-1-OL",non-polymer,exclude,,ActivityFinder SI Table S3
+PE6,Precipitating_Agents,PHOSPHORYL-HEXAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+PE7,Precipitating_Agents,1-DEOXY-1-THIO-HEPTAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+PE8,Precipitating_Agents,"3,6,9,12,15,18,21-HEPTAOXATRICOSANE-1,23-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+PEG,Cryoprotectants;Precipitating_Agents,DI(HYDROXYETHYL)ETHER,non-polymer,exclude,,ActivityFinder SI Table S3
+PEO,Precipitating_Agents,HYDROGEN PEROXIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+PER,Ions,PEROXIDE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PG4,Precipitating_Agents,TETRAETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+PGE,Precipitating_Agents,TRIETHYLENE GLYCOL,non-polymer,exclude,,ActivityFinder SI Table S3
+PGO,Cryoprotectants,"S-1,2-PROPANEDIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+PIP,Buffer_Molecules,PIPERIDINE,non-polymer,review,"CCD PIP is piperidine, not PIPES",ActivityFinder SI Table S3
+PO3,Ions,PHOSPHITE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PO4,Precipitating_Agents;Buffer_Molecules;Other_Ions_And_Molecules,PHOSPHATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PR,Ions,PRASEODYMIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PT,Ions;Heavy_Metal_Compounds,PLATINUM (II) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+PTO,Organic_Solvents_And_Additives,PSEUDOTROPINE,non-polymer,review,"CCD PTO is pseudotropine, not a solvent",ActivityFinder SI Table S3
+PYR,Organic_Solvents_And_Additives,PYRUVIC ACID,non-polymer,review,Pyruvic acid is a genuine enzyme substrate,ActivityFinder SI Table S3
+RB,Ions;Other_Ions_And_Molecules,RUBIDIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+RE,Heavy_Metal_Compounds,RHENIUM,non-polymer,exclude,,ActivityFinder SI Table S3
+RH,Heavy_Metal_Compounds,Rhodium,non-polymer,exclude,,ActivityFinder SI Table S3
+RU,Heavy_Metal_Compounds,RUTHENIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+SCN,Other_Ions_And_Molecules,THIOCYANATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+SDS,Detergents,DODECYL SULFATE,non-polymer,exclude,,ActivityFinder SI Table S3
+SE,Other_Ions_And_Molecules,SELENIUM ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+SM,Ions;Heavy_Metal_Compounds,SAMARIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+SO4,Precipitating_Agents;Other_Ions_And_Molecules,SULFATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+SR,Ions;Other_Ions_And_Molecules,STRONTIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+STI,Purification_Tags_And_Linkers,4-(4-METHYL-PIPERAZIN-1-YLMETHYL)-N-[4-METHYL-3-(4-PYRIDIN-3-YL-PYRIMIDIN-2-YLAMINO)-PHENYL]-BENZAMIDE,non-polymer,review,CCD STI is imatinib; listed as a purification tag,ActivityFinder SI Table S3
+SUC,Cryoprotectants;Precipitating_Agents;Other_Ions_And_Molecules,,,not_in_ccd,Retired CCD code; oligosaccharides are branched entities since the 2020 remediation,ActivityFinder SI Table S3
+SX,Ions,SULFUR OXIDE,non-polymer,exclude,,ActivityFinder SI Table S3
+TAR,Precipitating_Agents;Buffer_Molecules,D(-)-TARTARIC ACID,non-polymer,exclude,,ActivityFinder SI Table S3
+TB,Ions;Heavy_Metal_Compounds,TERBIUM(III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+TDM,Detergents,"2-[(2E)-3-[(4-AMINO-2-METHYLPYRIMIDIN-5-YL)METHYL]-2-(1-HYDROXYETHYLIDENE)-4-METHYL-2,3-DIHYDRO-1,3-THIAZOL-5-YL]ETHYL
+TRIHYDROGEN DIPHOSPHATE",non-polymer,review,"CCD TDM is a thiamine diphosphate derivative, not a detergent",ActivityFinder SI Table S3
+TEA,Organic_Solvents_And_Additives,TRIETHYLAMMONIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+TFA,Organic_Solvents_And_Additives,trifluoroacetic acid,non-polymer,exclude,,ActivityFinder SI Table S3
+THF,Organic_Solvents_And_Additives,5-HYDROXYMETHYLENE-6-HYDROFOLIC ACID,non-polymer,review,"CCD THF is a folate derivative, not tetrahydrofuran",ActivityFinder SI Table S3
+THP,Reducing_Agents,"THYMIDINE-3',5'-DIPHOSPHATE",DNA linking,review,"CCD THP is thymidine-3',5'-diphosphate, not a reducing agent",ActivityFinder SI Table S3
+TL,Ions,THALLIUM (I) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+TOL,Organic_Solvents_And_Additives,TOLRESTAT,non-polymer,review,"CCD TOL is tolrestat (aldose reductase inhibitor), not toluene",ActivityFinder SI Table S3
+TRE,Cryoprotectants,,,not_in_ccd,Retired CCD code; oligosaccharides are branched entities since the 2020 remediation,ActivityFinder SI Table S3
+TRS,Buffer_Molecules,"2-AMINO-2-HYDROXYMETHYL-PROPANE-1,3-DIOL",non-polymer,exclude,,ActivityFinder SI Table S3
+TX,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3
+U1,Ions,URANIUM ATOM,non-polymer,exclude,,ActivityFinder SI Table S3
+UDM,Detergents,URIDINE-DIPHOSPHATE-METHYLENE-N-ACETYL-GLUCOSAMINE,non-polymer,review,"CCD UDM is a UDP-GlcNAc analogue, not a detergent",ActivityFinder SI Table S3
+UNL,Dummies,Unknown ligand,non-polymer,exclude,,ActivityFinder SI Table S3
+UNX,Heavy_Metal_Compounds,UNKNOWN ATOM OR ION,non-polymer,exclude,,ActivityFinder SI Table S3
+V,Other_Ions_And_Molecules,VANADIUM ION,non-polymer,exclude,,ActivityFinder SI Table S3
+VO4,Ions,VANADATE ION,non-polymer,exclude,,ActivityFinder SI Table S3
+W,Ions;Heavy_Metal_Compounds,TUNGSTEN ION,non-polymer,exclude,,ActivityFinder SI Table S3
+XE,Ions,XENON,non-polymer,exclude,,ActivityFinder SI Table S3
+YB,Ions;Heavy_Metal_Compounds,YTTERBIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+YT3,Ions,YTTRIUM (III) ION,non-polymer,exclude,,ActivityFinder SI Table S3
+ZN,Ions;Other_Ions_And_Molecules,ZINC ION,non-polymer,exclude,,ActivityFinder SI Table S3
+ZWT,Detergents,,,not_in_ccd,Not a CCD code; never matches,ActivityFinder SI Table S3

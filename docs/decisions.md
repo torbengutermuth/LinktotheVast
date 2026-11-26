@@ -1,0 +1,171 @@
+# Design decisions and open questions
+
+Status values:
+
+- **Accepted**: decided by the project owner.
+- **Proposed**: a default, used until someone decides otherwise.
+- **Open**: must be decided before the dependent work starts.
+
+Questions Q1–Q9 from the first review round have been answered and are folded
+into the decisions below, with the question number in brackets.
+
+## Decisions
+
+### D1. Entries: Accepted
+
+- An **activity entry** is a molecule + a measurement + a target.
+- A **structure entry** is a molecule + a target + a structure identifier (PDB ID).
+- A target is one or more protein sequences.
+
+Details:
+
+- **Activity entries [Q8]:** all of them are kept, whatever their endpoint, assay type, or
+  target type, and filtering happens later. An activity whose target has no
+  sequence (e.g. a cell line or organism) is still stored; it simply cannot be
+  linked. Important metadata is kept wherever the source provides it (see
+  `activity_entries` in [`data-model.md`](data-model.md)).
+- **Structure entry targets [Q3]:** the target is **all protein chains** of the PDB entry.
+  For each ligand instance, the chains close to it are recorded separately.
+  *Proposed:* store the minimum heavy-atom distance per (ligand instance,
+  chain). A chain counts as close within 5 Å; the cutoff can change without
+  recomputation.
+- **One entry per ligand molecule** *(Proposed):* each structure has one structure entry per distinct registered ligand
+  molecule. Several copies of the same ligand in one PDB entry belong to a single
+  structure entry, which keeps the list of ligand instances.
+- **Experimental methods** *(Proposed)*: structures from all methods are ingested, with method and
+  resolution recorded for filtering (see Q11).
+
+### D2. Molecule link types: Accepted
+
+The link types are `identical`, `parent`, `set_subset`, `stereo_different`,
+and `scaffold`.
+
+| Type | Rule |
+| --- | --- |
+| `identical` | Same registry molecule. Each standardized structure is registered once [Q5]. |
+| `parent` | Same after salt/solvent stripping, isotope removal, and charge neutralization (`chembl_structure_pipeline` get_parent plus isotope removal) |
+| `set_subset` | Same constitution; every stereo element defined in one molecule is either undefined in the other or the same. Directional: the less-defined molecule is the set, the more-defined one the subset. Covers stereocentres and E/Z double bonds. |
+| `stereo_different` | Same constitution; at least one stereo element is defined in both with a different configuration. Covers enantiomers, diastereomers, and E/Z isomers. |
+| `scaffold` | Same Bemis–Murcko scaffold [Q7] |
+
+How the types combine and are computed:
+
+- **Comparisons on parents [Q5]:** `set_subset`, `stereo_different`, and
+  `scaffold` are compared on parent forms and flagged `via_parent` when the
+  parent step changed a molecule.
+- **Most specific type [Q5]:** only the most specific type is stored per pair,
+  in the order `identical` > `parent` > `set_subset` > `stereo_different` >
+  `scaffold`.
+- **Tautomers and charges [Q6]:** charges are neutralized in the parent step,
+  and identity is the standard InChIKey after standardization. Standard InChI
+  merges common mobile-H tautomers, and no further tautomer canonicalization is
+  applied.
+- **Scaffolds [Q7]:** the Bemis–Murcko scaffold (RDKit `MurckoScaffold`, atom
+  types and bond orders kept) is always the full ring system with linkers, so
+  no scaffolds are excluded as trivial. Molecules without rings have no
+  scaffold and get no scaffold links.
+- **Implementation:** each registered molecule stores linking keys (structure, parent,
+  constitution, stereo descriptor, scaffold). Links come from joining on these
+  keys, and stereo comparison is limited to molecules with the same
+  constitution key.
+
+### D3. Target links: Accepted
+
+- Every single sequence is compared with every other sequence using BLAST.
+- Two targets are linked if at least one sequence pair between them passes
+  the identity rule below.
+- **Identity rule [Q2]:**
+  - identity ≥ 90 % on the best HSP;
+  - the alignment covers ≥ 70 % of the shorter sequence;
+  - E-value ≤ 1e-10;
+  - sequences shorter than 30 residues are not BLASTed.
+- **Keep everything [Q1]:** all target links that pass the rule are kept, and
+  each records the number of linked sequences on both sides. Finding the
+  best-matching target among several candidates is deferred to a later step;
+  nothing is filtered or ranked for now.
+- **Orthologs and mutants [Q9]:** orthologs and mutants linking through the
+  90 % rule is intended. Organism and variant information are recorded on
+  targets, and BLAST mismatch counts on alignments.
+- **Implementation:**
+  - identical sequences are stored once;
+  - `blastp` runs all-against-all over the unique sequences, with the BLAST+
+    version and parameters recorded per run;
+  - structure sequences are the PDB entity sequences (SEQRES);
+  - for ChEMBL activities on variants, the variant sequence is used.
+
+### D4. Entry links: Accepted
+
+A structure entry and an activity entry are linked only if their molecules
+are linked **and** their targets are linked. Each entry link records:
+
+- the molecule link type;
+- the target link (best identity, number of linked sequences);
+- whether the matching structure chains are close to the ligand (D1).
+
+### D5. Unwanted ligands: Accepted [Q4]
+
+Ligand codes on the unwanted list don't create structure entries. The list is
+[`src/bioactivity_linker/resources/unwanted_ligands.csv`](../src/bioactivity_linker/resources/unwanted_ligands.csv),
+started from the ActivityFinder supporting information. Its
+[README](../src/bioactivity_linker/resources/README.md) gives the source and
+explains the status values. Codes with status `review` are **not** excluded
+until they have been decided (Q10).
+
+*Proposed, from the earlier default:*
+
+- ligand chemistry comes from the Chemical Component Dictionary (CCD);
+- covalently bound ligands are included and flagged;
+- peptide and oligosaccharide ligands are excluded at first.
+
+### D6. Persistence: Proposed
+
+- Molecule linking and target linking run independently. Entry linking joins
+  their results.
+- Entry links are stored as a table rebuilt per run.
+- If scaffold-level links make the table too large, store only the stricter
+  types and compute scaffold-level entry links on demand in a view.
+
+### D7. RDKit PostgreSQL cartridge: Proposed, not initially
+
+Key-based molecule linking (D2) runs in Python and doesn't need the cartridge.
+Add it later only if ad hoc substructure or similarity search inside the
+database becomes a requirement. It needs a custom PostgreSQL image.
+
+### D8. Refresh strategy: Proposed
+
+Rebuild derived tables per source release set, with one `pipeline_run` per
+rebuild. Revisit incremental updates once a full rebuild is too slow.
+
+### D9. Validation: Proposed
+
+PDBbind supplies both activity and structure entries and pairs them itself.
+Use those pairs as ground truth: report how many PDBbind pairs the linker
+recovers from PDB + ChEMBL + BindingDB, broken down by molecule link type and
+target identity.
+
+## Open questions
+
+### Q10. Which of the 34 `review` codes should be excluded?
+
+The ActivityFinder list was checked against the current CCD. For 34 codes, the
+component behind the code is a molecule that can be a genuine ligand, often not
+what the category describes. Examples:
+
+- `STI` (imatinib) is listed as a purification tag.
+- `BEN` (benzamidine) and `TOL` (tolrestat) are listed as organic solvents;
+  benzene is `BNZ`.
+- `CHC` (obeticholic acid), `BES` (bestatin), `ACO` (acetyl-CoA), `THP`
+  (thymidine-3',5'-diphosphate), and `NMM` (N-methylarginine) also look like
+  real ligands.
+- `GSH` and `PYR` match their category but are genuine substrates.
+
+The full list with notes is in the CSV.
+
+*Default:* none of them are excluded until each one is decided.
+
+### Q11. Should structures from all experimental methods be ingested?
+
+ActivityFinder uses X-ray structures only.
+
+*Default:* ingest all methods (X-ray, cryo-EM, NMR), with method and resolution
+recorded for filtering, in line with "keep everything, filter later".
