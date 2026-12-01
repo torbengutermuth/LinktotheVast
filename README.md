@@ -124,7 +124,12 @@ cp .env.example .env
 uv sync
 uv run pytest                 # offline unit tests
 uv run pytest -m network      # live checks against RCSB, wwPDB and EBI
+uv run ruff format .          # format
+uv run ruff check .           # lint
 ```
+
+In VS Code, install the recommended Ruff extension. The workspace settings in
+`.vscode/` then format and fix imports on save.
 
 Downloaded source files go under `DATA_DIR` (default `./data`, ignored by
 git). `.env.example` also contains development-only PostgreSQL credentials for

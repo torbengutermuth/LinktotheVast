@@ -189,8 +189,12 @@ def download_file(
                 with (
                     part.open("ab" if resumed else "wb") as fh,
                     tqdm(
-                        total=total, initial=offset, unit="B", unit_scale=True,
-                        desc=dest.name, disable=not progress,
+                        total=total,
+                        initial=offset,
+                        unit="B",
+                        unit_scale=True,
+                        desc=dest.name,
+                        disable=not progress,
                     ) as bar,
                 ):
                     for chunk in response.iter_raw():

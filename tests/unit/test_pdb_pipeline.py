@@ -12,8 +12,9 @@ from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
 
 def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy):
     with make_client(transport=pdb_transport) as client:
-        result = download_pdb(tmp_path, release="r1", batch_size=2, client=client,
-                              policy=no_sleep_policy)
+        result = download_pdb(
+            tmp_path, release="r1", batch_size=2, client=client, policy=no_sleep_policy
+        )
     assert result.complete
     assert result.parts == {"ccd": "complete", "seqres": "complete", "ligands": "complete"}
     release_dir = tmp_path / "pdb" / "r1"
@@ -50,8 +51,9 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
         ("201_A", "A", 293, "KTUFNOKKBVMGRW-UHFFFAOYSA-N", "review"),
         ("202_B", "B", 293, "KTUFNOKKBVMGRW-UHFFFAOYSA-N", "review"),
     ]
-    counts_view = dict(con.execute(
-        "SELECT comp_id, n_instances FROM entry_ligand_counts WHERE entry_id = '4HHB'"))
+    counts_view = dict(
+        con.execute("SELECT comp_id, n_instances FROM entry_ligand_counts WHERE entry_id = '4HHB'")
+    )
     assert counts_view == {"HEM": 4, "PO4": 2}
     con.close()
 
@@ -64,8 +66,7 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
 def test_failed_part_leaves_release_incomplete(tmp_path, no_sleep_policy):
     transport = httpx.MockTransport(lambda request: httpx.Response(503))
     with make_client(transport=transport) as client, pytest.raises(Exception):
-        download_pdb(tmp_path, release="r1", parts=["ccd"], client=client,
-                     policy=no_sleep_policy)
+        download_pdb(tmp_path, release="r1", parts=["ccd"], client=client, policy=no_sleep_policy)
     manifest = json.loads((tmp_path / "pdb" / "r1" / "manifest.json").read_text())
     assert not manifest["complete"] and "ccd" not in manifest["items"]
 
@@ -84,8 +85,10 @@ def test_load_into_explicit_database_url(tmp_path, pdb_transport, no_sleep_polic
         location, counts = load_pdb(tmp_path / "pdb" / "r1", database_url=url)
     assert location == url
     con = sqlite3.connect(target)
-    assert con.execute("SELECT COUNT(*) FROM ligand_instances").fetchone()[0] == counts[
-        "ligand_instances"]
+    assert (
+        con.execute("SELECT COUNT(*) FROM ligand_instances").fetchone()[0]
+        == counts["ligand_instances"]
+    )
     assert con.execute("SELECT COUNT(*) FROM entry_ligand_counts").fetchone()[0] > 0
     con.close()
     assert not (tmp_path / "pdb" / "r1" / "pdb.sqlite").exists()
@@ -109,8 +112,9 @@ def test_chains_missing_from_pdb_seqres_are_filled(tmp_path, pdb_transport, no_s
     location, counts = load_pdb(tmp_path / "pdb" / "r1")
     assert counts["seqres_filled_from_rcsb"] == 1 and counts["seqres"] == 7
     con = sqlite3.connect(location)
-    rows = con.execute("SELECT auth_asym_id, length, source, description FROM seqres "
-                       "WHERE entry_id = '2RH1'").fetchall()
+    rows = con.execute(
+        "SELECT auth_asym_id, length, source, description FROM seqres WHERE entry_id = '2RH1'"
+    ).fetchall()
     sources = dict(con.execute("SELECT source, COUNT(*) FROM seqres GROUP BY source"))
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     con.close()

@@ -24,8 +24,11 @@ def test_download_verifies_and_renames(file_server, tmp_path, no_sleep_policy):
     dest = tmp_path / "data.bin"
     with make_client() as client:
         result = download_file(
-            client, file_server.url("data.bin"), dest,
-            expected_sha256=DIGEST, policy=no_sleep_policy,
+            client,
+            file_server.url("data.bin"),
+            dest,
+            expected_sha256=DIGEST,
+            policy=no_sleep_policy,
         )
     assert dest.read_bytes() == BODY
     assert result.sha256 == DIGEST and result.size == len(BODY)
@@ -104,8 +107,11 @@ def test_checksum_mismatch_leaves_no_file(file_server, tmp_path, no_sleep_policy
     dest = tmp_path / "data.bin"
     with make_client() as client, pytest.raises(ChecksumMismatchError):
         download_file(
-            client, file_server.url("data.bin"), dest,
-            expected_sha256="0" * 64, policy=no_sleep_policy,
+            client,
+            file_server.url("data.bin"),
+            dest,
+            expected_sha256="0" * 64,
+            policy=no_sleep_policy,
         )
     assert not dest.exists()
     assert not (tmp_path / "data.bin.part").exists()
@@ -129,8 +135,9 @@ def test_request_with_retry_retries_then_succeeds(no_sleep_policy):
         return httpx.Response(200, json={"ok": True})
 
     with make_client(transport=httpx.MockTransport(handler)) as client:
-        response = request_with_retry(client, "GET", "https://example.test/x",
-                                      policy=no_sleep_policy)
+        response = request_with_retry(
+            client, "GET", "https://example.test/x", policy=no_sleep_policy
+        )
     assert response.json() == {"ok": True}
     assert calls["n"] == 3
 

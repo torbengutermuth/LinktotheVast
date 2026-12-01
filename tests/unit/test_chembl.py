@@ -80,8 +80,9 @@ def _transport(archive: bytes, *, checksum: str | None = None):
             text = f"SHA256\tfile\n\n{checksum}\tchembl_99_sqlite.tar.gz\n"
             return httpx.Response(200, text=text)
         if url.endswith("/chembl_99_sqlite.tar.gz") and "/archived/" not in url:
-            return httpx.Response(200, stream=StreamingBody(archive),
-                                  headers={"Content-Length": str(len(archive))})
+            return httpx.Response(
+                200, stream=StreamingBody(archive), headers={"Content-Length": str(len(archive))}
+            )
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handler)
@@ -117,8 +118,9 @@ def test_checksum_mismatch_aborts(tmp_path):
     archive = _make_archive(tmp_path)
     with make_client(transport=_transport(archive, checksum="0" * 64)) as client:
         with pytest.raises(ChecksumMismatchError):
-            chembl.download_chembl(tmp_path / "data", VERSION, client=client,
-                                   downloader=_fake_downloader())
+            chembl.download_chembl(
+                tmp_path / "data", VERSION, client=client, downloader=_fake_downloader()
+            )
     release_dir = tmp_path / "data" / "chembl" / "99"
     assert not list(release_dir.glob("*.tar.gz*"))
     assert not json.loads((release_dir / "manifest.json").read_text())["complete"]
@@ -130,16 +132,22 @@ def test_partial_database_is_replaced(tmp_path):
     release_dir.mkdir(parents=True)
     (release_dir / "chembl_99.db").write_bytes(b"truncated garbage")
     with make_client(transport=_transport(archive)) as client:
-        release = chembl.download_chembl(tmp_path / "data", VERSION, client=client,
-                                         downloader=_fake_downloader())
+        release = chembl.download_chembl(
+            tmp_path / "data", VERSION, client=client, downloader=_fake_downloader()
+        )
     assert chembl.verify_chembl_sqlite(release.database, VERSION)["docs"] == 1
 
 
 def test_keep_archive(tmp_path):
     archive = _make_archive(tmp_path)
     with make_client(transport=_transport(archive)) as client:
-        release = chembl.download_chembl(tmp_path / "data", VERSION, keep_archive=True,
-                                         client=client, downloader=_fake_downloader())
+        release = chembl.download_chembl(
+            tmp_path / "data",
+            VERSION,
+            keep_archive=True,
+            client=client,
+            downloader=_fake_downloader(),
+        )
     assert (release.directory / "chembl_99_sqlite.tar.gz").read_bytes() == archive
 
 
@@ -147,8 +155,9 @@ def test_verification_rejects_incomplete_database(tmp_path):
     archive = _make_archive(tmp_path, tables=("activities", "assays"))
     with make_client(transport=_transport(archive)) as client:
         with pytest.raises(chembl.ChemblVerificationError, match="lacks tables"):
-            chembl.download_chembl(tmp_path / "data", VERSION, client=client,
-                                   downloader=_fake_downloader())
+            chembl.download_chembl(
+                tmp_path / "data", VERSION, client=client, downloader=_fake_downloader()
+            )
     manifest = json.loads((tmp_path / "data" / "chembl" / "99" / "manifest.json").read_text())
     assert not manifest["complete"] and "sqlite" not in manifest["items"]
 
@@ -157,8 +166,9 @@ def test_verification_rejects_wrong_version(tmp_path):
     archive = _make_archive(tmp_path, version_name="ChEMBL_98")
     with make_client(transport=_transport(archive)) as client:
         with pytest.raises(chembl.ChemblVerificationError, match="reports version"):
-            chembl.download_chembl(tmp_path / "data", VERSION, client=client,
-                                   downloader=_fake_downloader())
+            chembl.download_chembl(
+                tmp_path / "data", VERSION, client=client, downloader=_fake_downloader()
+            )
 
 
 def test_format_version():

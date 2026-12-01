@@ -62,76 +62,137 @@ CHUNK = 20_000
 metadata = MetaData()
 
 ccd_components = Table(
-    "ccd_components", metadata,
+    "ccd_components",
+    metadata,
     Column("comp_id", String(5), primary_key=True),
-    Column("name", Text), Column("type", Text), Column("pdbx_type", Text),
-    Column("formula", Text), Column("formula_weight", Float), Column("formal_charge", Integer),
-    Column("n_atoms", Integer), Column("n_heavy_atoms", Integer),
-    Column("smiles", Text), Column("inchi", Text), Column("inchikey", String(27)),
-    Column("synonyms", Text), Column("one_letter_code", Text), Column("three_letter_code", Text),
-    Column("parent_comp_id", Text), Column("release_status", Text), Column("replaced_by", Text),
-    Column("initial_date", Text), Column("modified_date", Text), Column("ambiguous_flag", Text),
+    Column("name", Text),
+    Column("type", Text),
+    Column("pdbx_type", Text),
+    Column("formula", Text),
+    Column("formula_weight", Float),
+    Column("formal_charge", Integer),
+    Column("n_atoms", Integer),
+    Column("n_heavy_atoms", Integer),
+    Column("smiles", Text),
+    Column("inchi", Text),
+    Column("inchikey", String(27)),
+    Column("synonyms", Text),
+    Column("one_letter_code", Text),
+    Column("three_letter_code", Text),
+    Column("parent_comp_id", Text),
+    Column("release_status", Text),
+    Column("replaced_by", Text),
+    Column("initial_date", Text),
+    Column("modified_date", Text),
+    Column("ambiguous_flag", Text),
     Column("cif_block", Text),
 )
 ccd_descriptors = Table(
-    "ccd_descriptors", metadata,
-    Column("comp_id", String(5), nullable=False), Column("type", Text), Column("program", Text),
-    Column("program_version", Text), Column("descriptor", Text),
+    "ccd_descriptors",
+    metadata,
+    Column("comp_id", String(5), nullable=False),
+    Column("type", Text),
+    Column("program", Text),
+    Column("program_version", Text),
+    Column("descriptor", Text),
 )
 seqres_table = Table(
-    "seqres", metadata,
-    Column("entry_id", String(12), nullable=False), Column("auth_asym_id", String(4)),
-    Column("mol_type", Text), Column("length", Integer), Column("description", Text),
-    Column("sequence", Text), Column("source", Text),
+    "seqres",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("auth_asym_id", String(4)),
+    Column("mol_type", Text),
+    Column("length", Integer),
+    Column("description", Text),
+    Column("sequence", Text),
+    Column("source", Text),
 )
 #: Per-chain SEQRES sequences from RCSB, used to fill chains missing from pdb_seqres.txt.
 #: Dropped after the fill.
 rcsb_chain_sequences = Table(
-    "rcsb_chain_sequences", metadata,
-    Column("entry_id", String(12), nullable=False), Column("auth_asym_id", String(4)),
-    Column("mol_type", Text), Column("length", Integer), Column("description", Text),
+    "rcsb_chain_sequences",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("auth_asym_id", String(4)),
+    Column("mol_type", Text),
+    Column("length", Integer),
+    Column("description", Text),
     Column("sequence", Text),
 )
 entries = Table(
-    "entries", metadata,
-    Column("entry_id", String(12), primary_key=True), Column("experimental_method", Text),
-    Column("resolution", Float), Column("initial_release_date", Text), Column("doi", Text),
+    "entries",
+    metadata,
+    Column("entry_id", String(12), primary_key=True),
+    Column("experimental_method", Text),
+    Column("resolution", Float),
+    Column("initial_release_date", Text),
+    Column("doi", Text),
     Column("pubmed_id", Integer),
 )
 polymer_chains = Table(
-    "polymer_chains", metadata,
-    Column("entry_id", String(12), nullable=False), Column("entity_id", Text),
-    Column("asym_id", String(4)), Column("auth_asym_id", String(4)), Column("polymer_type", Text),
-    Column("taxonomy_ids", Text), Column("organisms", Text),
+    "polymer_chains",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("entity_id", Text),
+    Column("asym_id", String(4)),
+    Column("auth_asym_id", String(4)),
+    Column("polymer_type", Text),
+    Column("taxonomy_ids", Text),
+    Column("organisms", Text),
 )
 ligand_instances = Table(
-    "ligand_instances", metadata,
-    Column("entry_id", String(12), nullable=False), Column("entity_id", Text),
-    Column("asym_id", String(4)), Column("auth_asym_id", String(4)), Column("auth_seq_id", Text),
-    Column("resid_chain", Text), Column("comp_id", String(5)), Column("prd_id", Text),
-    Column("is_subject_of_investigation", Boolean), Column("is_covalent_to_polymer", Boolean),
-    Column("covalent_partner_asym_ids", Text), Column("n_neighbor_residues", Integer),
+    "ligand_instances",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("entity_id", Text),
+    Column("asym_id", String(4)),
+    Column("auth_asym_id", String(4)),
+    Column("auth_seq_id", Text),
+    Column("resid_chain", Text),
+    Column("comp_id", String(5)),
+    Column("prd_id", Text),
+    Column("is_subject_of_investigation", Boolean),
+    Column("is_covalent_to_polymer", Boolean),
+    Column("covalent_partner_asym_ids", Text),
+    Column("n_neighbor_residues", Integer),
 )
 ligand_chain_contacts = Table(
-    "ligand_chain_contacts", metadata,
-    Column("entry_id", String(12), nullable=False), Column("ligand_asym_id", String(4)),
-    Column("target_asym_id", String(4)), Column("target_auth_asym_id", String(4)),
-    Column("target_kind", Text), Column("target_entity_id", Text), Column("min_distance", Float),
+    "ligand_chain_contacts",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("ligand_asym_id", String(4)),
+    Column("target_asym_id", String(4)),
+    Column("target_auth_asym_id", String(4)),
+    Column("target_kind", Text),
+    Column("target_entity_id", Text),
+    Column("min_distance", Float),
     Column("n_residues", Integer),
 )
 ligand_neighbor_residues = Table(
-    "ligand_neighbor_residues", metadata,
-    Column("entry_id", String(12), nullable=False), Column("ligand_asym_id", String(4)),
-    Column("target_asym_id", String(4)), Column("target_entity_id", Text),
-    Column("target_auth_seq_id", Integer), Column("target_seq_id", Integer),
-    Column("target_comp_id", String(5)), Column("ligand_atom_id", Text),
-    Column("target_atom_id", Text), Column("distance", Float), Column("target_is_bound", Text),
+    "ligand_neighbor_residues",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("ligand_asym_id", String(4)),
+    Column("target_asym_id", String(4)),
+    Column("target_entity_id", Text),
+    Column("target_auth_seq_id", Integer),
+    Column("target_seq_id", Integer),
+    Column("target_comp_id", String(5)),
+    Column("ligand_atom_id", Text),
+    Column("target_atom_id", Text),
+    Column("distance", Float),
+    Column("target_is_bound", Text),
 )
 unwanted_ligands = Table(
-    "unwanted_ligands", metadata,
-    Column("het_code", String(8), primary_key=True), Column("categories", Text),
-    Column("ccd_name", Text), Column("ccd_type", Text), Column("status", Text),
-    Column("note", Text), Column("source", Text),
+    "unwanted_ligands",
+    metadata,
+    Column("het_code", String(8), primary_key=True),
+    Column("categories", Text),
+    Column("ccd_name", Text),
+    Column("ccd_type", Text),
+    Column("status", Text),
+    Column("note", Text),
+    Column("source", Text),
 )
 
 #: Created after loading, which is much faster than maintaining them during inserts.
@@ -198,7 +259,11 @@ def _ccd_rows(path: Path) -> tuple[Iterator[dict[str, Any]], list[dict[str, Any]
 
 
 LIGAND_TABLES = (
-    entries, polymer_chains, ligand_instances, ligand_chain_contacts, ligand_neighbor_residues,
+    entries,
+    polymer_chains,
+    ligand_instances,
+    ligand_chain_contacts,
+    ligand_neighbor_residues,
     rcsb_chain_sequences,
 )
 
@@ -210,6 +275,7 @@ def _insert_ligand_tables(engine: Engine, release_dir: Path) -> dict[str, int]:
     by_name = {t.name: t for t in LIGAND_TABLES}
 
     with engine.begin() as conn:
+
         def flush(name: str) -> None:
             if buffers[name]:
                 conn.execute(by_name[name].insert(), buffers[name])
@@ -285,9 +351,7 @@ def _build(engine: Engine, release_dir: Path, manifest: Manifest) -> dict[str, i
 
 def load_pdb(release_dir: Path, *, database_url: str | None = None) -> tuple[str, dict[str, int]]:
     """Build the PDB tables for ``release_dir``. Returns (database location, row counts)."""
-    manifest = Manifest.load_or_create(
-        release_dir, source="pdb", release=release_dir.name
-    )
+    manifest = Manifest.load_or_create(release_dir, source="pdb", release=release_dir.name)
     if database_url:
         engine = create_engine(database_url)
         try:

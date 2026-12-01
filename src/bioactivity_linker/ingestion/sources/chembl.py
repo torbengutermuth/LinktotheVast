@@ -130,8 +130,12 @@ def archive_url(version: str, *, archived: bool = False) -> str:
 
 
 def _download_archive(
-    client: httpx.Client, release_dir: Path, version: str, checksums: dict[str, str],
-    *, progress: bool,
+    client: httpx.Client,
+    release_dir: Path,
+    version: str,
+    checksums: dict[str, str],
+    *,
+    progress: bool,
 ) -> DownloadResult:
     """Fetch the SQLite archive into ``chembl_downloader``'s cache path, verified.
 
@@ -152,8 +156,11 @@ def _download_archive(
             raise
         logger.info("%s not in the release folder; trying archived/", name)
         return download_file(
-            client, archive_url(version, archived=True), dest,
-            expected_sha256=expected, progress=progress,
+            client,
+            archive_url(version, archived=True),
+            dest,
+            expected_sha256=expected,
+            progress=progress,
         )
 
 
@@ -213,9 +220,7 @@ def download_chembl(
 
     with _chembl_home(base):
         logger.info("Extracting ChEMBL %s (this takes a while)", version)
-        extracted = Path(
-            downloader.download_extract_sqlite(version=version, retain=keep_archive)
-        )
+        extracted = Path(downloader.download_extract_sqlite(version=version, retain=keep_archive))
 
     if extracted.resolve() != database.resolve():
         raise ChemblVerificationError(f"Expected {database}, chembl_downloader gave {extracted}")

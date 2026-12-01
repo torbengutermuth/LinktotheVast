@@ -6,8 +6,10 @@ from bioactivity_linker.ingestion.sources.pdb import ccd
 
 
 def test_iter_components_parses_real_blocks(fixtures_dir):
-    components = {c.row["comp_id"]: c for c in ccd.iter_components(
-        fixtures_dir / "pdb" / "components_sample.cif")}
+    components = {
+        c.row["comp_id"]: c
+        for c in ccd.iter_components(fixtures_dir / "pdb" / "components_sample.cif")
+    }
     assert set(components) == {"STI", "ZN", "CAU", "HOH"}
 
     sti = components["STI"].row
@@ -24,8 +26,12 @@ def test_iter_components_parses_real_blocks(fixtures_dir):
     assert zn["n_atoms"] == 1 and zn["n_heavy_atoms"] == 1
 
     cau_descriptors = components["CAU"].descriptors
-    assert {d["type"] for d in cau_descriptors} >= {"SMILES", "SMILES_CANONICAL", "InChI",
-                                                     "InChIKey"}
+    assert {d["type"] for d in cau_descriptors} >= {
+        "SMILES",
+        "SMILES_CANONICAL",
+        "InChI",
+        "InChIKey",
+    }
     assert all(d["comp_id"] == "CAU" for d in cau_descriptors)
 
 

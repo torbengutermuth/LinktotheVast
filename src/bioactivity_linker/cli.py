@@ -55,8 +55,10 @@ def download_pdb_command(
     data_dir: DataDir = None,
     release: Annotated[
         str | None,
-        typer.Option(help="Release label; default resumes the latest incomplete release "
-                          "or starts one named after today's UTC date."),
+        typer.Option(
+            help="Release label; default resumes the latest incomplete release "
+            "or starts one named after today's UTC date."
+        ),
     ] = None,
     part: Annotated[
         list[PdbPart] | None, typer.Option(help="Download only these parts (repeatable).")
@@ -73,8 +75,13 @@ def download_pdb_command(
 
     parts = [p.value for p in part] if part else list(PARTS)
     result = download_pdb(
-        _data_dir(data_dir), release=release, parts=parts, batch_size=batch_size,
-        workers=workers, limit=limit, progress=progress,
+        _data_dir(data_dir),
+        release=release,
+        parts=parts,
+        batch_size=batch_size,
+        workers=workers,
+        limit=limit,
+        progress=progress,
     )
     typer.echo(f"PDB release {result.release} in {result.directory}")
     for name, status in result.parts.items():
@@ -89,9 +96,7 @@ def download_pdb_command(
 def download_chembl_command(
     data_dir: DataDir = None,
     version: Annotated[str | None, typer.Option(help="ChEMBL version (default: latest).")] = None,
-    keep_archive: Annotated[
-        bool, typer.Option(help="Keep the .tar.gz after extraction.")
-    ] = False,
+    keep_archive: Annotated[bool, typer.Option(help="Keep the .tar.gz after extraction.")] = False,
     progress: Annotated[bool, typer.Option(help="Show progress bars.")] = True,
 ) -> None:
     """Download the ChEMBL SQLite release with chembl_downloader, verified."""

@@ -69,8 +69,13 @@ class Manifest:
             return cls(path, data)
         manifest = cls(
             path,
-            {"source": source, "release": release, "created": utc_now(), "complete": False,
-             "items": {}},
+            {
+                "source": source,
+                "release": release,
+                "created": utc_now(),
+                "complete": False,
+                "items": {},
+            },
         )
         manifest.save()
         return manifest

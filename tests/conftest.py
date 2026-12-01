@@ -59,11 +59,13 @@ def file_server() -> Iterator[FileServer]:
 
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.lstrip("/")
-            state.requests.append({
-                "path": path,
-                "range": self.headers.get("Range"),
-                "if_range": self.headers.get("If-Range"),
-            })
+            state.requests.append(
+                {
+                    "path": path,
+                    "range": self.headers.get("Range"),
+                    "if_range": self.headers.get("If-Range"),
+                }
+            )
             if state.fail_first > 0:
                 state.fail_first -= 1
                 self.send_response(503)
@@ -128,8 +130,9 @@ class StreamingBody(httpx.SyncByteStream):
 
 
 def streamed(data: bytes) -> httpx.Response:
-    return httpx.Response(200, stream=StreamingBody(data),
-                          headers={"Content-Length": str(len(data)), "ETag": '"x"'})
+    return httpx.Response(
+        200, stream=StreamingBody(data), headers={"Content-Length": str(len(data)), "ETag": '"x"'}
+    )
 
 
 @pytest.fixture

@@ -79,8 +79,14 @@ def download_pdb(
                     logger.info("Ligand data already downloaded")
                 else:
                     result.ligands = ligands.download_ligands(
-                        client, release_dir, manifest, batch_size=batch_size,
-                        workers=workers, limit=limit, policy=policy, progress=progress,
+                        client,
+                        release_dir,
+                        manifest,
+                        batch_size=batch_size,
+                        workers=workers,
+                        limit=limit,
+                        policy=policy,
+                        progress=progress,
                     )
             result.parts[part] = manifest.items[part]["status"]
     finally:

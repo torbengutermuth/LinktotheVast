@@ -105,7 +105,9 @@ def query_entries(
 ) -> list[dict[str, Any]]:
     """Run :data:`QUERY` for ``ids``; return the non-null entries."""
     response = request_with_retry(
-        client, "POST", GRAPHQL_URL,
+        client,
+        "POST",
+        GRAPHQL_URL,
         json={"query": QUERY, "variables": {"ids": list(ids)}},
         policy=policy or GRAPHQL_RETRY,
     )
@@ -203,9 +205,7 @@ def download_ligands(
     previous = manifest.items.get("ligands", {})
     stale = list(iter_batch_files(release_dir))
     if stale and previous.get("query_sha256") != QUERY_SHA256:
-        logger.warning(
-            "Discarding %d batch files fetched with a different query", len(stale)
-        )
+        logger.warning("Discarding %d batch files fetched with a different query", len(stale))
         for path in stale:
             path.unlink()
         previous = {}
@@ -213,20 +213,33 @@ def download_ligands(
     if stored_size and stored_size != batch_size:
         logger.warning("Keeping batch size %d from the existing download", stored_size)
         batch_size = stored_size
-    manifest.record("ligands", **{**previous, "status": "in_progress", "batch_size": batch_size,
-                                  "n_entries": len(entry_ids), "source_url": GRAPHQL_URL,
-                                  "query_sha256": QUERY_SHA256})
+    manifest.record(
+        "ligands",
+        **{
+            **previous,
+            "status": "in_progress",
+            "batch_size": batch_size,
+            "n_entries": len(entry_ids),
+            "source_url": GRAPHQL_URL,
+            "query_sha256": QUERY_SHA256,
+        },
+    )
 
     selected = entry_ids[:limit] if limit else entry_ids
-    batches = [selected[i:i + batch_size] for i in range(0, len(selected), batch_size)]
+    batches = [selected[i : i + batch_size] for i in range(0, len(selected), batch_size)]
     todo = [(i, b) for i, b in enumerate(batches) if not batch_path(directory, i).exists()]
     logger.info("%d of %d ligand batches to download", len(todo), len(batches))
 
     failed: list[str] = []
     with (
         ThreadPoolExecutor(max_workers=workers) as pool,
-        tqdm(total=len(batches), initial=len(batches) - len(todo), unit="batch",
-             desc="ligands", disable=not progress) as bar,
+        tqdm(
+            total=len(batches),
+            initial=len(batches) - len(todo),
+            unit="batch",
+            desc="ligands",
+            disable=not progress,
+        ) as bar,
     ):
         futures = [pool.submit(_run_batch, client, i, b, directory, policy) for i, b in todo]
         for future in as_completed(futures):
@@ -238,14 +251,25 @@ def download_ligands(
         i for path in iter_batch_files(release_dir) for i in read_batch(path)["missing"]
     )
     summary = LigandDownloadSummary(
-        n_entries=len(selected), n_batches=len(batches), batch_size=batch_size,
-        missing_ids=missing, failed_ids=sorted(failed), limited=bool(limit),
+        n_entries=len(selected),
+        n_batches=len(batches),
+        batch_size=batch_size,
+        missing_ids=missing,
+        failed_ids=sorted(failed),
+        limited=bool(limit),
     )
     status = "complete" if summary.complete else ("partial" if limit else "incomplete")
     manifest.record(
-        "ligands", status=status, batch_size=batch_size, n_entries=len(entry_ids),
-        n_selected=len(selected), n_batches=len(batches), missing_ids=missing,
-        failed_ids=summary.failed_ids, source_url=GRAPHQL_URL, query_sha256=QUERY_SHA256,
+        "ligands",
+        status=status,
+        batch_size=batch_size,
+        n_entries=len(entry_ids),
+        n_selected=len(selected),
+        n_batches=len(batches),
+        missing_ids=missing,
+        failed_ids=summary.failed_ids,
+        source_url=GRAPHQL_URL,
+        query_sha256=QUERY_SHA256,
     )
     return summary
 
@@ -270,15 +294,18 @@ def entry_rows(entry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     citation = entry.get("rcsb_primary_citation") or {}
     resolutions = [r for r in info.get("resolution_combined") or [] if r is not None]
     rows: dict[str, list[dict[str, Any]]] = {
-        "entries": [{
-            "entry_id": entry_id,
-            "experimental_method": info.get("experimental_method"),
-            "resolution": min(resolutions) if resolutions else None,
-            "initial_release_date": (entry.get("rcsb_accession_info") or {}).get(
-                "initial_release_date"),
-            "doi": citation.get("pdbx_database_id_DOI"),
-            "pubmed_id": citation.get("pdbx_database_id_PubMed"),
-        }],
+        "entries": [
+            {
+                "entry_id": entry_id,
+                "experimental_method": info.get("experimental_method"),
+                "resolution": min(resolutions) if resolutions else None,
+                "initial_release_date": (entry.get("rcsb_accession_info") or {}).get(
+                    "initial_release_date"
+                ),
+                "doi": citation.get("pdbx_database_id_DOI"),
+                "pubmed_id": citation.get("pdbx_database_id_PubMed"),
+            }
+        ],
         "polymer_chains": [],
         "ligand_instances": [],
         "ligand_chain_contacts": [],
@@ -289,12 +316,12 @@ def entry_rows(entry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     auth_chain: dict[str, str | None] = {}
     chain_kind: dict[str, str] = {}
     for entity in entry.get("polymer_entities") or []:
-        entity_id = (entity.get("rcsb_polymer_entity_container_identifiers") or {}).get(
-            "entity_id")
+        entity_id = (entity.get("rcsb_polymer_entity_container_identifiers") or {}).get("entity_id")
         organisms = entity.get("rcsb_entity_source_organism") or []
         taxa = sorted({str(o["ncbi_taxonomy_id"]) for o in organisms if o.get("ncbi_taxonomy_id")})
-        names = sorted({o["ncbi_scientific_name"] for o in organisms
-                        if o.get("ncbi_scientific_name")})
+        names = sorted(
+            {o["ncbi_scientific_name"] for o in organisms if o.get("ncbi_scientific_name")}
+        )
         poly = entity.get("entity_poly") or {}
         polymer_type = poly.get("rcsb_entity_polymer_type")
         sequence = "".join((poly.get("pdbx_seq_one_letter_code_can") or "").split())
@@ -303,23 +330,27 @@ def entry_rows(entry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
             ids = instance.get("rcsb_polymer_entity_instance_container_identifiers") or {}
             auth_chain[ids.get("asym_id")] = ids.get("auth_asym_id")
             chain_kind[ids.get("asym_id")] = "polymer"
-            rows["rcsb_chain_sequences"].append({
-                "entry_id": entry_id,
-                "auth_asym_id": ids.get("auth_asym_id"),
-                "mol_type": MOL_TYPES.get(polymer_type, "other"),
-                "length": len(sequence),
-                "description": description,
-                "sequence": sequence,
-            })
-            rows["polymer_chains"].append({
-                "entry_id": entry_id,
-                "entity_id": entity_id,
-                "asym_id": ids.get("asym_id"),
-                "auth_asym_id": ids.get("auth_asym_id"),
-                "polymer_type": polymer_type,
-                "taxonomy_ids": ";".join(taxa) or None,
-                "organisms": ";".join(names) or None,
-            })
+            rows["rcsb_chain_sequences"].append(
+                {
+                    "entry_id": entry_id,
+                    "auth_asym_id": ids.get("auth_asym_id"),
+                    "mol_type": MOL_TYPES.get(polymer_type, "other"),
+                    "length": len(sequence),
+                    "description": description,
+                    "sequence": sequence,
+                }
+            )
+            rows["polymer_chains"].append(
+                {
+                    "entry_id": entry_id,
+                    "entity_id": entity_id,
+                    "asym_id": ids.get("asym_id"),
+                    "auth_asym_id": ids.get("auth_asym_id"),
+                    "polymer_type": polymer_type,
+                    "taxonomy_ids": ";".join(taxa) or None,
+                    "organisms": ";".join(names) or None,
+                }
+            )
 
     for entity in entry.get("branched_entities") or []:
         for instance in entity.get("branched_entity_instances") or []:
@@ -336,53 +367,64 @@ def entry_rows(entry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
             flags = {s.get("is_subject_of_investigation") for s in scores if s}
             loi = True if "Y" in flags else (False if "N" in flags else None)
             conns = instance.get("rcsb_nonpolymer_struct_conn") or []
-            covalent_partners = sorted({
-                (c.get("connect_partner") or {}).get("label_asym_id")
-                for c in conns if c.get("connect_type") == "covalent bond"
-            } - {None})
+            covalent_partners = sorted(
+                {
+                    (c.get("connect_partner") or {}).get("label_asym_id")
+                    for c in conns
+                    if c.get("connect_type") == "covalent bond"
+                }
+                - {None}
+            )
             neighbors = instance.get("rcsb_target_neighbors") or []
-            rows["ligand_instances"].append({
-                "entry_id": entry_id,
-                "entity_id": entity_ids.get("entity_id"),
-                "asym_id": asym_id,
-                "auth_asym_id": ids.get("auth_asym_id"),
-                "auth_seq_id": ids.get("auth_seq_id"),
-                "resid_chain": f"{ids.get('auth_seq_id')}_{ids.get('auth_asym_id')}",
-                "comp_id": ids.get("comp_id") or entity_ids.get("nonpolymer_comp_id"),
-                "prd_id": entity_ids.get("prd_id"),
-                "is_subject_of_investigation": loi,
-                "is_covalent_to_polymer": any(
-                    chain_kind.get(p) == "polymer" for p in covalent_partners
-                ),
-                "covalent_partner_asym_ids": ",".join(covalent_partners) or None,
-                "n_neighbor_residues": len(neighbors),
-            })
+            rows["ligand_instances"].append(
+                {
+                    "entry_id": entry_id,
+                    "entity_id": entity_ids.get("entity_id"),
+                    "asym_id": asym_id,
+                    "auth_asym_id": ids.get("auth_asym_id"),
+                    "auth_seq_id": ids.get("auth_seq_id"),
+                    "resid_chain": f"{ids.get('auth_seq_id')}_{ids.get('auth_asym_id')}",
+                    "comp_id": ids.get("comp_id") or entity_ids.get("nonpolymer_comp_id"),
+                    "prd_id": entity_ids.get("prd_id"),
+                    "is_subject_of_investigation": loi,
+                    "is_covalent_to_polymer": any(
+                        chain_kind.get(p) == "polymer" for p in covalent_partners
+                    ),
+                    "covalent_partner_asym_ids": ",".join(covalent_partners) or None,
+                    "n_neighbor_residues": len(neighbors),
+                }
+            )
             contacts: dict[str, dict[str, Any]] = {}
             for n in neighbors:
                 target = n.get("target_asym_id")
-                rows["ligand_neighbor_residues"].append({
-                    "entry_id": entry_id,
-                    "ligand_asym_id": asym_id,
-                    "target_asym_id": target,
-                    "target_entity_id": n.get("target_entity_id"),
-                    "target_auth_seq_id": n.get("target_auth_seq_id"),
-                    "target_seq_id": n.get("target_seq_id"),
-                    "target_comp_id": n.get("target_comp_id"),
-                    "ligand_atom_id": n.get("atom_id"),
-                    "target_atom_id": n.get("target_atom_id"),
-                    "distance": n.get("distance"),
-                    "target_is_bound": n.get("target_is_bound"),
-                })
-                contact = contacts.setdefault(target, {
-                    "entry_id": entry_id,
-                    "ligand_asym_id": asym_id,
-                    "target_asym_id": target,
-                    "target_auth_asym_id": auth_chain.get(target),
-                    "target_kind": chain_kind.get(target),
-                    "target_entity_id": n.get("target_entity_id"),
-                    "min_distance": n.get("distance"),
-                    "n_residues": 0,
-                })
+                rows["ligand_neighbor_residues"].append(
+                    {
+                        "entry_id": entry_id,
+                        "ligand_asym_id": asym_id,
+                        "target_asym_id": target,
+                        "target_entity_id": n.get("target_entity_id"),
+                        "target_auth_seq_id": n.get("target_auth_seq_id"),
+                        "target_seq_id": n.get("target_seq_id"),
+                        "target_comp_id": n.get("target_comp_id"),
+                        "ligand_atom_id": n.get("atom_id"),
+                        "target_atom_id": n.get("target_atom_id"),
+                        "distance": n.get("distance"),
+                        "target_is_bound": n.get("target_is_bound"),
+                    }
+                )
+                contact = contacts.setdefault(
+                    target,
+                    {
+                        "entry_id": entry_id,
+                        "ligand_asym_id": asym_id,
+                        "target_asym_id": target,
+                        "target_auth_asym_id": auth_chain.get(target),
+                        "target_kind": chain_kind.get(target),
+                        "target_entity_id": n.get("target_entity_id"),
+                        "min_distance": n.get("distance"),
+                        "n_residues": 0,
+                    },
+                )
                 contact["n_residues"] += 1
                 distance = n.get("distance")
                 if distance is not None and (

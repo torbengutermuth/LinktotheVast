@@ -64,7 +64,7 @@ def _value(raw: str) -> str | None:
 
 def _category(block: cif.Block, name: str) -> list[dict[str, str | None]]:
     table = block.find_mmcif_category(name)
-    tags = [tag[len(name):] for tag in table.tags]
+    tags = [tag[len(name) :] for tag in table.tags]
     return [dict(zip(tags, (_value(v) for v in row), strict=True)) for row in table]
 
 
