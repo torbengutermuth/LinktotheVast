@@ -19,7 +19,12 @@ target is one or more protein sequences, linked through
 ``*_target_sequences``. The tables are filled by ``bioactivity-linker build
 structure|activity`` (``ingestion/sources/pdb/entries.py``,
 ``ingestion/sources/chembl_entries.py``), which rebuild a side completely, so
-surrogate IDs are only stable within one build.
+generated keys are only stable within one build.
+
+Key names: every key is ``<table singular>_id`` (:func:`key_name`), and a
+foreign key has the same name as the key it points to, so a column says which
+table it belongs to and joins can use ``USING``. Source identifiers keep the
+source's name (``chembl_activity_id``, ``comp_id``, ``pdb_id``).
 
 Staging tables (``pdb_staging``, the ChEMBL databases) are not modelled here:
 they are rebuilt by the loaders and are invisible to Alembic.
@@ -64,9 +69,24 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-def _fk(table: str, *, nullable: bool = False) -> Mapped[int]:
+def key_name(table: str) -> str:
+    """The key column of ``table``: its singular plus ``_id`` (``structure_entries`` →
+    ``structure_entry_id``). Foreign keys carry the same name as the key they point to."""
+    singular = table[:-3] + "y" if table.endswith("ies") else table[:-1]
+    return f"{singular}_id"
+
+
+def _key() -> Mapped[int]:
+    return mapped_column(BigInteger, primary_key=True, autoincrement=False)
+
+
+def _fk(table: str, *, nullable: bool = False, **kwargs: object) -> Mapped[int]:
     return mapped_column(
-        BigInteger, ForeignKey(f"{CORE_SCHEMA}.{table}.id"), nullable=nullable, index=True
+        BigInteger,
+        ForeignKey(f"{CORE_SCHEMA}.{table}.{key_name(table)}"),
+        nullable=nullable,
+        index=kwargs.pop("index", True),
+        **kwargs,
     )
 
 
@@ -97,7 +117,6 @@ class MoleculePartColumns:
     and charges neutralized; organic parts are the ones used for linking.
     """
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     #: 1-based; organic parts first, larger first.
     part_index: Mapped[int] = mapped_column(Integer)
     inchi: Mapped[str | None] = mapped_column(Text)
@@ -123,9 +142,9 @@ class MoleculePartColumns:
     excluded_as: Mapped[str | None] = mapped_column(Text)
 
 
-def _part_table_args(table: str) -> tuple:
+def _part_table_args(table: str, molecules: str) -> tuple:
     return (
-        UniqueConstraint("molecule_id", "part_index"),
+        UniqueConstraint(key_name(molecules), "part_index"),
         # Hash, not B-tree: scaffold SMILES of large molecules can exceed the
         # B-tree entry limit; equality joins are all scaffold linking needs.
         Index(f"ix_{table}_scaffold_smiles", "scaffold_smiles", postgresql_using="hash"),
@@ -156,16 +175,17 @@ class StructureMolecule(MoleculeRepresentationColumns, Base):
     __tablename__ = "structure_molecules"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    structure_molecule_id: Mapped[int] = _key()
     inchi: Mapped[str] = mapped_column(Text)
     inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
 
 
 class StructureMoleculePart(MoleculePartColumns, Base):
     __tablename__ = "structure_molecule_parts"
-    __table_args__ = _part_table_args("structure_molecule_parts")
+    __table_args__ = _part_table_args("structure_molecule_parts", "structure_molecules")
 
-    molecule_id: Mapped[int] = _fk("structure_molecules")
+    structure_molecule_part_id: Mapped[int] = _key()
+    structure_molecule_id: Mapped[int] = _fk("structure_molecules")
 
 
 class StructureMoleculeSource(Base):
@@ -175,7 +195,7 @@ class StructureMoleculeSource(Base):
     __table_args__ = SCHEMA
 
     comp_id: Mapped[str] = mapped_column(String(5), primary_key=True)
-    molecule_id: Mapped[int] = _fk("structure_molecules")
+    structure_molecule_id: Mapped[int] = _fk("structure_molecules")
 
 
 class StructureSequence(Base):
@@ -184,7 +204,7 @@ class StructureSequence(Base):
     __tablename__ = "structure_sequences"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    structure_sequence_id: Mapped[int] = _key()
     sequence: Mapped[str] = mapped_column(Text)
     length: Mapped[int] = mapped_column(Integer)
     sequence_md5: Mapped[str] = mapped_column(Md5, unique=True)
@@ -199,7 +219,7 @@ class StructureTarget(Base):
     __tablename__ = "structure_targets"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    structure_target_id: Mapped[int] = _key()
     #: MD5 of the sorted, comma-joined MD5s of the target's sequences.
     sequence_set_md5: Mapped[str] = mapped_column(Md5, unique=True)
     n_sequences: Mapped[int] = mapped_column(Integer)
@@ -209,27 +229,20 @@ class StructureTargetSequence(Base):
     __tablename__ = "structure_target_sequences"
     __table_args__ = SCHEMA
 
-    target_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey(f"{CORE_SCHEMA}.structure_targets.id"), primary_key=True
-    )
-    sequence_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey(f"{CORE_SCHEMA}.structure_sequences.id"),
-        primary_key=True,
-        index=True,
-    )
+    structure_target_id: Mapped[int] = _fk("structure_targets", primary_key=True, index=False)
+    structure_sequence_id: Mapped[int] = _fk("structure_sequences", primary_key=True)
 
 
 class StructureEntry(Base):
     """A molecule bound in a PDB entry, with the entry's target (one row per ligand molecule)."""
 
     __tablename__ = "structure_entries"
-    __table_args__ = (UniqueConstraint("pdb_id", "molecule_id"), SCHEMA)
+    __table_args__ = (UniqueConstraint("pdb_id", "structure_molecule_id"), SCHEMA)
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    structure_entry_id: Mapped[int] = _key()
     pdb_id: Mapped[str] = mapped_column(String(12), index=True)
-    molecule_id: Mapped[int] = _fk("structure_molecules")
-    target_id: Mapped[int] = _fk("structure_targets")
+    structure_molecule_id: Mapped[int] = _fk("structure_molecules")
+    structure_target_id: Mapped[int] = _fk("structure_targets")
     #: Copies of the ligand in the entry (ligand instances).
     n_instances: Mapped[int] = mapped_column(Integer)
     #: True if any instance is flagged as RCSB "ligand of interest"; NULL if none is flagged.
@@ -247,16 +260,17 @@ class ActivityMolecule(MoleculeRepresentationColumns, Base):
     __tablename__ = "activity_molecules"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_molecule_id: Mapped[int] = _key()
     inchi: Mapped[str] = mapped_column(Text)
     inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
 
 
 class ActivityMoleculePart(MoleculePartColumns, Base):
     __tablename__ = "activity_molecule_parts"
-    __table_args__ = _part_table_args("activity_molecule_parts")
+    __table_args__ = _part_table_args("activity_molecule_parts", "activity_molecules")
 
-    molecule_id: Mapped[int] = _fk("activity_molecules")
+    activity_molecule_part_id: Mapped[int] = _key()
+    activity_molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
 class ActivityMoleculeSource(Base):
@@ -268,7 +282,7 @@ class ActivityMoleculeSource(Base):
     #: ChEMBL's ID, not generated here (no sequence).
     chembl_molregno: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     chembl_id: Mapped[str | None] = mapped_column(Text)
-    molecule_id: Mapped[int] = _fk("activity_molecules")
+    activity_molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
 class ActivitySequence(Base):
@@ -277,7 +291,7 @@ class ActivitySequence(Base):
     __tablename__ = "activity_sequences"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_sequence_id: Mapped[int] = _key()
     sequence: Mapped[str] = mapped_column(Text)
     length: Mapped[int] = mapped_column(Integer)
     sequence_md5: Mapped[str] = mapped_column(Md5, unique=True)
@@ -292,7 +306,7 @@ class ActivityTarget(Base):
         SCHEMA,
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_target_id: Mapped[int] = _key()
     chembl_tid: Mapped[int] = mapped_column(BigInteger)
     chembl_id: Mapped[str | None] = mapped_column(Text)
     #: NULL for the target as defined in ChEMBL; set for a variant target.
@@ -309,12 +323,8 @@ class ActivityTargetSequence(Base):
     __tablename__ = "activity_target_sequences"
     __table_args__ = SCHEMA
 
-    target_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey(f"{CORE_SCHEMA}.activity_targets.id"), primary_key=True
-    )
-    sequence_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey(f"{CORE_SCHEMA}.activity_sequences.id"), primary_key=True, index=True
-    )
+    activity_target_id: Mapped[int] = _fk("activity_targets", primary_key=True, index=False)
+    activity_sequence_id: Mapped[int] = _fk("activity_sequences", primary_key=True)
     #: The ChEMBL target component the sequence belongs to (NULL for an added variant).
     chembl_component_id: Mapped[int | None] = mapped_column(BigInteger)
     accession: Mapped[str | None] = mapped_column(Text)
@@ -328,7 +338,7 @@ class ActivityDocument(Base):
     __tablename__ = "activity_documents"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_document_id: Mapped[int] = _key()
     chembl_doc_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     chembl_id: Mapped[str | None] = mapped_column(Text)
     doc_type: Mapped[str | None] = mapped_column(Text)
@@ -354,11 +364,11 @@ class ActivityAssay(Base):
     __tablename__ = "activity_assays"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_assay_id: Mapped[int] = _key()
     chembl_assay_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     chembl_id: Mapped[str | None] = mapped_column(Text)
-    document_id: Mapped[int | None] = _fk("activity_documents", nullable=True)
-    target_id: Mapped[int] = _fk("activity_targets")
+    activity_document_id: Mapped[int | None] = _fk("activity_documents", nullable=True)
+    activity_target_id: Mapped[int] = _fk("activity_targets")
     description: Mapped[str | None] = mapped_column(Text)
     assay_type: Mapped[str | None] = mapped_column(Text)
     assay_type_description: Mapped[str | None] = mapped_column(Text)
@@ -391,16 +401,16 @@ class ActivityEntry(Base):
     """One ChEMBL activity: molecule + target + measurement (the ChEMBL activity ID).
 
     Deliberately narrow, for linking; everything else about the activity is in
-    :class:`ActivityEntryDetail` (1:1, ``activity_entry_details.entry_id``).
+    :class:`ActivityEntryDetail` (1:1, ``activity_entry_details.activity_entry_id``).
     """
 
     __tablename__ = "activity_entries"
     __table_args__ = SCHEMA
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_entry_id: Mapped[int] = _key()
     chembl_activity_id: Mapped[int] = mapped_column(BigInteger, unique=True)
-    molecule_id: Mapped[int] = _fk("activity_molecules")
-    target_id: Mapped[int] = _fk("activity_targets")
+    activity_molecule_id: Mapped[int] = _fk("activity_molecules")
+    activity_target_id: Mapped[int] = _fk("activity_targets")
 
 
 class ActivityEntryDetail(Base):
@@ -409,11 +419,9 @@ class ActivityEntryDetail(Base):
     __tablename__ = "activity_entry_details"
     __table_args__ = SCHEMA
 
-    entry_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey(f"{CORE_SCHEMA}.activity_entries.id"), primary_key=True
-    )
-    assay_id: Mapped[int] = _fk("activity_assays")
-    document_id: Mapped[int | None] = _fk("activity_documents", nullable=True)
+    activity_entry_id: Mapped[int] = _fk("activity_entries", primary_key=True, index=False)
+    activity_assay_id: Mapped[int] = _fk("activity_assays")
+    activity_document_id: Mapped[int | None] = _fk("activity_documents", nullable=True)
     chembl_molregno: Mapped[int] = mapped_column(BigInteger)
     chembl_record_id: Mapped[int | None] = mapped_column(BigInteger)
     # Measurement as published.

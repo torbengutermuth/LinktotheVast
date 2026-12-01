@@ -9,10 +9,18 @@ databases are described in the
 ## `core` (implemented)
 
 Defined in [`db/models.py`](../src/bioactivity_linker/db/models.py), created
-by Alembic (`migrations/versions/0002_*` to `0004_*`), and filled by
+by Alembic (`migrations/versions/0002_*` to `0006_*`), and filled by
 `bioactivity-linker build structure` and `build activity`. Each command
-rebuilds its side completely in one transaction, so the surrogate `id`s are
+rebuilds its side completely in one transaction, so the generated keys are
 only stable within one build.
+
+**Key names** (2026-12-01): every key column is named after its table in the
+singular, `<table>_id` (`structure_molecules.structure_molecule_id`,
+`activity_entries.activity_entry_id`), and a foreign key has the same name as
+the key it points to (`structure_entries.structure_molecule_id`). Joins can
+therefore use `USING (...)`. Identifiers taken from a source keep the
+source's name (`chembl_activity_id`, `chembl_tid`, `chembl_molregno`,
+`comp_id`, `pdb_id`).
 
 The structure and activity sides have **separate, parallel tables** (decided
 2026-12-01). They replace the shared registry (`molecules`, `sequences`,
@@ -37,8 +45,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 
 ### Molecules
 
-- **`structure_molecules`**, **`activity_molecules`**: `id`, `inchi`,
-  `inchikey` (unique). The standard InChI of the standardized structure:
+- **`structure_molecules`**, **`activity_molecules`**: `structure_molecule_id`
+  / `activity_molecule_id`, `inchi`, `inchikey` (unique). The standard InChI of the standardized structure:
   `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
   CCD component's stereo SMILES, **without** splitting salts or mixtures
   ([`molecules/standardize.py`](../src/bioactivity_linker/molecules/standardize.py)).
@@ -56,9 +64,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `exclude` CCD code), `is_linkable`, and `excluded_as`. Only linkable parts
   are compared by molecule linking; molecules without one
   (`n_linkable_parts` on the molecule) are not stored.
-- **`structure_molecule_sources`** (`comp_id` → `molecule_id`),
+- **`structure_molecule_sources`** (`comp_id` → `structure_molecule_id`),
   **`activity_molecule_sources`** (`chembl_molregno`, `chembl_id` →
-  `molecule_id`): which source molecules a molecule stands for. Source
+  `activity_molecule_id`): which source molecules a molecule stands for. Source
   molecules with the same InChIKey share one molecule; each build reports
   these cases (`DATA_DIR/builds/<side>/molecule_duplicates.csv`) and the
   molecules that could not be standardized (`standardization_failures.csv`).
@@ -89,10 +97,11 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ligand copy are in `pdb_staging.ligand_chain_contacts`.
 - **`activity_entries`**: one per ChEMBL activity that could be linked: its
   compound has a structure that could be standardized and its target has a
-  protein sequence. Only what linking needs: `id`, `chembl_activity_id` (the
-  measurement), `molecule_id`, `target_id` (split 2026-12-01).
+  protein sequence. Only what linking needs: `activity_entry_id`,
+  `chembl_activity_id` (the measurement), `activity_molecule_id`,
+  `activity_target_id` (split 2026-12-01).
 - **`activity_entry_details`**: everything else about the activity, 1:1 by
-  `entry_id` → `activity_entries.id`: assay and document, the ChEMBL compound
+  `activity_entry_id`: assay and document, the ChEMBL compound
   (`chembl_molregno`) and record, the measurement as published (`type`,
   `relation`, `value`, `units`, …) and as standardized by ChEMBL
   (`standard_*`, `pchembl_value`), and curation fields (`activity_comment`,

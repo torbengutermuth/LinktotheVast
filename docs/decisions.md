@@ -201,7 +201,8 @@ side instead of one shared registry: `structure_molecules` /
   (`standardize_molblock`), **without** removing salts or splitting mixtures,
   and the InChI is generated from the standardized molfile. On ChEMBL this
   reproduces ChEMBL's own `standard_inchi_key`.
-- **One molecule per InChIKey** per side, with a new surrogate ID. Source
+- **One molecule per InChIKey** per side, with a new generated key
+  (`structure_molecule_id` / `activity_molecule_id`). Source
   molecules sharing an InChIKey are merged; every build reports how many and
   which (`DATA_DIR/builds/<side>/molecule_duplicates.csv`), and which source
   molecules could not be standardized.

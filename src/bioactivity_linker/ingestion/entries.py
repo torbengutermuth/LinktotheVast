@@ -343,7 +343,8 @@ def insert_molecules(conn: Connection, side: str) -> None:
         text(
             f"""
             INSERT INTO {CORE_SCHEMA}.{side}_molecules
-                (id, inchi, inchikey, smiles, is_mixture, n_fragments, n_parts, n_organic_parts,
+                ({side}_molecule_id, inchi, inchikey, smiles, is_mixture, n_fragments, n_parts,
+                 n_organic_parts,
                  n_linkable_parts)
             SELECT row_number() OVER (ORDER BY s.inchikey), s.inchi, s.inchikey, s.smiles,
                    s.n_fragments > 1, s.n_fragments,
@@ -362,10 +363,12 @@ def insert_molecules(conn: Connection, side: str) -> None:
         text(
             f"""
             INSERT INTO {CORE_SCHEMA}.{side}_molecule_parts
-                (id, molecule_id, part_index, inchi, inchikey, smiles, scaffold_smiles,
+                ({side}_molecule_part_id, {side}_molecule_id, part_index, inchi, inchikey,
+                 smiles, scaffold_smiles,
                  is_organic, n_copies, n_heavy_atoms, error, is_counterion, is_unwanted,
                  is_linkable, excluded_as)
-            SELECT row_number() OVER (ORDER BY m.id, r.part_index), m.id, r.part_index,
+            SELECT row_number() OVER (ORDER BY m.{side}_molecule_id, r.part_index),
+                   m.{side}_molecule_id, r.part_index,
                    r.part_inchi, r.part_inchikey, r.part_smiles, r.part_scaffold,
                    r.part_is_organic, r.part_n_copies, r.part_n_heavy_atoms, r.part_error,
                    r.part_is_counterion, r.part_is_unwanted, r.part_is_linkable,
@@ -379,12 +382,12 @@ def insert_molecules(conn: Connection, side: str) -> None:
 
 
 DUPLICATES_QUERY = """
-SELECT t.inchikey, m.id, COUNT(*) AS n_sources,
+SELECT t.inchikey, m.{key}, COUNT(*) AS n_sources,
        COUNT(DISTINCT t.inchi) > 1 AS different_inchi,
        string_agg(COALESCE(t.label, t.source_id), ' ' ORDER BY COALESCE(t.label, t.source_id))
 FROM tmp_standardized t
 JOIN {molecules} m ON m.inchikey = t.inchikey
-GROUP BY t.inchikey, m.id
+GROUP BY t.inchikey, m.{key}
 HAVING COUNT(*) > 1
 ORDER BY COUNT(*) DESC, t.inchikey
 """
@@ -432,7 +435,11 @@ def molecule_reports(
 ) -> None:
     """Count and report merged and failed source molecules (from ``tmp_standardized``)."""
     duplicates = conn.execute(
-        text(DUPLICATES_QUERY.format(molecules=f"{CORE_SCHEMA}.{side}_molecules"))
+        text(
+            DUPLICATES_QUERY.format(
+                molecules=f"{CORE_SCHEMA}.{side}_molecules", key=f"{side}_molecule_id"
+            )
+        )
     ).all()
     failures = conn.execute(text(FAILURES_QUERY)).all()
     representation_failures = conn.execute(text(REPRESENTATION_FAILURES_QUERY)).all()
@@ -462,7 +469,7 @@ def molecule_reports(
     atomic_write_text(
         paths["molecule_duplicates"],
         _csv(
-            ("inchikey", "molecule_id", "n_sources", "different_inchi", "sources"),
+            ("inchikey", f"{side}_molecule_id", "n_sources", "different_inchi", "sources"),
             (tuple(row) for row in duplicates),
         ),
     )

@@ -63,8 +63,8 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
         """SELECT e.pdb_id, src.comp_id, e.n_instances, e.is_subject_of_investigation,
                   e.is_covalent, t.n_sequences
            FROM core.structure_entries e
-           JOIN core.structure_molecule_sources src ON src.molecule_id = e.molecule_id
-           JOIN core.structure_targets t ON t.id = e.target_id
+           JOIN core.structure_molecule_sources src USING (structure_molecule_id)
+           JOIN core.structure_targets t USING (structure_target_id)
            ORDER BY 1, 2""",
     )
     # The fixture CCD holds only CAU, HOH, STI, and ZN; CL/SO4/PO4 are excluded codes.
@@ -75,7 +75,8 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     [key] = _rows(
         pg_url,
         "SELECT m.inchikey FROM core.structure_molecules m "
-        "JOIN core.structure_molecule_sources s ON s.molecule_id = m.id WHERE s.comp_id = 'STI'",
+        "JOIN core.structure_molecule_sources s USING (structure_molecule_id) "
+        "WHERE s.comp_id = 'STI'",
     )
     assert key[0] == "KTUFNOKKBVMGRW-UHFFFAOYSA-N"
     [sti] = _rows(
@@ -83,8 +84,8 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
         """SELECT m.is_mixture, m.n_parts, m.n_organic_parts, m.smiles, p.inchikey,
                   p.scaffold_smiles
            FROM core.structure_molecules m
-           JOIN core.structure_molecule_sources s ON s.molecule_id = m.id
-           JOIN core.structure_molecule_parts p ON p.molecule_id = m.id
+           JOIN core.structure_molecule_sources s USING (structure_molecule_id)
+           JOIN core.structure_molecule_parts p USING (structure_molecule_id)
            WHERE s.comp_id = 'STI'""",
     )
     assert tuple(sti[:3]) == (False, 1, 1)
@@ -237,11 +238,11 @@ def test_build_activity(tmp_path, make_pg_database):
                   t.n_sequences, x.standard_type, x.standard_value, x.pchembl_value,
                   x.data_validity_description, a.chembl_id, d.chembl_id
            FROM core.activity_entries e
-           JOIN core.activity_entry_details x ON x.entry_id = e.id
+           JOIN core.activity_entry_details x USING (activity_entry_id)
            JOIN core.activity_molecule_sources src ON src.chembl_molregno = x.chembl_molregno
-           JOIN core.activity_targets t ON t.id = e.target_id
-           JOIN core.activity_assays a ON a.id = x.assay_id
-           JOIN core.activity_documents d ON d.id = x.document_id
+           JOIN core.activity_targets t USING (activity_target_id)
+           JOIN core.activity_assays a USING (activity_assay_id)
+           JOIN core.activity_documents d ON d.activity_document_id = x.activity_document_id
            ORDER BY 1""",
     )
     assert [tuple(r[:5]) for r in entries] == [
@@ -261,14 +262,19 @@ def test_build_activity(tmp_path, make_pg_database):
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'core' "
         "AND table_name = 'activity_entries' ORDER BY ordinal_position",
     )
-    assert [c[0] for c in columns] == ["id", "chembl_activity_id", "molecule_id", "target_id"]
+    assert [c[0] for c in columns] == [
+        "activity_entry_id",
+        "chembl_activity_id",
+        "activity_molecule_id",
+        "activity_target_id",
+    ]
     assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 6
 
     variant = _rows(
         linker,
         """SELECT s.sequence, ts.is_variant, t.mutation FROM core.activity_targets t
-           JOIN core.activity_target_sequences ts ON ts.target_id = t.id
-           JOIN core.activity_sequences s ON s.id = ts.sequence_id
+           JOIN core.activity_target_sequences ts USING (activity_target_id)
+           JOIN core.activity_sequences s USING (activity_sequence_id)
            WHERE t.chembl_variant_id = 100""",
     )
     assert variant == [("MKINASE-T315I", True, "T315I")]
@@ -297,7 +303,7 @@ def test_build_activity(tmp_path, make_pg_database):
         """SELECT m.is_mixture, m.n_fragments, m.n_organic_parts, p.part_index, p.smiles,
                   p.is_organic
            FROM core.activity_molecules m
-           JOIN core.activity_molecule_parts p ON p.molecule_id = m.id
+           JOIN core.activity_molecule_parts p USING (activity_molecule_id)
            WHERE m.inchi LIKE 'InChI=1S/C2H4O2.Na/%' ORDER BY p.part_index""",
     )
     assert [tuple(r) for r in parts] == [
@@ -313,8 +319,8 @@ def test_build_activity(tmp_path, make_pg_database):
         """SELECT src.chembl_id, p.smiles, p.is_counterion, p.is_linkable, p.excluded_as,
                   m.n_linkable_parts
            FROM core.activity_molecule_parts p
-           JOIN core.activity_molecules m ON m.id = p.molecule_id
-           JOIN core.activity_molecule_sources src ON src.molecule_id = m.id
+           JOIN core.activity_molecules m USING (activity_molecule_id)
+           JOIN core.activity_molecule_sources src USING (activity_molecule_id)
            WHERE src.chembl_id IN ('CHEMBL_TFA_SALT', 'CHEMBL_TFA', 'CHEMBL_SALT')
              AND p.is_organic
            ORDER BY 1, p.part_index""",
@@ -370,3 +376,18 @@ def test_migration_0003_moves_activity_details_and_back(pg_url):
         pg_url, "SELECT chembl_molregno, standard_type FROM core.activity_entries WHERE id = 1"
     )
     assert tuple(entry) == (5, "IC50")
+
+
+def test_migration_0006_renames_keys_both_ways(pg_url):
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", pg_url.replace("%", "%%"))
+    command.upgrade(config, "head")
+    command.downgrade(config, "0005")
+    assert _rows(
+        pg_url,
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'core' AND table_name = 'structure_entries' "
+        "AND column_name IN ('id', 'molecule_id')",
+    )
+    command.upgrade(config, "head")
+    command.check(config)  # names of columns, indexes, and constraints match the models

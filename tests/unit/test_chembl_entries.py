@@ -59,7 +59,7 @@ def test_define_targets():
         [BETA, KINASE, ALPHA],
         [Variant(1, 6, "T315I", "P00519", "MKINASE-T315I"), Variant(3, 8, "M1A", "Q1", "MVAR")],
     )
-    keys = [(d.id, d.info.tid, d.variant_id) for d in definitions]
+    keys = [(d.activity_target_id, d.info.tid, d.variant_id) for d in definitions]
     # Target 4 has no protein sequence, so it has no definition; ids follow (tid, variant).
     assert keys == [(1, 1, None), (2, 1, 6), (3, 2, None), (4, 3, 8)]
     assert [s.sequence for s in definitions[2].sequences] == ["MALPHA", "MBETA"]

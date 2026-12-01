@@ -120,7 +120,7 @@ class TargetSequence:
 
 @dataclass(frozen=True)
 class TargetDefinition:
-    id: int
+    activity_target_id: int
     info: TargetInfo
     variant_id: int | None
     mutation: str | None
@@ -219,11 +219,13 @@ def read_targets(chembl: Connection) -> list[TargetDefinition]:
 
 TARGETS_DDL = """
 CREATE TEMP TABLE tmp_targets (
-    id bigint PRIMARY KEY, tid bigint, variant_id bigint, chembl_id text, mutation text,
+    activity_target_id bigint PRIMARY KEY, tid bigint, variant_id bigint, chembl_id text,
+    mutation text,
     pref_name text, target_type text, organism text, tax_id bigint, n_sequences integer
 );
 CREATE TEMP TABLE tmp_target_sequences (
-    target_id bigint, sequence_md5 text, sequence text, component_id bigint, accession text,
+    activity_target_id bigint, sequence_md5 text, sequence text, component_id bigint,
+    accession text,
     is_variant boolean
 )
 """
@@ -233,15 +235,15 @@ def _target_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
     for d in definitions:
         i = d.info
         yield (
-            d.id, i.tid, d.variant_id, i.chembl_id, d.mutation, i.pref_name, i.target_type,
-            i.organism, i.tax_id, len(d.sequences),
+            d.activity_target_id, i.tid, d.variant_id, i.chembl_id, d.mutation, i.pref_name,
+            i.target_type, i.organism, i.tax_id, len(d.sequences),
         )  # fmt: skip
 
 
 def _target_sequence_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
     for d in definitions:
         for s in d.sequences:
-            yield d.id, s.md5, s.sequence, s.component_id, s.accession, s.is_variant
+            yield d.activity_target_id, s.md5, s.sequence, s.component_id, s.accession, s.is_variant
 
 
 # --- ChEMBL rows ---------------------------------------------------------------
@@ -345,7 +347,7 @@ WHERE cs.molfile IS NOT NULL
 #: Each linkable assay's target: its variant target if there is one, else the plain target.
 ASSAY_TARGETS = """
 CREATE TEMP TABLE tmp_assay_targets AS
-SELECT s.assay_id, COALESCE(v.id, b.id) AS target_id
+SELECT s.assay_id, COALESCE(v.activity_target_id, b.activity_target_id) AS activity_target_id
 FROM tmp_assays s
 LEFT JOIN tmp_targets v ON v.tid = s.tid AND v.variant_id = s.variant_id
 LEFT JOIN tmp_targets b ON b.tid = s.tid AND b.variant_id IS NULL
@@ -354,50 +356,52 @@ LEFT JOIN tmp_targets b ON b.tid = s.tid AND b.variant_id IS NULL
 #: Activities that become entries: standardized molecule and an assay target.
 KEPT = f"""
 CREATE TEMP TABLE tmp_kept AS
-SELECT a.activity_id, a.assay_id, a.doc_id, src.id AS molecule_id, at.target_id
+SELECT a.activity_id, a.assay_id, a.doc_id, m.activity_molecule_id, at.activity_target_id
 FROM tmp_activities a
-JOIN tmp_assay_targets at ON at.assay_id = a.assay_id AND at.target_id IS NOT NULL
+JOIN tmp_assay_targets at ON at.assay_id = a.assay_id AND at.activity_target_id IS NOT NULL
 JOIN tmp_standardized std ON std.source_id = a.molregno::text AND std.inchikey IS NOT NULL
-JOIN {C}.activity_molecules src ON src.inchikey = std.inchikey
+JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey
 """
 
 FILL = [
     f"""
-    INSERT INTO {C}.activity_molecule_sources (chembl_molregno, chembl_id, molecule_id)
-    SELECT t.source_id::bigint, t.label, m.id
+    INSERT INTO {C}.activity_molecule_sources (chembl_molregno, chembl_id, activity_molecule_id)
+    SELECT t.source_id::bigint, t.label, m.activity_molecule_id
     FROM tmp_standardized t JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey
     """,
     KEPT,
     "ANALYZE tmp_kept",
     f"""
     INSERT INTO {C}.activity_targets
-        (id, chembl_tid, chembl_id, chembl_variant_id, mutation, pref_name, target_type,
-         organism, tax_id, n_sequences)
-    SELECT id, tid, chembl_id, variant_id, mutation, pref_name, target_type, organism, tax_id,
-           n_sequences
+        (activity_target_id, chembl_tid, chembl_id, chembl_variant_id, mutation, pref_name,
+         target_type, organism, tax_id, n_sequences)
+    SELECT activity_target_id, tid, chembl_id, variant_id, mutation, pref_name, target_type,
+           organism, tax_id, n_sequences
     FROM tmp_targets
-    WHERE id IN (SELECT DISTINCT target_id FROM tmp_kept)
+    WHERE activity_target_id IN (SELECT DISTINCT activity_target_id FROM tmp_kept)
     """,
     f"""
-    INSERT INTO {C}.activity_sequences (id, sequence, length, sequence_md5)
+    INSERT INTO {C}.activity_sequences (activity_sequence_id, sequence, length, sequence_md5)
     SELECT row_number() OVER (ORDER BY sequence_md5), min(sequence), length(min(sequence)),
            sequence_md5
     FROM tmp_target_sequences
-    WHERE target_id IN (SELECT id FROM {C}.activity_targets)
+    WHERE activity_target_id IN (SELECT activity_target_id FROM {C}.activity_targets)
     GROUP BY sequence_md5
     """,
     f"""
     INSERT INTO {C}.activity_target_sequences
-        (target_id, sequence_id, chembl_component_id, accession, is_variant)
-    SELECT ts.target_id, s.id, ts.component_id, ts.accession, ts.is_variant
+        (activity_target_id, activity_sequence_id, chembl_component_id, accession, is_variant)
+    SELECT ts.activity_target_id, s.activity_sequence_id, ts.component_id, ts.accession,
+           ts.is_variant
     FROM tmp_target_sequences ts
     JOIN {C}.activity_sequences s ON s.sequence_md5 = ts.sequence_md5
-    WHERE ts.target_id IN (SELECT id FROM {C}.activity_targets)
+    WHERE ts.activity_target_id IN (SELECT activity_target_id FROM {C}.activity_targets)
     """,
     f"""
     INSERT INTO {C}.activity_documents
-        (id, chembl_doc_id, chembl_id, doc_type, journal, year, volume, issue, first_page,
-         last_page, title, authors, abstract, doi, pubmed_id, patent_id, src_id, src_short_name)
+        (activity_document_id, chembl_doc_id, chembl_id, doc_type, journal, year, volume, issue,
+         first_page, last_page, title, authors, abstract, doi, pubmed_id, patent_id, src_id,
+         src_short_name)
     SELECT row_number() OVER (ORDER BY d.doc_id), d.doc_id, d.chembl_id, d.doc_type, d.journal,
            d.year, d.volume, d.issue, d.first_page, d.last_page, d.title, d.authors, d.abstract,
            d.doi, d.pubmed_id, d.patent_id, d.src_id, d.src_short_name
@@ -412,13 +416,15 @@ FILL = [
     """,
     f"""
     INSERT INTO {C}.activity_assays
-        (id, chembl_assay_id, chembl_id, document_id, target_id, description, assay_type,
+        (activity_assay_id, chembl_assay_id, chembl_id, activity_document_id,
+         activity_target_id, description, assay_type,
          assay_type_description, assay_test_type, assay_category, assay_organism, assay_tax_id,
          assay_strain, assay_tissue, assay_cell_type, assay_subcellular_fraction, bao_format,
          bao_format_label, confidence_score, confidence_description, relationship_type,
          relationship_description, chembl_tid, chembl_variant_id, chembl_cell_id,
          chembl_tissue_id, src_id, src_short_name, src_assay_id, assay_group, aidx)
-    SELECT row_number() OVER (ORDER BY s.assay_id), s.assay_id, s.chembl_id, d.id, at.target_id,
+    SELECT row_number() OVER (ORDER BY s.assay_id), s.assay_id, s.chembl_id,
+           d.activity_document_id, at.activity_target_id,
            s.description, s.assay_type, s.assay_type_description, s.assay_test_type,
            s.assay_category, s.assay_organism, s.assay_tax_id, s.assay_strain, s.assay_tissue,
            s.assay_cell_type, s.assay_subcellular_fraction, s.bao_format, s.bao_format_label,
@@ -431,19 +437,23 @@ FILL = [
     WHERE s.assay_id IN (SELECT assay_id FROM tmp_kept)
     """,
     f"""
-    INSERT INTO {C}.activity_entries (id, chembl_activity_id, molecule_id, target_id)
-    SELECT row_number() OVER (ORDER BY k.activity_id), k.activity_id, k.molecule_id, k.target_id
+    INSERT INTO {C}.activity_entries
+        (activity_entry_id, chembl_activity_id, activity_molecule_id, activity_target_id)
+    SELECT row_number() OVER (ORDER BY k.activity_id), k.activity_id, k.activity_molecule_id,
+           k.activity_target_id
     FROM tmp_kept k
     """,
     f"""
     INSERT INTO {C}.activity_entry_details
-        (entry_id, assay_id, document_id, chembl_molregno, chembl_record_id, type, relation,
+        (activity_entry_id, activity_assay_id, activity_document_id, chembl_molregno,
+         chembl_record_id, type, relation,
          value, upper_value, units, text_value, standard_type, standard_relation,
          standard_value, standard_upper_value, standard_units, standard_text_value,
          standard_flag, pchembl_value, uo_units, qudt_units, bao_endpoint, activity_comment,
          data_validity_comment, data_validity_description, potential_duplicate, action_type,
          modality, toid, src_id)
-    SELECT e.id, s.id, d.id, a.molregno, a.record_id, a.type, a.relation, a.value,
+    SELECT e.activity_entry_id, s.activity_assay_id, d.activity_document_id, a.molregno,
+           a.record_id, a.type, a.relation, a.value,
            a.upper_value, a.units, a.text_value, a.standard_type, a.standard_relation,
            a.standard_value, a.standard_upper_value, a.standard_units, a.standard_text_value,
            a.standard_flag, a.pchembl_value, a.uo_units, a.qudt_units, a.bao_endpoint,
@@ -466,14 +476,22 @@ def _stage(chembl: Connection, conn: Connection, *, workers: int) -> None:
     copy_rows(
         conn,
         "tmp_targets",
-        ("id", "tid", "variant_id", "chembl_id", "mutation", "pref_name", "target_type",
+        ("activity_target_id", "tid", "variant_id", "chembl_id", "mutation", "pref_name",
+         "target_type",
          "organism", "tax_id", "n_sequences"),
         _target_rows(definitions),
     )  # fmt: skip
     copy_rows(
         conn,
         "tmp_target_sequences",
-        ("target_id", "sequence_md5", "sequence", "component_id", "accession", "is_variant"),
+        (
+            "activity_target_id",
+            "sequence_md5",
+            "sequence",
+            "component_id",
+            "accession",
+            "is_variant",
+        ),
         _target_sequence_rows(definitions),
     )
     conn.commit()

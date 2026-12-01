@@ -109,27 +109,27 @@ GROUP BY entry_id
 
 FILL = [
     f"""
-    INSERT INTO {C}.structure_molecule_sources (comp_id, molecule_id)
-    SELECT t.source_id, m.id
+    INSERT INTO {C}.structure_molecule_sources (comp_id, structure_molecule_id)
+    SELECT t.source_id, m.structure_molecule_id
     FROM tmp_standardized t JOIN {C}.structure_molecules m ON m.inchikey = t.inchikey
     """,
     f"""
-    INSERT INTO {C}.structure_sequences (id, sequence, length, sequence_md5)
+    INSERT INTO {C}.structure_sequences (structure_sequence_id, sequence, length, sequence_md5)
     SELECT row_number() OVER (ORDER BY sequence_md5), min(sequence), length(min(sequence)),
            sequence_md5
     FROM tmp_entry_sequences
     GROUP BY sequence_md5
     """,
     f"""
-    INSERT INTO {C}.structure_targets (id, sequence_set_md5, n_sequences)
+    INSERT INTO {C}.structure_targets (structure_target_id, sequence_set_md5, n_sequences)
     SELECT row_number() OVER (ORDER BY sequence_set_md5), sequence_set_md5, min(n_sequences)
     FROM tmp_entry_targets
     GROUP BY sequence_set_md5
     """,
     # One representative entry per target is enough to list its sequences.
     f"""
-    INSERT INTO {C}.structure_target_sequences (target_id, sequence_id)
-    SELECT t.id, s.id
+    INSERT INTO {C}.structure_target_sequences (structure_target_id, structure_sequence_id)
+    SELECT t.structure_target_id, s.structure_sequence_id
     FROM (
         SELECT DISTINCT ON (sequence_set_md5) sequence_set_md5, entry_id
         FROM tmp_entry_targets ORDER BY sequence_set_md5, entry_id
@@ -140,17 +140,17 @@ FILL = [
     """,
     f"""
     INSERT INTO {C}.structure_entries
-        (id, pdb_id, molecule_id, target_id, n_instances, is_subject_of_investigation,
-         is_covalent)
-    SELECT row_number() OVER (ORDER BY i.entry_id, src.molecule_id),
-           i.entry_id, src.molecule_id, t.id, COUNT(*),
+        (structure_entry_id, pdb_id, structure_molecule_id, structure_target_id, n_instances,
+         is_subject_of_investigation, is_covalent)
+    SELECT row_number() OVER (ORDER BY i.entry_id, src.structure_molecule_id),
+           i.entry_id, src.structure_molecule_id, t.structure_target_id, COUNT(*),
            bool_or(i.is_subject_of_investigation),
            COALESCE(bool_or(i.is_covalent_to_polymer), false)
     FROM tmp_instances i
     JOIN {C}.structure_molecule_sources src ON src.comp_id = i.comp_id
     JOIN tmp_entry_targets et ON et.entry_id = i.entry_id
     JOIN {C}.structure_targets t ON t.sequence_set_md5 = et.sequence_set_md5
-    GROUP BY i.entry_id, src.molecule_id, t.id
+    GROUP BY i.entry_id, src.structure_molecule_id, t.structure_target_id
     """,
 ]
 

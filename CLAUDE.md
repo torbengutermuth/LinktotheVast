@@ -136,11 +136,13 @@ Key invariants to preserve when touching ingestion:
   failing the load. Check uniqueness on real data before adding a primary key.
 - **Core builds** (`build structure|activity`) stage into session `TEMP`
   tables, then TRUNCATE and refill one side's `core` tables in a single
-  transaction; surrogate IDs are only stable within a build. Only linkable
+  transaction; generated keys are only stable within a build. Only linkable
   activities are kept (structure that standardizes + protein-sequence target).
   Molecules without a linkable part (D12) are not stored, so they give no
   entries; downstream code must use only parts with `is_linkable`.
-  Change `core` tables in `db/models.py` plus an Alembic migration;
+  Key columns are `<table singular>_id` and foreign keys reuse that name
+  (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
+  bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
