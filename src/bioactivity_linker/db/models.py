@@ -11,7 +11,10 @@
   plus the assays and documents the activities come from.
 
 A molecule is one standard InChI per side (deduplicated by InChIKey; the
-``*_molecule_sources`` tables say which source molecules it came from). A
+``*_molecule_sources`` tables say which source molecules it came from), with
+a CXSMILES and mixture annotation; its fragments are in ``*_molecule_parts``,
+each isotope-free and neutralized with its own InChI, CXSMILES, and scaffold
+(decision D11). A
 target is one or more protein sequences, linked through
 ``*_target_sequences``. The tables are filled by ``bioactivity-linker build
 structure|activity`` (``ingestion/sources/pdb/entries.py``,
@@ -28,6 +31,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     Numeric,
@@ -69,6 +73,66 @@ def _fk(table: str, *, nullable: bool = False) -> Mapped[int]:
 SCHEMA = {"schema": CORE_SCHEMA}
 
 
+class MoleculeRepresentationColumns:
+    """Columns shared by both molecule tables (decision D11)."""
+
+    #: Canonical CXSMILES with enhanced stereo of the whole standardized molecule.
+    smiles: Mapped[str | None] = mapped_column(Text)
+    #: More than one disconnected fragment (salt, hydrate, mixture).
+    is_mixture: Mapped[bool | None] = mapped_column(Boolean)
+    #: Disconnected fragments, counting repeated ones.
+    n_fragments: Mapped[int | None] = mapped_column(Integer)
+    #: Distinct fragments (rows in the parts table).
+    n_parts: Mapped[int | None] = mapped_column(Integer)
+    #: Distinct fragments containing carbon.
+    n_organic_parts: Mapped[int | None] = mapped_column(Integer)
+    #: Parts used for linking (``is_linkable``); molecules without any are not stored.
+    n_linkable_parts: Mapped[int | None] = mapped_column(Integer)
+
+
+class MoleculePartColumns:
+    """Columns shared by both parts tables (decision D11).
+
+    A part is one distinct fragment of a molecule with isotope labels removed
+    and charges neutralized; organic parts are the ones used for linking.
+    """
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    #: 1-based; organic parts first, larger first.
+    part_index: Mapped[int] = mapped_column(Integer)
+    inchi: Mapped[str | None] = mapped_column(Text)
+    inchikey: Mapped[str | None] = mapped_column(InchiKey, index=True)
+    #: Canonical CXSMILES with enhanced stereo.
+    smiles: Mapped[str | None] = mapped_column(Text)
+    #: Canonical Bemis–Murcko scaffold SMILES without stereo; NULL without rings.
+    scaffold_smiles: Mapped[str | None] = mapped_column(Text)
+    is_organic: Mapped[bool] = mapped_column(Boolean)
+    #: How often the fragment occurs in the molecule (2 for a dihydrochloride's HCl).
+    n_copies: Mapped[int] = mapped_column(Integer)
+    n_heavy_atoms: Mapped[int] = mapped_column(Integer)
+    #: Why an InChI could not be generated, if it could not.
+    error: Mapped[str | None] = mapped_column(Text)
+    #: On ChEMBL's salt/solvent list while the molecule has another organic part (D12).
+    is_counterion: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: Same structure as a CCD code with status ``exclude`` on the unwanted list (D12).
+    is_unwanted: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: Used for linking: organic (or the molecule has no organic part), has an InChI,
+    #: and is neither a counter-ion nor an unwanted ligand.
+    is_linkable: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: The counter-ion name or the unwanted CCD code it matched.
+    excluded_as: Mapped[str | None] = mapped_column(Text)
+
+
+def _part_table_args(table: str) -> tuple:
+    return (
+        UniqueConstraint("molecule_id", "part_index"),
+        # Hash, not B-tree: scaffold SMILES of large molecules can exceed the
+        # B-tree entry limit; equality joins are all scaffold linking needs.
+        Index(f"ix_{table}_scaffold_smiles", "scaffold_smiles", postgresql_using="hash"),
+        SCHEMA,
+    )
+
+
 # --- Build provenance --------------------------------------------------------
 
 
@@ -86,7 +150,7 @@ class BuildInfo(Base):
 # --- Structure side (PDB) ----------------------------------------------------
 
 
-class StructureMolecule(Base):
+class StructureMolecule(MoleculeRepresentationColumns, Base):
     """A standardized ligand: one row per distinct InChIKey."""
 
     __tablename__ = "structure_molecules"
@@ -95,6 +159,13 @@ class StructureMolecule(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     inchi: Mapped[str] = mapped_column(Text)
     inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
+
+
+class StructureMoleculePart(MoleculePartColumns, Base):
+    __tablename__ = "structure_molecule_parts"
+    __table_args__ = _part_table_args("structure_molecule_parts")
+
+    molecule_id: Mapped[int] = _fk("structure_molecules")
 
 
 class StructureMoleculeSource(Base):
@@ -170,7 +241,7 @@ class StructureEntry(Base):
 # --- Activity side (ChEMBL) --------------------------------------------------
 
 
-class ActivityMolecule(Base):
+class ActivityMolecule(MoleculeRepresentationColumns, Base):
     """A standardized ChEMBL compound: one row per distinct InChIKey."""
 
     __tablename__ = "activity_molecules"
@@ -179,6 +250,13 @@ class ActivityMolecule(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     inchi: Mapped[str] = mapped_column(Text)
     inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
+
+
+class ActivityMoleculePart(MoleculePartColumns, Base):
+    __tablename__ = "activity_molecule_parts"
+    __table_args__ = _part_table_args("activity_molecule_parts")
+
+    molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
 class ActivityMoleculeSource(Base):

@@ -44,4 +44,20 @@ dative metal–ligand bonds, they are removed and the InChI is generated again
 structure|activity`; the molecules land in `core.structure_molecules` and
 `core.activity_molecules`.
 
-`registry.py` (linking keys and molecule links) is still a placeholder.
+## Implemented: representations (D11)
+
+[`representations.py`](representations.py) reads the standardized molfile
+again, with the chiral flag turned into enhanced-stereo groups (CCD: always
+absolute), and derives the molecule's canonical CXSMILES and its parts: each
+distinct fragment with isotope labels removed, neutralized, its own standard
+InChI, CXSMILES, and Bemis–Murcko scaffold (no stereo), flagged organic if it
+contains carbon. [`inchi.py`](inchi.py) holds the shared InChI generation with
+the dative-bond fallback. The parts land in `core.*_molecule_parts`.
+
+[`counterions.py`](counterions.py) (D12) builds the reference keys of parts
+excluded from linking: ChEMBL's salt and solvent lists, and the structures of
+the unwanted ligands with status `exclude`. Whether a listed part counts as a
+counter-ion depends on the rest of the molecule and is decided in SQL during
+the build (`ingestion/entries.py`).
+
+`registry.py` (further linking keys and molecule links) is still a placeholder.

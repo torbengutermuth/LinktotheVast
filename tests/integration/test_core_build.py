@@ -78,6 +78,19 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
         "JOIN core.structure_molecule_sources s ON s.molecule_id = m.id WHERE s.comp_id = 'STI'",
     )
     assert key[0] == "KTUFNOKKBVMGRW-UHFFFAOYSA-N"
+    [sti] = _rows(
+        pg_url,
+        """SELECT m.is_mixture, m.n_parts, m.n_organic_parts, m.smiles, p.inchikey,
+                  p.scaffold_smiles
+           FROM core.structure_molecules m
+           JOIN core.structure_molecule_sources s ON s.molecule_id = m.id
+           JOIN core.structure_molecule_parts p ON p.molecule_id = m.id
+           WHERE s.comp_id = 'STI'""",
+    )
+    assert tuple(sti[:3]) == (False, 1, 1)
+    assert sti[3].startswith("Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)") and sti[4] == key[0]
+    assert sti[5] is not None
+    assert result.counts["structure_molecule_parts"] == result.counts["structure_molecules"]
     info = dict(_rows(pg_url, "SELECT key, value FROM core.build_info WHERE side = 'structure'"))
     assert info["pdb_release"] == "r1" and info["n_structure_entries"] == "2"
 
@@ -150,7 +163,7 @@ INSERT INTO assays (assay_id, chembl_id, doc_id, tid, variant_id, description, a
     (4, 'CHEMBL_A4', 500, 3, NULL, 'Complex binding', 'B', NULL, 7, 'D', 1);
 INSERT INTO molecule_dictionary VALUES
     (1, 'CHEMBL941'), (2, 'CHEMBL_DUP'), (3, 'CHEMBL_NOSTRUCT'), (4, 'CHEMBL_BROKEN'),
-    (5, 'CHEMBL_SALT');
+    (5, 'CHEMBL_SALT'), (6, 'CHEMBL_TFA_SALT'), (7, 'CHEMBL_GLYCEROL'), (8, 'CHEMBL_TFA');
 INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type,
     standard_relation, standard_value, standard_units, pchembl_value, data_validity_comment)
     VALUES
@@ -160,7 +173,10 @@ INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type,
     (1004, 1, 500, 4, 'IC50', '=', 50, 'nM', NULL, NULL),
     (1005, 2, 500, 1, 'GI50', '=', 100, 'nM', 7, NULL),
     (1006, 3, 500, 1, 'IC50', '>', 10000, 'nM', NULL, NULL),
-    (1007, 4, 500, 5, 'Ki', '=', 5, 'uM', 5.3, NULL);
+    (1007, 4, 500, 5, 'Ki', '=', 5, 'uM', 5.3, NULL),
+    (1008, 1, 500, 6, 'IC50', '=', 20, 'nM', 7.7, NULL),
+    (1009, 1, 500, 7, 'IC50', '>', 100000, 'nM', NULL, NULL),
+    (1010, 1, 500, 8, 'IC50', '>', 100000, 'nM', NULL, NULL);
 """
 
 
@@ -179,14 +195,38 @@ def _fake_chembl(url: str) -> None:
                 {"m": 2, "f": molfile},  # same structure as molregno 1: merged
                 {"m": 4, "f": "not a molfile"},  # molregno 3 has no structure at all
                 {"m": 5, "f": salt},
+                {"m": 6, "f": _molfile(IMATINIB + ".OC(=O)C(F)(F)F")},  # TFA is a counter-ion
+                {"m": 7, "f": _molfile("OCC(O)CO")},  # glycerol: unwanted (GOL), excluded
+                {"m": 8, "f": _molfile("OC(=O)C(F)(F)F")},  # TFA alone is the molecule itself
             ],
         )
+    engine.dispose()
+
+
+def _molfile(smiles: str) -> str:
+    return Chem.MolToMolBlock(Chem.MolFromSmiles(smiles))
+
+
+def _unwanted_list(url: str) -> None:
+    """A minimal pdb_staging with glycerol (GOL) as an excluded code."""
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        for statement in (
+            "CREATE SCHEMA pdb_staging",
+            "CREATE TABLE pdb_staging.unwanted_ligands (het_code text, status text)",
+            "CREATE TABLE pdb_staging.ccd_components (comp_id text, smiles text)",
+            "INSERT INTO pdb_staging.unwanted_ligands VALUES ('GOL', 'exclude'), ('STI', 'review')",
+            "INSERT INTO pdb_staging.ccd_components VALUES ('GOL', 'OCC(O)CO'), "
+            f"('STI', '{IMATINIB}')",
+        ):
+            conn.execute(text(statement))
     engine.dispose()
 
 
 def test_build_activity(tmp_path, make_pg_database):
     linker, chembl = make_pg_database(), make_pg_database()
     _migrate(linker)
+    _unwanted_list(linker)
     _fake_chembl(chembl)
 
     result = build_activity(linker, chembl, tmp_path, workers=1)
@@ -210,6 +250,9 @@ def test_build_activity(tmp_path, make_pg_database):
         # 1003 has no structure, 1004 cannot be standardized, 1005 is on a cell line.
         (1006, "CHEMBL941", 1, 100, 1),  # the variant target
         (1007, "CHEMBL_SALT", 3, None, 2),
+        (1008, "CHEMBL_TFA_SALT", 1, None, 1),
+        # 1009 is glycerol, an unwanted ligand (review codes like STI are not excluded).
+        (1010, "CHEMBL_TFA", 1, None, 1),
     ]
     assert entries[1][8] == "Values outside range" and float(entries[0][7]) == 7.6
     assert {r[9] for r in entries} == {"CHEMBL_A1", "CHEMBL_A3", "CHEMBL_A4"}
@@ -219,7 +262,7 @@ def test_build_activity(tmp_path, make_pg_database):
         "AND table_name = 'activity_entries' ORDER BY ordinal_position",
     )
     assert [c[0] for c in columns] == ["id", "chembl_activity_id", "molecule_id", "target_id"]
-    assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 4
+    assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 6
 
     variant = _rows(
         linker,
@@ -244,14 +287,51 @@ def test_build_activity(tmp_path, make_pg_database):
         "LITERATURE",
     )
 
-    # Molecules: imatinib (from two compounds) and the salt, kept as a mixture.
+    # Molecules: imatinib (from two compounds), the two salts, and TFA; not glycerol.
     molecules = _rows(linker, "SELECT inchi FROM core.activity_molecules ORDER BY inchikey")
-    assert len(molecules) == 2
+    assert len(molecules) == 4
     assert any(m[0].startswith("InChI=1S/C2H4O2.Na/") for m in molecules)
+    # ... and split into neutralized parts: acetic acid (organic) and Na+.
+    parts = _rows(
+        linker,
+        """SELECT m.is_mixture, m.n_fragments, m.n_organic_parts, p.part_index, p.smiles,
+                  p.is_organic
+           FROM core.activity_molecules m
+           JOIN core.activity_molecule_parts p ON p.molecule_id = m.id
+           WHERE m.inchi LIKE 'InChI=1S/C2H4O2.Na/%' ORDER BY p.part_index""",
+    )
+    assert [tuple(r) for r in parts] == [
+        (True, 2, 1, 1, "CC(=O)O", True),
+        (True, 2, 1, 2, "[Na+]", False),
+    ]
+    assert result.representation_failures == 0
+
+    # Counter-ions (D12): TFA next to imatinib is one; alone, or acetate next to only
+    # Na+, it is the molecule itself.
+    flags = _rows(
+        linker,
+        """SELECT src.chembl_id, p.smiles, p.is_counterion, p.is_linkable, p.excluded_as,
+                  m.n_linkable_parts
+           FROM core.activity_molecule_parts p
+           JOIN core.activity_molecules m ON m.id = p.molecule_id
+           JOIN core.activity_molecule_sources src ON src.molecule_id = m.id
+           WHERE src.chembl_id IN ('CHEMBL_TFA_SALT', 'CHEMBL_TFA', 'CHEMBL_SALT')
+             AND p.is_organic
+           ORDER BY 1, p.part_index""",
+    )
+    assert [(r[0], r[2], r[3], r[4], r[5]) for r in flags] == [
+        ("CHEMBL_SALT", False, True, None, 1),
+        ("CHEMBL_TFA", False, True, None, 1),
+        ("CHEMBL_TFA_SALT", False, True, None, 1),
+        ("CHEMBL_TFA_SALT", True, False, "Triflutate", 1),
+    ]
+    assert result.counterion_parts == 1 and result.excluded_molecules == 1
+    excluded = list(csv.DictReader(result.reports["excluded_molecules"].open()))
+    assert [(e["label"], e["parts"]) for e in excluded] == [("CHEMBL_GLYCEROL", "GOL")]
     assert result.duplicate_inchikeys == 1 and result.merged_molecules == 1
     assert result.duplicate_examples == [("KTUFNOKKBVMGRW-UHFFFAOYSA-N", "CHEMBL941 CHEMBL_DUP")]
     assert result.standardization_failures == 1
-    assert result.counts["activities_without_molecule"] == 1
+    assert result.counts["activities_without_linkable_molecule"] == 2  # 1004 and 1009
     assert result.counts["activity_targets"] == 3 and result.counts["activity_sequences"] == 4
     info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
     assert info["chembl_version"] == "ChEMBL_99"

@@ -51,6 +51,7 @@ SIDE = "structure"
 #: In dependency order (referenced tables first).
 TABLES = (
     "structure_molecules",
+    "structure_molecule_parts",
     "structure_molecule_sources",
     "structure_sequences",
     "structure_targets",
@@ -93,7 +94,7 @@ WHERE p.polymer_type = 'Protein' AND s.sequence <> ''
   AND p.entry_id IN (
       SELECT i.entry_id FROM tmp_instances i
       JOIN tmp_standardized t ON t.source_id = i.comp_id
-      WHERE t.inchikey IS NOT NULL
+      WHERE t.inchikey IS NOT NULL AND t.n_linkable_parts > 0
   )
 """
 
@@ -200,6 +201,10 @@ def build_structure(
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,
                     "standardization_failures": result.standardization_failures,
+                    "representation_failures": result.representation_failures,
+                    "excluded_molecules": result.excluded_molecules,
+                    "counterion_parts": result.counterion_parts,
+                    "unwanted_parts": result.unwanted_parts,
                 },
             )
             conn.commit()

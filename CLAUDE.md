@@ -12,8 +12,9 @@ molecules are linked (RDKit-based registry: `identical` / `parent` /
 
 **Status:** early. Implemented: downloading PDB and ChEMBL, loading them into
 PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
-(`structure_*`, `activity_*`: molecules as standard InChI, targets as protein
-sequences, entries; decision D10, `docs/data-model.md`). Molecule
+(`structure_*`, `activity_*`: molecules as standard InChI with CXSMILES and
+parts, targets as protein sequences, entries; decisions D10, D11,
+`docs/data-model.md`). Molecule
 standardization lives in `molecules/standardize.py`. Molecule linking keys
 (`molecules/registry.py`), BLAST (`sequences/`), entry linking (`linking/`),
 the `derived` tables, and the BindingDB and PDBbind adapters are placeholders.
@@ -92,7 +93,12 @@ ingestion/sources/
                           organize_schemas moves tables into topic schemas (SCHEMAS) + search_path
 resources/unwanted_ligands.csv   package data, loaded into the unwanted_ligands table
 molecules/standardize.py  pure: molfile/SMILES → chembl_structure_pipeline → standard InChI(Key);
-                          no get_parent (salts kept); dative bonds removed only if InChI fails
+                          no get_parent (salts kept); calls representations on the same molfile
+molecules/inchi.py        InChI from molfile; dative bonds removed only if InChI fails
+molecules/representations.py  D11: chiral flag → enhanced stereo CXSMILES (CCD = absolute),
+                          parts (fragments: isotopes removed, neutralized, InChI, scaffold)
+molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwanted ligands;
+                          FLAG_PARTS in ingestion/entries.py sets is_counterion/is_unwanted/is_linkable
 ingestion/entries.py      shared build steps: spawn pool standardization, COPY helpers,
                           InChIKey dedup + reports (DATA_DIR/builds/<side>/), core.build_info
 ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
@@ -132,6 +138,8 @@ Key invariants to preserve when touching ingestion:
   tables, then TRUNCATE and refill one side's `core` tables in a single
   transaction; surrogate IDs are only stable within a build. Only linkable
   activities are kept (structure that standardizes + protein-sequence target).
+  Molecules without a linkable part (D12) are not stored, so they give no
+  entries; downstream code must use only parts with `is_linkable`.
   Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`

@@ -62,8 +62,9 @@ def test_unparsable_input_is_reported():
 
 
 def test_standardize_record_never_raises():
-    assert standardize_record(("STI", SMILES, IMATINIB))[2] == IMATINIB_KEY
-    source_id, inchi, inchikey, error = standardize_record(("X", SMILES, "C1CC"))
-    assert (source_id, inchi, inchikey) == ("X", None, None) and error
-    assert standardize_record(("Y", MOLFILE, None))[3] == "empty molfile"
-    assert "unknown input kind" in standardize_record(("Z", "inchi", "InChI=1S/H2O/h1H2"))[3]
+    source_id, result, error = standardize_record(("STI", SMILES, IMATINIB))
+    assert (source_id, result.inchikey, error) == ("STI", IMATINIB_KEY, None)
+    source_id, result, error = standardize_record(("X", SMILES, "C1CC"))
+    assert (source_id, result) == ("X", None) and error
+    assert standardize_record(("Y", MOLFILE, None))[2] == "empty molfile"
+    assert "unknown input kind" in standardize_record(("Z", "inchi", "InChI=1S/H2O/h1H2"))[2]

@@ -244,7 +244,9 @@ over only when finished, so an interrupted load never replaces good data.
 
 `build structure` and `build activity` fill the `core` schema with one set of
 tables per side: molecules (standard InChI after `chembl_structure_pipeline`
-standardization, salts kept, one per InChIKey), targets made of protein
+standardization, salts kept, one per InChIKey, with a CXSMILES with enhanced
+stereo and its parts: fragments without isotopes, neutralized, each with its
+own InChI and Bemis–Murcko scaffold), targets made of protein
 sequences, and entries (`structure_entries`: PDB ID + molecule + target;
 `activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
 assay, and document in `activity_entry_details`). Each build replaces its side in one transaction and reports, in

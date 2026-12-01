@@ -261,6 +261,12 @@ def _print_build(result: object) -> None:
     if result.duplicate_inchikeys > len(result.duplicate_examples):
         typer.echo("  ...")
     typer.echo(f"Not standardized: {result.standardization_failures} source molecules")
+    typer.echo(f"Representations incomplete: {result.representation_failures} parts or molecules")
+    typer.echo(
+        f"Excluded parts: {result.counterion_parts} counter-ions/solvents, "
+        f"{result.unwanted_parts} unwanted ligands; "
+        f"{result.excluded_molecules} source molecules without a linkable part left out"
+    )
     for name, path in result.reports.items():
         typer.echo(f"  report {name}: {path}")
 

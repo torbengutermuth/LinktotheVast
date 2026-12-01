@@ -34,6 +34,7 @@ from sqlalchemy import Connection, text
 from bioactivity_linker import __version__
 from bioactivity_linker.db.engine import CORE_SCHEMA
 from bioactivity_linker.ingestion.base import atomic_write_text, utc_now
+from bioactivity_linker.molecules.counterions import counterion_keys, unwanted_keys
 from bioactivity_linker.molecules.standardize import quiet_rdkit, standardize_record
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,13 @@ class BuildResult:
     #: InChIKeys whose source molecules have different InChIs (true key collisions).
     inchikey_collisions: int = 0
     standardization_failures: int = 0
+    #: Molecules with an InChI whose representations or parts (partly) failed.
+    representation_failures: int = 0
+    #: Source molecules left out because none of their parts is linkable (D12).
+    excluded_molecules: int = 0
+    #: Parts of the stored molecules flagged as counter-ion/solvent or unwanted ligand.
+    counterion_parts: int = 0
+    unwanted_parts: int = 0
     #: The first cases, for the terminal: (inchikey, source labels).
     duplicate_examples: list[tuple[str, str]] = field(default_factory=list)
     reports: dict[str, Path] = field(default_factory=dict)
@@ -84,8 +92,10 @@ def require_core_tables(conn: Connection, tables: Iterable[str]) -> None:
 
 def standardize_all(
     records: Iterable[tuple[str, str, str | None]], *, workers: int
-) -> Iterator[tuple[str, str | None, str | None, str | None]]:
+) -> Iterator[tuple[str, Any, str | None]]:
     """Standardize ``(source_id, kind, text)`` records, in worker processes if ``workers > 1``.
+
+    Yields ``(source_id, Standardized | None, error)`` (see ``standardize_record``).
 
     Workers are spawned rather than forked, so they never inherit the parent's
     database connections.
@@ -129,15 +139,147 @@ def transfer(source: Connection, query: str, target: Connection, table: str) -> 
     return count
 
 
-STANDARDIZED_DDL = """
-CREATE TEMP TABLE tmp_standardized (
-    source_id text PRIMARY KEY,
-    label text,
-    inchi text,
-    inchikey text,
-    error text
+#: One row per part of each standardized source molecule (part columns NULL if it
+#: has none): a single COPY stream, since one connection cannot run two COPYs.
+RESULTS_DDL = """
+CREATE TEMP TABLE tmp_results (
+    source_id text, label text, inchi text, inchikey text, smiles text,
+    n_fragments integer, error text, representation_error text,
+    part_index integer, part_inchi text, part_inchikey text, part_smiles text,
+    part_scaffold text, part_is_organic boolean, part_n_copies integer,
+    part_n_heavy_atoms integer, part_error text,
+    -- Set by FLAG_PARTS (decision D12), not by the COPY.
+    part_on_list boolean NOT NULL DEFAULT false,
+    part_is_counterion boolean NOT NULL DEFAULT false,
+    part_is_unwanted boolean NOT NULL DEFAULT false,
+    part_is_linkable boolean NOT NULL DEFAULT false,
+    part_excluded_as text
 )
 """
+RESULT_COLUMNS = (
+    "source_id", "label", "inchi", "inchikey", "smiles", "n_fragments", "error",
+    "representation_error", "part_index", "part_inchi", "part_inchikey", "part_smiles",
+    "part_scaffold", "part_is_organic", "part_n_copies", "part_n_heavy_atoms", "part_error",
+)  # fmt: skip
+
+#: Reference keys of excluded parts: counter-ions/solvents (InChIKey connectivity
+#: block) and unwanted ligands (full InChIKey); see molecules/counterions.py.
+EXCLUSIONS_DDL = """
+CREATE TEMP TABLE tmp_exclusions (kind text, key text, name text, PRIMARY KEY (kind, key))
+"""
+COUNTERION, UNWANTED = "counterion", "unwanted"
+
+#: Decision D12. A part on the counter-ion/solvent list is a counter-ion only
+#: if the molecule has another organic part that is neither listed nor
+#: unwanted (as ChEMBL's get_parent: a molecule never loses all its parts to
+#: the list). Unwanted ligands are excluded wherever they occur. Linkable
+#: parts are the remaining organic parts with an InChI, or, in molecules
+#: without any organic part (metal complexes), the remaining parts.
+FLAG_PARTS = [
+    """
+    UPDATE tmp_results r SET part_is_unwanted = true, part_excluded_as = e.name
+    FROM tmp_exclusions e
+    WHERE e.kind = 'unwanted' AND e.key = r.part_inchikey
+    """,
+    """
+    UPDATE tmp_results r SET part_on_list = true
+    FROM tmp_exclusions e
+    WHERE e.kind = 'counterion' AND e.key = left(r.part_inchikey, 14)
+    """,
+    """
+    CREATE TEMP TABLE tmp_source_flags AS
+    SELECT source_id,
+           COALESCE(bool_or(part_is_organic), false) AS has_organic,
+           COALESCE(bool_or(part_is_organic AND part_inchikey IS NOT NULL
+                            AND NOT part_is_unwanted AND NOT part_on_list), false) AS has_drug
+    FROM tmp_results GROUP BY source_id
+    """,
+    """
+    UPDATE tmp_results r
+    SET part_is_counterion = r.part_on_list AND f.has_drug,
+        part_excluded_as = CASE
+            WHEN r.part_on_list AND f.has_drug AND NOT r.part_is_unwanted
+            THEN (SELECT e.name FROM tmp_exclusions e
+                  WHERE e.kind = 'counterion' AND e.key = left(r.part_inchikey, 14))
+            ELSE r.part_excluded_as END,
+        part_is_linkable = r.part_inchikey IS NOT NULL
+            AND NOT r.part_is_unwanted
+            AND NOT (r.part_on_list AND f.has_drug)
+            AND (COALESCE(r.part_is_organic, false) OR NOT f.has_organic)
+    FROM tmp_source_flags f
+    WHERE f.source_id = r.source_id AND r.part_index IS NOT NULL
+    """,
+]
+
+#: One row per source molecule, for the dedup, sources, and reports.
+STANDARDIZED = """
+CREATE TEMP TABLE tmp_standardized AS
+SELECT DISTINCT ON (r.source_id) r.source_id, r.label, r.inchi, r.inchikey, r.smiles,
+       r.n_fragments, r.error, r.representation_error, c.n_linkable_parts
+FROM tmp_results r
+JOIN (SELECT source_id, COUNT(*) FILTER (WHERE part_is_linkable) AS n_linkable_parts
+      FROM tmp_results GROUP BY source_id) c ON c.source_id = r.source_id
+ORDER BY r.source_id, r.part_index
+"""
+
+#: The source molecule whose representations a deduplicated molecule gets
+#: (the first by source ID; they share the InChI, so only stereo groups can differ).
+REPRESENTATIVES = """
+CREATE TEMP TABLE tmp_representatives AS
+SELECT DISTINCT ON (inchikey) inchikey, source_id
+FROM tmp_standardized WHERE inchikey IS NOT NULL ORDER BY inchikey, source_id
+"""
+
+
+def _result_rows(source_id: str, label: str | None, result: Any, error: str | None) -> list:
+    if result is None:
+        return [(source_id, label, None, None, None, None, error, None) + (None,) * 9]
+    rep = result.representations
+    molecule = (
+        source_id, label, result.inchi, result.inchikey, rep.smiles, rep.n_fragments, None,
+        rep.error,
+    )  # fmt: skip
+    if not rep.parts:
+        return [molecule + (None,) * 9]
+    return [
+        molecule
+        + (
+            index,
+            p.inchi,
+            p.inchikey,
+            p.smiles,
+            p.scaffold_smiles,
+            p.is_organic,
+            p.n_copies,
+            p.n_heavy_atoms,
+            p.error,
+        )  # fmt: skip
+        for index, p in enumerate(rep.parts, start=1)
+    ]
+
+
+UNWANTED_STRUCTURES = """
+SELECT u.het_code, c.smiles
+FROM pdb_staging.unwanted_ligands u
+JOIN pdb_staging.ccd_components c ON c.comp_id = u.het_code
+WHERE u.status = 'exclude'
+ORDER BY u.het_code
+"""
+
+
+def exclusion_rows(conn: Connection) -> list[tuple[str, str, str]]:
+    """``(kind, key, name)`` for :data:`FLAG_PARTS` (decision D12).
+
+    The unwanted ligands' structures come from the CCD in ``pdb_staging``; if
+    it has not been loaded, only counter-ions and solvents are excluded.
+    """
+    rows = [(COUNTERION, key, name) for key, name in counterion_keys().items()]
+    if conn.execute(text("SELECT to_regclass('pdb_staging.ccd_components')")).scalar() is None:
+        logger.warning("pdb_staging is not loaded; unwanted ligands are not excluded from parts")
+        return rows
+    structures = conn.execute(text(UNWANTED_STRUCTURES)).all()
+    rows += [(UNWANTED, key, code) for key, code in unwanted_keys(structures).items()]
+    return rows
 
 
 def standardize_into_temp(
@@ -146,10 +288,14 @@ def standardize_into_temp(
     *,
     workers: int,
 ) -> int:
-    """Standardize ``(source_id, label, kind, text)`` records into ``tmp_standardized``.
+    """Standardize ``(source_id, label, kind, text)`` records into temporary tables.
 
-    ``label`` is what reports show for the source molecule (CCD code, ChEMBL ID).
+    Fills ``tmp_results`` (per part, with the exclusion flags of D12),
+    ``tmp_standardized`` (per source molecule, with ``n_linkable_parts``), and
+    ``tmp_representatives`` (per InChIKey). ``label`` is what reports show for
+    the source molecule (CCD code, ChEMBL ID).
     """
+    exclusions = exclusion_rows(conn)
     labels: dict[str, str | None] = {}
 
     def inputs() -> Iterator[tuple[str, str, str | None]]:
@@ -157,34 +303,76 @@ def standardize_into_temp(
             labels[source_id] = label
             yield source_id, kind, value
 
-    def rows() -> Iterator[tuple[str, str | None, str | None, str | None, str | None]]:
+    def rows() -> Iterator[tuple]:
         done = 0
-        for source_id, inchi, inchikey, error in standardize_all(inputs(), workers=workers):
+        for source_id, result, error in standardize_all(inputs(), workers=workers):
             done += 1
             if done % 100_000 == 0:
                 logger.info("Standardized %d molecules", done)
-            yield source_id, labels.pop(source_id, None), inchi, inchikey, error
+            yield from _result_rows(source_id, labels.pop(source_id, None), result, error)
 
-    conn.execute(text(STANDARDIZED_DDL))
-    count = copy_rows(
-        conn, "tmp_standardized", ("source_id", "label", "inchi", "inchikey", "error"), rows()
-    )
-    conn.execute(text("ANALYZE tmp_standardized"))
+    conn.execute(text(RESULTS_DDL))
+    conn.execute(text(EXCLUSIONS_DDL))
+    copy_rows(conn, "tmp_exclusions", ("kind", "key", "name"), exclusions)
+    copy_rows(conn, "tmp_results", RESULT_COLUMNS, rows())
+    conn.execute(text("CREATE INDEX ON tmp_results (part_inchikey)"))
+    conn.execute(text("ANALYZE tmp_results"))
+    for statement in FLAG_PARTS:
+        conn.execute(text(statement))
+    conn.execute(text(STANDARDIZED))
+    conn.execute(text("ALTER TABLE tmp_standardized ADD PRIMARY KEY (source_id)"))
+    conn.execute(text(REPRESENTATIVES))
+    conn.execute(text("CREATE INDEX ON tmp_results (source_id)"))
+    for table in ("tmp_results", "tmp_standardized", "tmp_representatives"):
+        conn.execute(text(f"ANALYZE {table}"))
+    count = conn.execute(text("SELECT COUNT(*) FROM tmp_standardized")).scalar_one()
     conn.commit()
     logger.info("Standardized %d source molecules", count)
     return count
 
 
 def insert_molecules(conn: Connection, side: str) -> None:
-    """Fill ``<side>_molecules``: one row per InChIKey, numbered in InChIKey order."""
+    """Fill ``<side>_molecules`` and ``<side>_molecule_parts`` (one molecule per InChIKey).
+
+    Molecules are numbered in InChIKey order; their representations and parts
+    come from the representative source molecule. Molecules without a
+    linkable part (only unwanted ligands, decision D12) are left out, so their
+    sources and entries are too.
+    """
     conn.execute(
         text(
             f"""
-            INSERT INTO {CORE_SCHEMA}.{side}_molecules (id, inchi, inchikey)
-            SELECT row_number() OVER (ORDER BY inchikey), min(inchi), inchikey
-            FROM tmp_standardized
-            WHERE inchikey IS NOT NULL
-            GROUP BY inchikey
+            INSERT INTO {CORE_SCHEMA}.{side}_molecules
+                (id, inchi, inchikey, smiles, is_mixture, n_fragments, n_parts, n_organic_parts,
+                 n_linkable_parts)
+            SELECT row_number() OVER (ORDER BY s.inchikey), s.inchi, s.inchikey, s.smiles,
+                   s.n_fragments > 1, s.n_fragments,
+                   (SELECT COUNT(*) FROM tmp_results r
+                    WHERE r.source_id = s.source_id AND r.part_index IS NOT NULL),
+                   (SELECT COUNT(*) FROM tmp_results r
+                    WHERE r.source_id = s.source_id AND r.part_is_organic),
+                   s.n_linkable_parts
+            FROM tmp_representatives rep
+            JOIN tmp_standardized s ON s.source_id = rep.source_id
+            WHERE s.n_linkable_parts > 0
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {CORE_SCHEMA}.{side}_molecule_parts
+                (id, molecule_id, part_index, inchi, inchikey, smiles, scaffold_smiles,
+                 is_organic, n_copies, n_heavy_atoms, error, is_counterion, is_unwanted,
+                 is_linkable, excluded_as)
+            SELECT row_number() OVER (ORDER BY m.id, r.part_index), m.id, r.part_index,
+                   r.part_inchi, r.part_inchikey, r.part_smiles, r.part_scaffold,
+                   r.part_is_organic, r.part_n_copies, r.part_n_heavy_atoms, r.part_error,
+                   r.part_is_counterion, r.part_is_unwanted, r.part_is_linkable,
+                   r.part_excluded_as
+            FROM tmp_representatives rep
+            JOIN {CORE_SCHEMA}.{side}_molecules m ON m.inchikey = rep.inchikey
+            JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
             """
         )
     )
@@ -206,6 +394,30 @@ SELECT source_id, label, error FROM tmp_standardized
 WHERE inchikey IS NULL ORDER BY label, source_id
 """
 
+#: Source molecules left out because no part is linkable (D12), with the reasons.
+EXCLUDED_QUERY = """
+SELECT s.source_id, s.label, s.inchikey,
+       string_agg(COALESCE(r.part_excluded_as,
+                           CASE WHEN r.part_inchikey IS NULL THEN 'no InChI'
+                                WHEN NOT r.part_is_organic THEN 'inorganic' END),
+                  ' ' ORDER BY r.part_index) AS parts
+FROM tmp_standardized s
+JOIN tmp_results r ON r.source_id = s.source_id
+WHERE s.inchikey IS NOT NULL AND s.n_linkable_parts = 0
+GROUP BY s.source_id, s.label, s.inchikey
+ORDER BY s.label, s.source_id
+"""
+
+#: Molecules that have an InChI but whose representations or parts failed.
+REPRESENTATION_FAILURES_QUERY = """
+SELECT r.source_id, r.label, r.inchikey, r.part_index,
+       COALESCE(r.representation_error, r.part_error) AS error
+FROM tmp_results r
+JOIN tmp_representatives rep ON rep.source_id = r.source_id
+WHERE r.representation_error IS NOT NULL OR r.part_error IS NOT NULL
+ORDER BY r.label, r.source_id, r.part_index
+"""
+
 
 def _csv(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
     buffer = io.StringIO()
@@ -223,6 +435,17 @@ def molecule_reports(
         text(DUPLICATES_QUERY.format(molecules=f"{CORE_SCHEMA}.{side}_molecules"))
     ).all()
     failures = conn.execute(text(FAILURES_QUERY)).all()
+    representation_failures = conn.execute(text(REPRESENTATION_FAILURES_QUERY)).all()
+    result.representation_failures = len(representation_failures)
+    excluded = conn.execute(text(EXCLUDED_QUERY)).all()
+    result.excluded_molecules = len(excluded)
+    parts = f"{CORE_SCHEMA}.{side}_molecule_parts"
+    result.counterion_parts, result.unwanted_parts = conn.execute(
+        text(
+            f"SELECT COUNT(*) FILTER (WHERE is_counterion), COUNT(*) FILTER (WHERE is_unwanted) "
+            f"FROM {parts}"
+        )
+    ).one()
     result.duplicate_inchikeys = len(duplicates)
     result.merged_molecules = sum(row.n_sources - 1 for row in duplicates)
     result.inchikey_collisions = sum(1 for row in duplicates if row.different_inchi)
@@ -233,6 +456,8 @@ def molecule_reports(
     paths = {
         "molecule_duplicates": report_dir / "molecule_duplicates.csv",
         "standardization_failures": report_dir / "standardization_failures.csv",
+        "representation_failures": report_dir / "representation_failures.csv",
+        "excluded_molecules": report_dir / "excluded_molecules.csv",
     }
     atomic_write_text(
         paths["molecule_duplicates"],
@@ -244,6 +469,17 @@ def molecule_reports(
     atomic_write_text(
         paths["standardization_failures"],
         _csv(("source_id", "label", "error"), (tuple(row) for row in failures)),
+    )
+    atomic_write_text(
+        paths["representation_failures"],
+        _csv(
+            ("source_id", "label", "inchikey", "part_index", "error"),
+            (tuple(row) for row in representation_failures),
+        ),
+    )
+    atomic_write_text(
+        paths["excluded_molecules"],
+        _csv(("source_id", "label", "inchikey", "parts"), (tuple(row) for row in excluded)),
     )
     result.reports.update(paths)
     if result.inchikey_collisions:

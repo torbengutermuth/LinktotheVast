@@ -219,6 +219,61 @@ anyway). On the CCD this gives every component an InChI; about two thirds of
 the affected 388 match the CCD's own InChIKey and the rest differ in E/Z or
 H-count details next to the metal.
 
+### D11. Molecule representations: Accepted (2026-12-01)
+
+Every molecule (both sides) gets further representations, computed during
+`build structure|activity` from the same standardized molfile its InChI comes
+from ([`molecules/representations.py`](../src/bioactivity_linker/molecules/representations.py)):
+
+- **Mixture annotation:** the molecule is split into its disconnected
+  fragments; `is_mixture`, `n_fragments`, `n_parts`, and `n_organic_parts` are
+  stored on the molecule. Metals bonded to their ligand (heme, cisplatin) stay
+  one fragment, although standard InChI writes them as separate components.
+- **Parts** (`*_molecule_parts`): one row per distinct fragment, with
+  `n_copies`. Every organic part (one containing carbon) is handled
+  separately; inorganic parts (counter-ions, water, metals) are kept and
+  flagged `is_organic = false`. Each part has all isotope labels removed and
+  is neutralized (`chembl_structure_pipeline` `uncharge_mol`), and gets its own
+  standard InChI and InChIKey. The molecule row keeps the InChI of the whole,
+  unmodified molecule.
+- **Canonical CXSMILES with enhanced stereo** for the molecule and each part.
+  Standard InChI only expresses absolute stereo, so the stereo groups come from
+  the molfile: ChEMBL chiral flag 0 (racemic or relative; 588,510 ChEMBL 37
+  compounds with stereocentres) becomes an AND group (`&1`), chiral flag 1 the
+  absolute group (`a`). CCD stereo is absolute, so CCD molecules are written
+  like chiral flag 1 and the same enantiomer has the same CXSMILES on both
+  sides.
+- **Bemis–Murcko scaffold** of each part: RDKit `MurckoScaffold`, canonical
+  SMILES **without** stereo, NULL for acyclic parts (D2).
+
+Molecules merged by InChIKey take their representations from one source
+molecule (the first by source ID). Representation failures do not drop a
+molecule; they are reported in `DATA_DIR/builds/<side>/representation_failures.csv`.
+
+### D12. Counter-ions and unwanted ligands in parts: Accepted (2026-12-01)
+
+Parts that are not the molecule of interest are flagged and excluded from all
+further processing ([`molecules/counterions.py`](../src/bioactivity_linker/molecules/counterions.py),
+flags set during the build):
+
+- **`is_counterion`:** the part is on `chembl_structure_pipeline`'s salt or
+  solvent list (`salts.smi`, `solvents.smi`; 168 structures), matched on the
+  InChIKey's connectivity block, **and** the molecule has another organic part
+  that is neither listed nor unwanted. Like ChEMBL's `get_parent`, a molecule
+  never loses all its parts to the list: TFA in a TFA salt is a counter-ion,
+  TFA or L-arginine on their own are not.
+- **`is_unwanted`:** the part has the structure (full InChIKey, after the same
+  isotope removal and neutralization) of a CCD code with status `exclude` on
+  the unwanted-ligand list (D5); `review` codes are not used (Q10). This
+  applies on both sides and also catches CCD codes that are not on the list
+  but are the same compound (`FLC` = `CIT`, `PI` = `PO4`).
+- **`is_linkable`:** organic (or the molecule has no organic part at all),
+  has an InChI, and is neither of the above. `excluded_as` names the matched
+  counter-ion or CCD code.
+- A molecule without any linkable part is not stored, so it gives no
+  structure or activity entries. Each build lists those source molecules in
+  `DATA_DIR/builds/<side>/excluded_molecules.csv`.
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?

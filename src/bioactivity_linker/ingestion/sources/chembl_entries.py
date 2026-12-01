@@ -64,6 +64,7 @@ WORK_MEM = "256MB"
 #: In dependency order (referenced tables first).
 TABLES = (
     "activity_molecules",
+    "activity_molecule_parts",
     "activity_molecule_sources",
     "activity_sequences",
     "activity_targets",
@@ -541,7 +542,7 @@ def build_activity(
                 )
             ).scalar_one()
             result.counts = table_counts(conn, TABLES)
-            result.counts["activities_without_molecule"] = dropped
+            result.counts["activities_without_linkable_molecule"] = dropped
             record_build_info(
                 conn,
                 SIDE,
@@ -551,6 +552,10 @@ def build_activity(
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,
                     "standardization_failures": result.standardization_failures,
+                    "representation_failures": result.representation_failures,
+                    "excluded_molecules": result.excluded_molecules,
+                    "counterion_parts": result.counterion_parts,
+                    "unwanted_parts": result.unwanted_parts,
                 },
             )
             conn.commit()

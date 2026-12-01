@@ -9,7 +9,7 @@ databases are described in the
 ## `core` (implemented)
 
 Defined in [`db/models.py`](../src/bioactivity_linker/db/models.py), created
-by Alembic (`migrations/versions/0002_*`, `0003_*`), and filled by
+by Alembic (`migrations/versions/0002_*` to `0004_*`), and filled by
 `bioactivity-linker build structure` and `build activity`. Each command
 rebuilds its side completely in one transaction, so the surrogate `id`s are
 only stable within one build.
@@ -22,6 +22,7 @@ later, by BLAST between `structure_sequences` and `activity_sequences`.
 ```
 structure_molecules ─┐                    ┌─ activity_molecules
   (one per InChIKey) │                    │    (one per InChIKey)
+  └ structure_molecule_parts              │    └ activity_molecule_parts
 structure_molecule_sources (comp_id)      activity_molecule_sources (molregno)
                      │                    │
               structure_entries      activity_entries ── activity_entry_details (1:1)
@@ -41,7 +42,20 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
   CCD component's stereo SMILES, **without** splitting salts or mixtures
   ([`molecules/standardize.py`](../src/bioactivity_linker/molecules/standardize.py)).
-  More keys (parent, scaffold, …) are added later (D2).
+  Also (D11): `smiles` (canonical CXSMILES with enhanced stereo from the
+  molfile's chiral flag), and the mixture annotation `is_mixture`,
+  `n_fragments`, `n_parts`, `n_organic_parts`.
+- **`structure_molecule_parts`**, **`activity_molecule_parts`** (D11): one row
+  per distinct fragment of a molecule (`part_index`, organic parts first,
+  larger first; `n_copies`), with isotope labels removed and charges
+  neutralized: `inchi`, `inchikey` (indexed), `smiles` (CXSMILES),
+  `scaffold_smiles` (Bemis–Murcko, no stereo, hash-indexed), `is_organic`
+  (contains carbon), `n_heavy_atoms`, and `error` if no InChI could be
+  generated. Flags (D12): `is_counterion` (ChEMBL salt/solvent list, when the
+  molecule has another organic part), `is_unwanted` (structure of an
+  `exclude` CCD code), `is_linkable`, and `excluded_as`. Only linkable parts
+  are compared by molecule linking; molecules without one
+  (`n_linkable_parts` on the molecule) are not stored.
 - **`structure_molecule_sources`** (`comp_id` → `molecule_id`),
   **`activity_molecule_sources`** (`chembl_molregno`, `chembl_id` →
   `molecule_id`): which source molecules a molecule stands for. Source
