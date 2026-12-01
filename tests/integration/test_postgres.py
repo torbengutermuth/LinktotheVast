@@ -4,6 +4,7 @@ Each test gets a throwaway database (``pg_url`` fixture) on the server from
 DATABASE_URL, so the real ``linker`` database is never touched.
 """
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,13 @@ def test_load_pdb_into_staging_schema(tmp_path, pg_url, pdb_transport, no_sleep_
     assert constraints["fk_ligand_instances_ccd_components"] is False
     assert unvalidated == "fk_ligand_instances_ccd_components"
 
+    # Adding the keys on PostgreSQL must not strip them from later CREATE TABLEs.
+    sqlite_location, _ = load_pdb(release)
+    con = sqlite3.connect(sqlite_location)
+    references = {r[2] for r in con.execute("PRAGMA foreign_key_list(ligand_instances)")}
+    con.close()
+    assert references == {"entries", "ccd_components"}
+
 
 def test_migrations_create_core_and_derived(pg_url):
     config = Config(str(REPO / "alembic.ini"))
@@ -149,3 +157,15 @@ def test_chembl_tables_move_into_topic_schemas(pg_url):
 
     with pytest.raises(Exception, match="lacks tables"):
         verify_chembl_postgres(pg_url, "99")  # finds tables in any schema, still checks them
+
+
+def test_server_identity_is_readable(pg_url):
+    from bioactivity_linker.db import admin_engine
+    from bioactivity_linker.ingestion.sources.chembl_postgres import server_identity
+
+    admin = admin_engine(pg_url)
+    try:
+        identity = server_identity(admin)
+    finally:
+        admin.dispose()
+    assert identity is not None and identity.isdigit()

@@ -1,0 +1,12 @@
+# Only pyproject.toml, uv.lock, README.md, alembic.ini, src/ and migrations/ go into the image.
+.env
+.git
+.venv
+.vscode
+.pytest_cache
+.ruff_cache
+**/__pycache__
+*.py[cod]
+data
+docs
+tests

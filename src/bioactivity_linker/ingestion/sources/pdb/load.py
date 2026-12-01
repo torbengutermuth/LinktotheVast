@@ -421,7 +421,9 @@ def _add_foreign_keys(engine: Engine) -> list[str]:
     with engine.begin() as conn:
         for table in metadata.sorted_tables:
             for fk in sorted(table.foreign_key_constraints, key=lambda c: str(c.name)):
-                ddl = AddConstraint(fk).compile(dialect=conn.dialect)
+                # isolate_from_table=False: by default AddConstraint marks the shared
+                # constraint so later CREATE TABLEs (e.g. a SQLite load) omit it.
+                ddl = AddConstraint(fk, isolate_from_table=False).compile(dialect=conn.dialect)
                 conn.execute(text(f"{ddl} NOT VALID"))
                 try:
                     with conn.begin_nested():

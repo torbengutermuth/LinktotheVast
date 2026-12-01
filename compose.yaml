@@ -52,5 +52,31 @@ services:
       timeout: 5s
       retries: 10
 
+  # The bioactivity-linker CLI (Dockerfile). Not started by `docker compose up`
+  # (profile "cli"); run one command at a time:
+  #   docker compose run --rm app status
+  #   docker compose run --rm app download pdb
+  #   docker compose run --rm --entrypoint alembic app upgrade head
+  app:
+    build: .
+    image: bioactivity-linker:latest
+    profiles: [cli]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Files written to DATA_DIR belong to the host user, not root.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      # Same credentials as the server above, reached by its service name. A
+      # password with characters such as @ : / % must be URL-encoded here.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-linker}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-linker}
+      # ChEMBL defaults to the same server; set APP_CHEMBL_DATABASE_URL only for
+      # another one (the host's CHEMBL_DATABASE_URL may point at localhost).
+      CHEMBL_DATABASE_URL: ${APP_CHEMBL_DATABASE_URL:-}
+      DATA_DIR: /data
+    volumes:
+      # Downloads and releases, writable (the database service sees them read-only).
+      - ${DATA_DIR:-./data}:/data
+
 volumes:
   postgres_data:

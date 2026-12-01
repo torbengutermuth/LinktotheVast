@@ -147,7 +147,9 @@ EBI's instructions (`pg_restore --no-owner`):
 2. Run `pg_restore --jobs 4` into it, either inside the compose service
    (`--runner docker`, the dump is visible there under `/data`) or with the
    host's client tools (`--runner local`). `auto` prefers Docker for a server
-   on this machine. The table of contents (`pg_restore --list`) is passed on
+   on this machine. In the `app` container (`docker compose run --rm app load
+   chembl`) the server is `postgres`, so `auto` uses the image's own
+   `pg_restore`. The table of contents (`pg_restore --list`) is passed on
    standard input with the indexes below commented out.
 3. Build those indexes again as hash indexes.
 4. Move the tables from `public` into topic schemas (below).

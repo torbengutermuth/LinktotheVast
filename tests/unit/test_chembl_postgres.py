@@ -67,7 +67,9 @@ def server(monkeypatch):
     monkeypatch.setattr(cp, "admin_engine", lambda _url: admin)
     monkeypatch.setattr(cp, "make_engine", lambda _url: admin)
     monkeypatch.setattr(cp, "database_exists", lambda _admin, name: name in existing)
+    monkeypatch.setattr(cp, "server_identity", lambda _admin: admin.server_id)
     admin.existing = existing
+    admin.server_id = "7300000000000000001"
     return admin
 
 
@@ -226,6 +228,38 @@ def test_second_run_is_skipped(tmp_path, server):
     again = cp.restore_chembl(tmp_path, "99", URL, runner="local", run=run)
     assert again.skipped and again.counts == {"a": 1}
     assert len(calls) == 2, "list and restore once, nothing on the second run"
+
+
+def test_restore_is_recognised_under_another_host_name(tmp_path, server):
+    """Host (localhost) and compose container (postgres) reach the same cluster."""
+    release = _release(tmp_path)
+    run, calls = _runner()
+    cp.restore_chembl(tmp_path, "99", URL, runner="local", run=run, verify=lambda *_: {"a": 1})
+    server.existing.add("chembl_99")
+    in_container = URL.replace("@localhost:", "@postgres:")
+    again = cp.restore_chembl(
+        tmp_path, "99", in_container, runner="local", run=run, organize=lambda _: {}
+    )
+    assert again.skipped and len(calls) == 2
+    manifest = json.loads((release / "manifest.json").read_text())
+    assert manifest["items"]["postgres"]["server_id"] == server.server_id
+
+    server.server_id = "another cluster"
+    with pytest.raises(cp.ChemblRestoreError, match="--replace"):
+        cp.restore_chembl(tmp_path, "99", in_container, runner="local", run=run)
+
+
+def test_old_manifest_without_server_id_falls_back_to_the_url(tmp_path, server):
+    release = _release(tmp_path)
+    manifest = json.loads((release / "manifest.json").read_text())
+    manifest["items"]["postgres"] = {"status": "complete", "server": cp.redact(URL)}
+    (release / "manifest.json").write_text(json.dumps(manifest))
+    server.existing.add("chembl_99")
+    run, _ = _runner()
+    again = cp.restore_chembl(tmp_path, "99", URL, runner="local", run=run, organize=lambda _: {})
+    assert again.skipped
+    recorded = json.loads((release / "manifest.json").read_text())["items"]["postgres"]
+    assert recorded["server_id"] == server.server_id, "recorded for the next run"
 
 
 def test_organize_moves_known_tables_and_keeps_unknown(server, caplog):

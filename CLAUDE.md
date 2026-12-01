@@ -36,6 +36,8 @@ uv run bioactivity-linker db check
 uv run bioactivity-linker status
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
+docker compose build app                 # CLI image (Dockerfile), profile "cli"
+docker compose run --rm app <command>    # e.g. status, load pdb; DB host is "postgres"
 uv run alembic upgrade head              # migrations for schemas core, derived
 uv run alembic revision --autogenerate -m "..."
 ```
@@ -140,6 +142,12 @@ join across databases, so new data that must be joined belongs in a schema of
   loader sets `search_path` (`make_engine(url, search_path=...)`), so the same
   definitions also load into SQLite (`--sqlite`).
 - Never log or store a URL with its password: use `db.redact()`.
+- The CLI runs on the host (`uv run`) and in the `app` container against the
+  same `data/` and manifests, where the server is `localhost` vs `postgres`.
+  Don't identify a server by its URL in manifests; ChEMBL records the
+  cluster's `system_identifier` (`chembl_postgres.server_identity`).
+- The Dockerfile avoids `RUN --mount`: this machine has no buildx. New
+  dependencies need `uv.lock` updated and `docker compose build app`.
 - `.env` holds the real credentials (never commit or print it). Unit tests
   ignore it (`isolated_settings` autouse fixture).
 

@@ -50,6 +50,7 @@ from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 
 from bioactivity_linker.db.engine import (
     admin_engine,
@@ -181,6 +182,27 @@ class RestoreResult:
     server: str
     counts: dict[str, int] = field(default_factory=dict)
     skipped: bool = False
+
+
+def server_identity(admin: Any) -> str | None:
+    """The cluster's ``system_identifier``, or None if the role may not read it.
+
+    Unlike the URL it is the same under every host name (``localhost`` on the
+    host, ``postgres`` inside a compose container), so a restore recorded from
+    one is recognised from the other.
+    """
+    try:
+        with admin.connect() as conn:
+            value = conn.execute(text("SELECT system_identifier FROM pg_control_system()")).scalar()
+    except DBAPIError:
+        return None
+    return str(value) if value is not None else None
+
+
+def _same_server(recorded: dict[str, Any], server: str, server_id: str | None) -> bool:
+    if server_id and recorded.get("server_id"):
+        return recorded["server_id"] == server_id
+    return recorded.get("server") == server
 
 
 def choose_runner(runner: str, server_url: str) -> str:
@@ -382,12 +404,17 @@ def restore_chembl(
     admin = admin_engine(server_url)
     try:
         exists = database_exists(admin, name)
+        server_id = server_identity(admin)
         if exists and not replace:
             recorded = manifest.items.get("postgres", {})
-            if recorded.get("status") == "complete" and recorded.get("server") == server:
+            if recorded.get("status") == "complete" and _same_server(recorded, server, server_id):
                 logger.info("ChEMBL %s is already restored as %s", version, name)
-                if organize(with_database(server_url, name)):
-                    manifest.record("postgres", **{**recorded, "schemas": list(SCHEMAS)})
+                moved = organize(with_database(server_url, name))
+                if moved or (server_id and not recorded.get("server_id")):
+                    manifest.record(
+                        "postgres",
+                        **{**recorded, "schemas": list(SCHEMAS), "server_id": server_id},
+                    )
                 return RestoreResult(
                     version, name, server, recorded.get("table_counts", {}), skipped=True
                 )
@@ -449,6 +476,7 @@ def restore_chembl(
         status="complete",
         database=name,
         server=server,
+        server_id=server_id,
         runner=runner,
         replaced_indexes={name: REPLACED_INDEXES[name] for name in replaced},
         schemas=list(SCHEMAS),

@@ -239,6 +239,37 @@ over only when finished, so an interrupted load never replaces good data.
 
 Run `uv run bioactivity-linker --help` for all options.
 
+### Running the CLI in Docker instead
+
+The `app` service in `compose.yaml` runs the same CLI from an image
+([`Dockerfile`](Dockerfile): Python 3.11, dependencies from `uv.lock`, and
+the PostgreSQL 18 client tools for `pg_restore`). Nothing needs to be
+installed on the host besides Docker.
+
+```bash
+docker compose build app                                  # after code or uv.lock changes
+docker compose run --rm app status                        # any CLI command, e.g.
+docker compose run --rm app download pdb
+docker compose run --rm app load pdb
+docker compose run --rm app load chembl                   # pg_restore runs in the app container
+docker compose run --rm --entrypoint alembic app upgrade head
+```
+
+- The service has the profile `cli`, so `docker compose up -d` still starts
+  only PostgreSQL; `run` starts the database first if needed.
+- It connects to `postgres:5432` with the `POSTGRES_*` credentials from
+  `.env` (a password with `@ : / %` would have to be URL-encoded) and ignores
+  `DATABASE_URL` from `.env`, which points at `localhost`. For a ChEMBL server
+  elsewhere set `APP_CHEMBL_DATABASE_URL`.
+- `DATA_DIR` is mounted writable at `/data`. The container runs as UID/GID
+  1000 so downloaded files belong to you; set `APP_UID`/`APP_GID` in `.env`
+  if `id -u` says otherwise.
+- The image contains the code at build time: rebuild after changes. Tests and
+  development stay with `uv` on the host.
+- Host and container share the same downloads and manifests. A ChEMBL
+  restore is recognised from both, because it is recorded with the server's
+  `system_identifier` rather than its host name.
+
 ## Repository layout
 
 ```text

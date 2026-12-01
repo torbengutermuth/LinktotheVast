@@ -26,7 +26,9 @@ MANAGED_SCHEMAS = {CORE_SCHEMA, DERIVED_SCHEMA}
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep the project's loggers: by default fileConfig silences every logger that
+    # already exists, which hides their warnings when migrations run in-process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
