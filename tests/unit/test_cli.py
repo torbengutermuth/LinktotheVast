@@ -29,7 +29,7 @@ def test_pdb_download_load_status(tmp_path, monkeypatch, pdb_transport):
     assert result.exit_code == 0, result.output
     assert "ligands: complete" in result.output
 
-    result = runner.invoke(app, ["load", "pdb", "--data-dir", data_dir])
+    result = runner.invoke(app, ["load", "pdb", "--data-dir", data_dir, "--sqlite"])
     assert result.exit_code == 0, result.output
     assert "ligand_instances:" in result.output
     assert (tmp_path / "pdb" / "r1" / "pdb.sqlite").is_file()
@@ -72,8 +72,58 @@ def test_pdb_download_exits_nonzero_when_incomplete(tmp_path, monkeypatch):
 
 
 def test_load_without_download_fails(tmp_path):
+    result = runner.invoke(app, ["load", "pdb", "--data-dir", str(tmp_path), "--sqlite"])
+    assert result.exit_code == 1
+    assert "No PDB release found" in result.output
+
+
+def test_load_pdb_needs_a_database(tmp_path):
     result = runner.invoke(app, ["load", "pdb", "--data-dir", str(tmp_path)])
     assert result.exit_code == 1
+    assert "DATABASE_URL" in result.output
+
+
+def test_load_pdb_uses_database_url_from_environment(tmp_path, monkeypatch):
+    from bioactivity_linker.ingestion.sources import pdb
+
+    (tmp_path / "pdb" / "r1").mkdir(parents=True)
+    (tmp_path / "pdb" / "r1" / "manifest.json").write_text("{}")
+    seen = {}
+
+    def fake_load(release_dir, *, database_url):
+        seen.update(release_dir=release_dir, database_url=database_url)
+        return "somewhere", {"entries": 3}
+
+    monkeypatch.setattr(pdb, "load_pdb", fake_load)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/linker")
+    result = runner.invoke(app, ["load", "pdb", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert seen == {
+        "release_dir": tmp_path / "pdb" / "r1",
+        "database_url": "postgresql+psycopg://u:p@localhost/linker",
+    }
+
+
+def test_load_chembl_without_dump_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/linker")
+    result = runner.invoke(app, ["load", "chembl", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "download chembl" in result.output
+
+
+def test_chembl_download_defaults_to_postgresql_dump(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(data_dir, version, *, keep_archive, progress):
+        seen.update(data_dir=data_dir, version=version)
+        directory = Path(data_dir) / "chembl" / "37"
+        return chembl.ChemblDump("37", directory, directory / "chembl_37_postgresql.dmp")
+
+    monkeypatch.setattr(chembl, "download_chembl_dump", fake)
+    result = runner.invoke(app, ["download", "chembl", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "chembl_37_postgresql.dmp" in result.output
+    assert seen == {"data_dir": tmp_path, "version": None}
 
 
 def test_chembl_command_uses_data_dir(tmp_path, monkeypatch):
@@ -90,7 +140,17 @@ def test_chembl_command_uses_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(chembl, "download_chembl", fake)
     result = runner.invoke(
         app,
-        ["download", "chembl", "--data-dir", str(tmp_path), "--version", "37", "--keep-archive"],
+        [
+            "download",
+            "chembl",
+            "--data-dir",
+            str(tmp_path),
+            "--version",
+            "37",
+            "--format",
+            "sqlite",
+            "--keep-archive",
+        ],
     )
     assert result.exit_code == 0, result.output
     assert seen == {"data_dir": tmp_path, "version": "37", "keep_archive": True}

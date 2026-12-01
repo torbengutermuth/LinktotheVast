@@ -10,25 +10,34 @@ molecules are linked (RDKit-based registry: `identical` / `parent` /
 `set_subset` / `stereo_different` / `scaffold`) **and** their targets are linked
 (BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10).
 
-**Status:** early. Only downloading (PDB, ChEMBL) and loading PDB into SQLite
-are implemented. `molecules/`, `sequences/`, `linking/`, `db/`, the BindingDB
-and PDBbind adapters, and `migrations/` are one-line placeholders. Their
+**Status:** early. Only downloading (PDB, ChEMBL) and loading them into
+PostgreSQL are implemented, plus the database infrastructure (`db/`, Alembic
+with an initial migration that only creates schemas). `molecules/`,
+`sequences/`, `linking/`, `db/models.py` tables, and the BindingDB and PDBbind
+adapters are placeholders. Their
 READMEs describe the *planned* design. Don't treat them as existing behaviour.
 
 ## Commands
 
 ```bash
 uv sync                                  # install (Python 3.11, uv-managed .venv)
-uv run pytest                            # offline unit tests (network tests excluded by default)
+uv run pytest                            # offline unit tests (network/postgres excluded by default)
 uv run pytest -m network                 # live checks against RCSB, wwPDB, EBI
+uv run pytest -m postgres                # against the server in DATABASE_URL (throwaway DBs)
 uv run pytest tests/unit/test_http.py::test_name   # single test
 uv run ruff format .                     # format (ruff formatter, line length 100)
 uv run ruff check .                      # lint (E, F, I, UP)
 
 uv run bioactivity-linker download pdb [--limit N] [--part ccd|seqres|ligands]
-uv run bioactivity-linker load pdb [--release R] [--database-url URL]
-uv run bioactivity-linker download chembl [--version N]
+uv run bioactivity-linker load pdb [--release R] [--database-url URL | --sqlite]
+uv run bioactivity-linker download chembl [--version N] [--format postgresql|sqlite]
+uv run bioactivity-linker load chembl [--version N] [--runner auto|docker|local] [--replace]
+uv run bioactivity-linker db check
 uv run bioactivity-linker status
+
+docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
+uv run alembic upgrade head              # migrations for schemas core, derived
+uv run alembic revision --autogenerate -m "..."
 ```
 
 All code is formatted with `ruff format`. Run it (and `ruff check`) before
@@ -49,24 +58,31 @@ docs alongside code):
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
 - `docs/architecture.md`: storage layers (raw → staging → core → derived), component boundaries
-- `docs/data-model.md`: proposed PostgreSQL schema (not implemented)
-- `src/bioactivity_linker/ingestion/README.md`: PDB/ChEMBL download details, `pdb.sqlite` table list, chain-ID conventions
+- `docs/data-model.md`: proposed PostgreSQL schema for `core`/`derived` (not implemented)
+- `src/bioactivity_linker/ingestion/README.md`: PDB/ChEMBL download and load details, `pdb_staging` table list, chain-ID conventions
+- `src/bioactivity_linker/db/README.md`: database/schema layout, migrations workflow
 - `src/bioactivity_linker/resources/README.md`: unwanted-ligand CSV columns and `status` semantics
 - `tests/README.md`: test layout and fixture refresh
 
 ## Architecture (implemented parts)
 
 ```
-cli.py (typer)            download pdb|chembl, load pdb, status
-config.py                 Settings via pydantic-settings: DATA_DIR from env/.env (default ./data)
+cli.py (typer)            download pdb|chembl, load pdb|chembl, db check, status
+config.py                 Settings (pydantic-settings, env/.env): DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL
+db/engine.py              make_engine(search_path=), with_database, redact, admin_engine; schema names
+db/models.py              declarative Base (naming convention) for core/derived tables
+migrations/               Alembic; env.py only manages schemas core and derived
 ingestion/base.py         Manifest (manifest.json per release), atomic writes, resolve_release()
 ingestion/http.py         make_client, RetryPolicy, request_with_retry, resumable download_file
 ingestion/sources/
   pdb/download.py         orchestrates parts ccd, seqres, ligands into DATA_DIR/pdb/<UTC date>/
   pdb/ccd.py, seqres.py   parsers (gemmi for CIF) for components.cif.gz / pdb_seqres.txt.gz
   pdb/ligands.py          RCSB GraphQL QUERY, batched fetch, entry_rows() to table rows
-  pdb/load.py             SQLAlchemy Core tables and build of pdb.sqlite
-  chembl.py               wraps chembl-downloader; verifies checksums, version, core tables
+  pdb/load.py             SQLAlchemy Core tables; COPY into pdb_staging_loading, then schema swap
+  chembl.py               PostgreSQL dump download + SQLite via chembl-downloader; shared verification
+  chembl_postgres.py      pg_restore (in container or on host) into chembl_<v>_loading, verify, rename;
+                          REPLACED_INDEXES (B-tree too large for PG12+) are skipped and rebuilt as hash;
+                          organize_schemas moves tables into topic schemas (SCHEMAS) + search_path
 resources/unwanted_ligands.csv   package data, loaded into the unwanted_ligands table
 ```
 
@@ -78,8 +94,9 @@ Key invariants to preserve when touching ingestion:
   recorded as `partial`, never `complete`.
 - **Never expose partial files.** Downloads stream to `<file>.part` (resumed
   via `Range` + `If-Range`), are SHA-256 hashed, then `os.replace`d. Small
-  files go through `atomic_write_text/bytes`. `load pdb` builds SQLite in a
-  temp file and renames it.
+  files go through `atomic_write_text/bytes`. Database loads build into
+  `pdb_staging_loading` / `chembl_<v>_loading` (or a temp SQLite file) and
+  rename only after success. Keep that pattern for new loaders.
 - **GraphQL batches are tied to the query.** `ligands.QUERY_SHA256` is stored
   in the manifest, and changing `QUERY` makes the next run refetch all
   batches. If you change `QUERY`, also refresh
@@ -92,6 +109,11 @@ Key invariants to preserve when touching ingestion:
 - **Chain IDs:** `ligand_instances.auth_asym_id` and `seqres.auth_asym_id` are
   *author* IDs. `ligand_chain_contacts.target_asym_id` is the *label* ID, and
   `target_auth_asym_id` is the author ID that joins to `seqres`.
+- **Staging keys:** `pdb_staging` tables have primary keys from source
+  identifiers and foreign keys declared in `load.py`'s `metadata`. On
+  PostgreSQL the foreign keys are added after `COPY`; a violated one stays
+  `NOT VALID` (listed in `load_info.unvalidated_foreign_keys`) instead of
+  failing the load. Check uniqueness on real data before adding a primary key.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
   `not_in_ccd` codes never match.
@@ -101,14 +123,25 @@ Key invariants to preserve when touching ingestion:
   lives in `http.py`. New adapters should reuse it rather than calling `httpx`
   directly.
 
-## Storage, current vs target
+## Storage
 
-Staging is **SQLite for now** (decision D6a): no PostgreSQL server runs on the
-dev machine yet. ChEMBL is the official `chembl_<v>.db`. PDB is `pdb.sqlite`.
-`load pdb` already accepts any SQLAlchemy URL. `compose.yaml` and the
-`DATABASE_URL` / `POSTGRES_*` vars in `.env.example` are prepared for later
-but unused by the code (`Settings` only reads `DATA_DIR`). Don't assume
-Postgres is available.
+PostgreSQL 18 in Docker (decision D6a). One `linker` database holds everything
+that gets joined, in schemas (`pdb_staging`, `core`, `derived`). Each ChEMBL
+release is its own database `chembl_<v>`, restored from EBI's dump with the
+tables moved into topic schemas (`molecule`, `target`, `assay`, `activity`,
+`drug`, `document`, `meta`; the database `search_path` covers them, so
+unqualified ChEMBL SQL works). PostgreSQL can't
+join across databases, so new data that must be joined belongs in a schema of
+`linker`, not a new database.
+
+- PostgreSQL enforces `VARCHAR(n)`, unlike SQLite. Measure real data before
+  choosing a length (author chain IDs reach 5 characters), or use `Text`.
+- Staging tables are plain SQLAlchemy Core `Table`s without schema; the
+  loader sets `search_path` (`make_engine(url, search_path=...)`), so the same
+  definitions also load into SQLite (`--sqlite`).
+- Never log or store a URL with its password: use `db.redact()`.
+- `.env` holds the real credentials (never commit or print it). Unit tests
+  ignore it (`isolated_settings` autouse fixture).
 
 `data/` (gitignored) holds real downloads: a full PDB release and ChEMBL 37
 (multi-GB). Don't delete or re-download it casually. Use `--limit` and
@@ -121,8 +154,11 @@ Postgres is available.
   or `httpx.MockTransport` (`pdb_transport` fixture). Use the
   `no_sleep_policy` fixture so retries don't wait. Parsers run against real
   excerpts in `tests/fixtures/pdb/`.
-- `tests/integration/`: `@pytest.mark.network`, excluded via `addopts`. These
-  catch upstream schema/URL changes.
+- `tests/integration/`: `@pytest.mark.network` (upstream URL/schema changes)
+  and `@pytest.mark.postgres` (real server; the `pg_url` fixture creates and
+  drops a `linker_test_*` database). Both are excluded via `addopts`.
+- Database code without a server: fake the admin engine and `run` (see
+  `test_chembl_postgres.py`); only the `postgres` tests touch a real server.
 - New functions take injectable `client` / `policy` / `transport` parameters
   for testability (see `download_pdb`). Follow the same pattern.
 

@@ -25,14 +25,15 @@ downloaded by script. See
 
 - **raw**: downloaded files under `DATA_DIR`, keyed by source and release,
   with checksums. Never modified after download.
-- **staging**: source data in queryable form. For now this is SQLite: the
-  official ChEMBL SQLite release, and `pdb.sqlite` built from the PDB downloads
-  (decision D6a). The target is one PostgreSQL schema per source, with ChEMBL
-  restored from its PostgreSQL dump.
-- **core**: source records, registered molecules, unique sequences, targets,
-  and activity and structure entries (see [`data-model.md`](data-model.md)).
-- **derived**: molecule links, BLAST alignments, target links, and entry
-  links, each tagged with the `pipeline_run` that produced it.
+- **staging**: source data in queryable form: schema `pdb_staging` of the
+  `linker` database, and one `chembl_<version>` database per ChEMBL release,
+  restored from EBI's dump (decision D6a).
+- **core** (schema `core`, managed by Alembic): source records, registered
+  molecules, unique sequences, targets, and activity and structure entries
+  (see [`data-model.md`](data-model.md)).
+- **derived** (schema `derived`, managed by Alembic): molecule links, BLAST
+  alignments, target links, and entry links, each tagged with the
+  `pipeline_run` that produced it.
 
 ## Components
 

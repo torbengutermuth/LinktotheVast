@@ -40,9 +40,10 @@ bioactivity_linker = ["resources/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not network'"
+addopts = "-m 'not network and not postgres'"
 markers = [
     "network: talks to the real RCSB, wwPDB, and EBI services (run with -m network)",
+    "postgres: needs the PostgreSQL server from DATABASE_URL (run with -m postgres)",
 ]
 
 [tool.ruff]

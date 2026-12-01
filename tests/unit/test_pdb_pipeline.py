@@ -51,6 +51,11 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
         ("201_A", "A", 293, "KTUFNOKKBVMGRW-UHFFFAOYSA-N", "review"),
         ("202_B", "B", 293, "KTUFNOKKBVMGRW-UHFFFAOYSA-N", "review"),
     ]
+    # Keys are declared in SQLite too (foreign keys are not enforced there).
+    pk = [r[1] for r in con.execute("PRAGMA table_info(ligand_instances)") if r[5]]
+    assert pk == ["entry_id", "asym_id"]
+    references = {r[2] for r in con.execute("PRAGMA foreign_key_list(ligand_neighbor_residues)")}
+    assert references == {"ligand_chain_contacts"}
     counts_view = dict(
         con.execute("SELECT comp_id, n_instances FROM entry_ligand_counts WHERE entry_id = '4HHB'")
     )

@@ -1,19 +1,56 @@
+# Local PostgreSQL for the linker. Start with `docker compose up -d`; see README.
+#
+# Databases on this server:
+#   linker         staging schemas (pdb_staging), core, derived  — POSTGRES_DB
+#   chembl_<ver>   one per ChEMBL release, created by `bioactivity-linker load chembl`
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-bioactivity_linker}
-      POSTGRES_USER: ${POSTGRES_USER:-bioactivity_linker}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-for-local-use}
+      POSTGRES_DB: ${POSTGRES_DB:-linker}
+      POSTGRES_USER: ${POSTGRES_USER:-linker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # Reachable from this machine only, not from the network.
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # Docker's default /dev/shm (64 MB) is too small for parallel queries and
+    # parallel index builds ("could not resize shared memory segment").
+    shm_size: ${POSTGRES_SHM_SIZE:-2g}
+    # Sized for a 16 GB workstation that also runs RDKit and BLAST; raise them on a
+    # dedicated server. Override any value in .env.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-3GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-8GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-64MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-1GB}
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_timeout=30min
+      - -c
+      - max_parallel_workers_per_gather=4
+      - -c
+      - max_parallel_maintenance_workers=4
+      - -c
+      - random_page_cost=1.1
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # postgres:18 keeps its data under /var/lib/postgresql/18/docker, so the
+      # volume is mounted one level up (not at .../data as for older images).
+      - postgres_data:/var/lib/postgresql
+      # Downloaded releases, read-only, so `load chembl` can run pg_restore
+      # inside the container on files in DATA_DIR (seen there as /data).
+      - ${DATA_DIR:-./data}:/data:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bioactivity_linker} -d ${POSTGRES_DB:-bioactivity_linker}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
 volumes:
   postgres_data:

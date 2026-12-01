@@ -120,17 +120,38 @@ until they have been decided (Q10).
 - covalently bound ligands are included and flagged;
 - peptide and oligosaccharide ligands are excluded at first.
 
-### D6a. Staging storage: Accepted for now
+### D6a. Database layout: Accepted
 
-No PostgreSQL server is available locally yet, so downloaded data is staged in
-SQLite:
+PostgreSQL 18 runs locally in Docker (`compose.yaml`). Data is split as follows:
 
-- ChEMBL as the official SQLite release (`DATA_DIR/chembl/<version>/`);
-- PDB as `pdb.sqlite`, built by `bioactivity-linker load pdb`.
+- **`linker` database**: everything that is joined in SQL, in schemas:
+  - `pdb_staging`: built by `bioactivity-linker load pdb`;
+  - `core` and `derived`: managed by Alembic (`migrations/`);
+  - later staging schemas (e.g. `bindingdb_staging`) follow the same pattern.
+- **`chembl_<version>` databases**: one per ChEMBL release, restored with
+  unchanged data from EBI's PostgreSQL dump by `bioactivity-linker load chembl`, except that
+  B-tree indexes too large for PostgreSQL 12+ (ChEMBL 37: `idx_assays_desc`)
+  are rebuilt as hash indexes, and that the tables are moved from `public`
+  into topic schemas (`molecule`, `target`, `assay`, `activity`, `drug`,
+  `document`, `meta`, like the areas of the official ChEMBL schema diagram)
+  with a database `search_path` covering all of them, so unqualified ChEMBL
+  SQL still works (see `ingestion/README.md`; decided 2026-12-01, to make the
+  schema readable in schema browsers). ChEMBL is only read while loading
+  `core`, so it may move to another server (`CHEMBL_DATABASE_URL`).
 
-The PDB loader uses SQLAlchemy and already accepts a PostgreSQL URL
-(`--database-url`). ChEMBL will be restored from its PostgreSQL dump once a
-server is running.
+Why: PostgreSQL cannot join across databases without extensions, and entry
+linking joins molecule links, target links, and entries. Separate databases
+are therefore only used for sources that are read once. Schemas give the same
+separation inside `linker` (permissions, `pg_dump -n <schema>`).
+
+Loads are atomic: `load pdb` builds `pdb_staging_loading` and renames it;
+`load chembl` restores into `chembl_<version>_loading` and renames it after
+verification. SQLite remains available for offline work (`load pdb --sqlite`,
+`download chembl --format sqlite`).
+
+Moving ChEMBL rows into `core` will stream them across databases from Python
+(`COPY ... TO STDOUT` → `COPY ... FROM STDIN`), or use `postgres_fdw` if that
+proves faster.
 
 ### D6. Persistence: Proposed
 

@@ -1,10 +1,16 @@
-"""ChEMBL acquisition: the official SQLite release, fetched with ``chembl_downloader``.
+"""ChEMBL acquisition: the official PostgreSQL dump or SQLite release.
 
-The archive lands in ``DATA_DIR/chembl/<version>/`` (``chembl_downloader``
-stores files under ``$CHEMBL_HOME/<version>``, which is pointed at
-``DATA_DIR/chembl``). The archive is verified against the release's published
-SHA-256 checksum before extraction. The extracted database is checked for the
-expected version and core tables before the release is marked complete, so a
+Both formats land in ``DATA_DIR/chembl/<version>/``:
+
+- **PostgreSQL** (``download_chembl_dump``): ``chembl_<v>_postgresql.tar.gz`` is
+  downloaded resumably, verified against the published SHA-256 checksum, and
+  its custom-format dump extracted to ``chembl_<v>_postgresql.dmp``.
+  :mod:`.chembl_postgres` restores it into the database ``chembl_<v>``.
+- **SQLite** (``download_chembl``): fetched with ``chembl_downloader``, which
+  stores files under ``$CHEMBL_HOME/<version>`` (pointed at ``DATA_DIR/chembl``).
+  The extracted database is checked for the expected version and core tables.
+
+A file is recorded as complete in the manifest only after verification, so a
 partially downloaded or extracted file is never mistaken for a finished one.
 """
 
@@ -12,8 +18,10 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sqlite3
-from collections.abc import Iterator
+import tarfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +67,13 @@ class ChemblRelease:
     database: Path
 
 
+@dataclass(frozen=True)
+class ChemblDump:
+    version: str
+    directory: Path
+    dump: Path
+
+
 def format_version(version: str) -> str:
     """ChEMBL's file-name form of a version: ``"37"`` → ``"37"``, ``"24.1"`` → ``"24_1"``."""
     return version.lstrip("0").replace(".", "_").zfill(2)
@@ -96,6 +111,37 @@ def fetch_checksums(client: httpx.Client, version: str) -> dict[str, str]:
     return checksums
 
 
+def database_name(version: str) -> str:
+    """Name of the release's own PostgreSQL database, e.g. ``chembl_37``."""
+    return f"chembl_{format_version(version)}"
+
+
+def verify_contents(
+    label: str,
+    version: str,
+    tables: set[str],
+    version_names: Callable[[], list[str]],
+    count: Callable[[str], int],
+) -> dict[str, int]:
+    """Check that a ChEMBL database has the core tables, rows, and ``version``.
+
+    Shared by the SQLite and PostgreSQL checks; ``version_names`` and ``count``
+    run the backend's queries. Returns row counts of :data:`REQUIRED_TABLES`.
+    """
+    missing = [t for t in (*REQUIRED_TABLES, "version") if t not in tables]
+    if missing:
+        raise ChemblVerificationError(f"{label} lacks tables: {', '.join(missing)}")
+    names = version_names()
+    wanted = database_name(version).lower()
+    if not any(str(name).lower().replace(".", "_") == wanted for name in names):
+        raise ChemblVerificationError(f"{label} reports version {names}, not {version}")
+    counts = {t: count(t) for t in REQUIRED_TABLES}
+    empty = [t for t, n in counts.items() if n == 0]
+    if empty:
+        raise ChemblVerificationError(f"{label} has empty tables: {', '.join(empty)}")
+    return counts
+
+
 def verify_chembl_sqlite(path: Path, version: str) -> dict[str, int]:
     """Check version and core tables of an extracted database; return row counts."""
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -103,30 +149,28 @@ def verify_chembl_sqlite(path: Path, version: str) -> dict[str, int]:
         tables = {
             row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        missing = [t for t in (*REQUIRED_TABLES, "version") if t not in tables]
-        if missing:
-            raise ChemblVerificationError(f"{path.name} lacks tables: {', '.join(missing)}")
-        names = [row[0] for row in con.execute("SELECT name FROM version")]
-        wanted = f"chembl_{format_version(version)}".lower()
-        if not any(str(name).lower().replace(".", "_") == wanted for name in names):
-            raise ChemblVerificationError(f"{path.name} reports version {names}, not {version}")
-        counts = {
-            t: con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in REQUIRED_TABLES
-        }
+        return verify_contents(
+            path.name,
+            version,
+            tables,
+            lambda: [row[0] for row in con.execute("SELECT name FROM version")],
+            lambda t: con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0],
+        )
     except sqlite3.DatabaseError as exc:
         raise ChemblVerificationError(f"{path.name} is not a readable database: {exc}") from exc
     finally:
         con.close()
-    empty = [t for t, n in counts.items() if n == 0]
-    if empty:
-        raise ChemblVerificationError(f"{path.name} has empty tables: {', '.join(empty)}")
-    return counts
 
 
-def archive_url(version: str, *, archived: bool = False) -> str:
+def archive_name(version: str, kind: str = "sqlite") -> str:
+    """Release file name, e.g. ``chembl_37_sqlite.tar.gz`` or ``chembl_37_postgresql.tar.gz``."""
+    return f"chembl_{format_version(version)}_{kind}.tar.gz"
+
+
+def archive_url(version: str, *, archived: bool = False, kind: str = "sqlite") -> str:
     fmt = format_version(version)
     folder = f"{RELEASES_URL}/chembl_{fmt}" + ("/archived" if archived else "")
-    return f"{folder}/chembl_{fmt}_sqlite.tar.gz"
+    return f"{folder}/{archive_name(version, kind)}"
 
 
 def _download_archive(
@@ -136,20 +180,26 @@ def _download_archive(
     checksums: dict[str, str],
     *,
     progress: bool,
+    kind: str = "sqlite",
 ) -> DownloadResult:
-    """Fetch the SQLite archive into ``chembl_downloader``'s cache path, verified.
+    """Fetch a release archive into ``release_dir``, verified against ``checksums``.
 
     The project's resumable downloader is used instead of pystow's, because the
     EBI server intermittently refuses connections and the archive is several GB.
+    For SQLite, ``release_dir`` is also ``chembl_downloader``'s cache path.
     """
-    name = f"chembl_{format_version(version)}_sqlite.tar.gz"
+    name = archive_name(version, kind)
     expected = checksums.get(name)
     if expected is None:
         logger.warning("No published checksum for %s; skipping verification", name)
     dest = release_dir / name
     try:
         return download_file(
-            client, archive_url(version), dest, expected_sha256=expected, progress=progress
+            client,
+            archive_url(version, kind=kind),
+            dest,
+            expected_sha256=expected,
+            progress=progress,
         )
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 404:
@@ -157,7 +207,7 @@ def _download_archive(
         logger.info("%s not in the release folder; trying archived/", name)
         return download_file(
             client,
-            archive_url(version, archived=True),
+            archive_url(version, archived=True, kind=kind),
             dest,
             expected_sha256=expected,
             progress=progress,
@@ -237,3 +287,78 @@ def download_chembl(
     manifest.mark_complete()
     logger.info("ChEMBL %s ready at %s", version, database)
     return ChemblRelease(version, release_dir, database)
+
+
+def dump_name(version: str) -> str:
+    return f"chembl_{format_version(version)}_postgresql.dmp"
+
+
+def _extract_dump(archive: Path, dest: Path) -> int:
+    """Stream the ``.dmp`` member of ``archive`` to ``dest`` atomically; return its size.
+
+    Only the dump member is read, and it is written under our own name, so
+    member paths in the archive never decide where files go.
+    """
+    part = dest.with_name(dest.name + ".part")
+    with tarfile.open(archive, mode="r|gz") as tar:
+        for member in tar:
+            if member.isfile() and member.name.endswith("_postgresql.dmp"):
+                source = tar.extractfile(member)
+                if source is None:  # pragma: no cover - isfile() guarantees a stream
+                    break
+                with source, part.open("wb") as fh:
+                    shutil.copyfileobj(source, fh, length=1 << 20)
+                if part.stat().st_size != member.size:
+                    part.unlink()
+                    raise ChemblVerificationError(f"{member.name} was truncated on extraction")
+                os.replace(part, dest)
+                return member.size
+    raise ChemblVerificationError(f"{archive.name} contains no *_postgresql.dmp file")
+
+
+def download_chembl_dump(
+    data_dir: Path,
+    version: str | None = None,
+    *,
+    keep_archive: bool = False,
+    client: httpx.Client | None = None,
+    progress: bool = False,
+) -> ChemblDump:
+    """Download and verify the PostgreSQL dump of ChEMBL ``version`` (default: latest)."""
+    own_client = client is None
+    client = client or make_client()
+    try:
+        version = str(version) if version else latest_version(client)
+        release_dir = data_dir / SOURCE / version
+        release_dir.mkdir(parents=True, exist_ok=True)
+        manifest = Manifest.load_or_create(release_dir, source=SOURCE, release=version)
+        dump = release_dir / dump_name(version)
+        if manifest.is_done("postgresql_dump") and dump.is_file():
+            logger.info("ChEMBL %s dump already downloaded: %s", version, dump)
+            return ChemblDump(version, release_dir, dump)
+
+        archive = release_dir / archive_name(version, "postgresql")
+        if not (manifest.is_done("postgresql_archive") and archive.is_file()):
+            checksums = fetch_checksums(client, version)
+            result = _download_archive(
+                client, release_dir, version, checksums, progress=progress, kind="postgresql"
+            )
+            manifest.record("postgresql_archive", status="complete", **result.as_record())
+    finally:
+        if own_client:
+            client.close()
+
+    logger.info("Extracting %s", dump.name)
+    size = _extract_dump(archive, dump)
+    manifest.record(
+        "postgresql_dump",
+        status="complete",
+        file=dump.name,
+        size=size,
+        archive_retained=keep_archive,
+    )
+    if not keep_archive:
+        archive.unlink()
+    manifest.mark_complete()
+    logger.info("ChEMBL %s dump ready at %s", version, dump)
+    return ChemblDump(version, release_dir, dump)

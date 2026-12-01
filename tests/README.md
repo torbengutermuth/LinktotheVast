@@ -5,12 +5,18 @@
   `httpx.MockTransport`. Parsers run on real data excerpts in
   `fixtures/pdb/`: four CCD blocks, SEQRES records, and a recorded GraphQL
   response for 1IEP, 2RH1, and 4HHB.
-- `integration/`: live checks against RCSB, wwPDB, and EBI, marked `network`
-  and excluded by default.
+- `integration/`: live checks against RCSB, wwPDB, and EBI, marked `network`,
+  and checks against PostgreSQL, marked `postgres`. Both are excluded by
+  default. `postgres` tests use the server from `DATABASE_URL` but each
+  creates and drops its own `linker_test_*` database.
+
+Unit tests never read your `.env`: the `isolated_settings` fixture in
+`conftest.py` removes it and the `DATA_DIR`/`DATABASE_URL` variables.
 
 ```bash
 uv run pytest             # unit tests
 uv run pytest -m network  # live checks (needs internet)
+uv run pytest -m postgres # database checks (needs `docker compose up -d`)
 ```
 
 To refresh `fixtures/pdb/graphql_entries.json` after a deliberate query change,

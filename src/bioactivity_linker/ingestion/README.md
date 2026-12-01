@@ -57,8 +57,12 @@ Options: `--part` to fetch only some parts, `--workers` (parallel requests,
 default 4), `--batch-size` (default 100), and `--limit` for test runs. Runs
 with `--limit` are recorded as `partial`, never `complete`.
 
-`bioactivity-linker load pdb` builds `DATA_DIR/pdb/<release>/pdb.sqlite`, or
-the database given with `--database-url`:
+`bioactivity-linker load pdb` loads the latest release into schema
+`pdb_staging` of the `linker` database (`DATABASE_URL`). Rows go in with
+`COPY` into `pdb_staging_loading`, which replaces `pdb_staging` in one
+transaction when the load has finished. `--sqlite` builds
+`DATA_DIR/pdb/<release>/pdb.sqlite` instead, the same way (temporary file,
+then rename). Both record the release in table `load_info`.
 
 | Table | Content |
 | --- | --- |
@@ -71,9 +75,40 @@ the database given with `--database-url`:
 | `ligand_chain_contacts` | Per ligand instance and nearby chain: minimum distance, number of neighbouring residues, and `target_kind` (`polymer`, or `branched` for glycan chains) |
 | `ligand_neighbor_residues` | The neighbouring residues with atom pair and distance |
 | `unwanted_ligands` | The project's [unwanted-ligand list](../resources/unwanted_ligands.csv) |
+| `load_info` | Loaded release, load time, and code version |
 | `entry_ligand_counts` (view) | How often each component occurs in each entry |
 
-Example: where imatinib (`STI`) is bound, and which chains are close to it.
+Keys (label chain ID = `asym_id`, author chain ID = `auth_asym_id`):
+
+```
+entries (entry_id)
+ ├─ seqres (entry_id, auth_asym_id)
+ │   └─ polymer_chains (entry_id, asym_id)          unique (entry_id, auth_asym_id) → seqres
+ └─ ligand_instances (entry_id, asym_id)            comp_id → ccd_components
+     └─ ligand_chain_contacts (entry_id, ligand_asym_id, target_asym_id)
+         └─ ligand_neighbor_residues                 no primary key
+ccd_components (comp_id)
+ └─ ccd_descriptors (comp_id, type, program, program_version)
+unwanted_ligands (het_code)                          no foreign key: `not_in_ccd` codes
+```
+
+Two relations have no foreign key: `ligand_chain_contacts.target_asym_id`
+(glycan targets, `target_kind = 'branched'`, have no table of their own;
+polymer targets join to `polymer_chains.asym_id`) and
+`seqres` → `polymer_chains` (`pdb_seqres.txt` has chains RCSB does not
+list, such as one with an empty chain ID in 36ZA, and after `--limit` covers
+more entries than the ligand tables). The keys hold for the full PDB.
+
+On PostgreSQL the foreign keys are added after `COPY` and then validated. If
+the data violates one, the load still succeeds: the key stays `NOT VALID`, a
+warning gives the number of orphaned rows, and `load_info` lists it under
+`unvalidated_foreign_keys` (empty after a full load). This is expected after
+a `--limit` download (`fk_seqres_entries`) or without the CCD part
+(`fk_ligand_instances_ccd_components`). SQLite gets the same keys but does
+not enforce foreign keys.
+
+Example: where imatinib (`STI`) is bound, and which chains are close to it
+(in `psql`, run `SET search_path TO pdb_staging;` first).
 
 ```sql
 SELECT l.entry_id, l.resid_chain, c.target_auth_asym_id, c.min_distance, c.n_residues
@@ -92,25 +127,78 @@ Chain IDs: `ligand_instances.auth_asym_id` and `seqres.auth_asym_id` are author
 chain IDs. `ligand_chain_contacts.target_asym_id` is the label chain ID, and
 `target_auth_asym_id` the matching author ID, which joins to `seqres`.
 
-## ChEMBL (`sources/chembl.py`)
+## ChEMBL (`sources/chembl.py`, `sources/chembl_postgres.py`)
 
-`bioactivity-linker download chembl [--version N]` stores the official SQLite
-release in `DATA_DIR/chembl/<version>/chembl_<version>.db`. It works as follows:
+`bioactivity-linker download chembl [--version N]` downloads the official
+PostgreSQL dump:
 
 1. Look up the latest version from EBI's `latest/README`, with retries.
-2. Download the archive resumably into the directory `chembl-downloader` uses,
-   and check it against `checksums.txt`.
-3. Extract it with `chembl-downloader`.
-4. Check the version table and core tables.
+2. Download `chembl_<v>_postgresql.tar.gz` resumably and check it against
+   `checksums.txt`.
+3. Extract only the custom-format dump to
+   `DATA_DIR/chembl/<version>/chembl_<v>_postgresql.dmp` and delete the
+   archive (unless `--keep-archive`).
 
-With `CHEMBL_HOME` pointing at `DATA_DIR/chembl`,
-`chembl_downloader.connect(version="37")` opens the database. `query()` and
-the other DataFrame functions also need pandas, which isn't installed. The archive is
-deleted after extraction unless `--keep-archive` is given.
+`bioactivity-linker load chembl [--version N]` then restores it, following
+EBI's instructions (`pg_restore --no-owner`):
 
-ChEMBL is stored as SQLite for now. Loading it into PostgreSQL (from the
-`chembl_<version>_postgresql.tar.gz` dump with `pg_restore`) needs a running
-server and is not implemented yet.
+1. Create the database `chembl_<v>_loading` on the server from
+   `CHEMBL_DATABASE_URL` (default: `DATABASE_URL`).
+2. Run `pg_restore --jobs 4` into it, either inside the compose service
+   (`--runner docker`, the dump is visible there under `/data`) or with the
+   host's client tools (`--runner local`). `auto` prefers Docker for a server
+   on this machine. The table of contents (`pg_restore --list`) is passed on
+   standard input with the indexes below commented out.
+3. Build those indexes again as hash indexes.
+4. Move the tables from `public` into topic schemas (below).
+5. Check the version table, the core tables, and that they have rows.
+6. Rename it to `chembl_<v>`. An existing `chembl_<v>` is only replaced with
+   `--replace`, and only after the new copy passed the checks.
+
+A failed restore leaves `chembl_<v>_loading` for inspection; the next run
+drops and recreates it.
+
+EBI builds the dump with PostgreSQL 10, whose B-tree index entries may be up to
+2712 bytes; PostgreSQL 12 and later allow 2704. In ChEMBL 37 one assay
+description is too long for the B-tree index `idx_assays_desc`, which fails
+with "index row size 2712 exceeds btree version 4 maximum 2704". The restore
+therefore skips that index and creates `idx_assays_desc` as a hash index on
+`assays.description` (same name, equality lookups only; ordering by
+description no longer uses an index). The list of such indexes is
+`REPLACED_INDEXES` in `chembl_postgres.py`; the manifest records which were
+replaced (`postgres.replaced_indexes`).
+
+EBI's dump puts all 71 tables into `public`, which schema browsers (such as
+the VS Code PostgreSQL extension's "Visualize Schema") draw as one diagram.
+The restore therefore moves them into topic schemas, following the areas of
+the official ChEMBL schema diagram and the foreign keys (`SCHEMAS` in
+`chembl_postgres.py`):
+
+| Schema | Tables |
+| --- | --- |
+| `molecule` | `molecule_dictionary`, `compound_structures`, `compound_properties`, `compound_records`, `molecule_hierarchy`, `molecule_synonyms`, structural alerts, biotherapeutics |
+| `target` | `target_dictionary`, `target_components`, `component_sequences` and the other `component_*` tables, `protein_classification`, `domains`, `go_classification`, `binding_sites`, `site_components`, `variant_sequences`, `organism_class`, `target_type`, `target_relations` |
+| `assay` | `assays`, `assay_type`, `assay_parameters`, assay classification, `bioassay_ontology`, `cell_dictionary`, `tissue_dictionary`, `confidence_score_lookup`, `relationship_type` |
+| `activity` | `activities`, `activity_properties`, `activity_supp`, `activity_supp_map`, `activity_smid`, `activity_stds_lookup`, `data_validity_lookup`, `ligand_eff`, `predicted_binding_domains` |
+| `drug` | mechanisms, indications, warnings, metabolism (each with `*_refs`), `action_type`, products, formulations, patents, ATC classification, `defined_daily_dose`, `usan_stems`, pesticide classification |
+| `document` | `docs`, `source` |
+| `meta` | `version`, `chembl_release`, `chembl_id_lookup` |
+
+`ALTER TABLE ... SET SCHEMA` only changes the catalogue: rows, indexes, and
+foreign keys (now across schemas) stay as restored. The database's
+`search_path` lists all these schemas, so unqualified ChEMBL SQL (EBI's
+examples, `SELECT * FROM activities`) keeps working in every new session.
+Tables of a newer release that are not in `SCHEMAS` stay in `public`, with a
+warning; add them to `SCHEMAS`. Running `load chembl` again on a database
+restored before this change only moves the tables, without a new restore.
+In the VS Code extension, right-click a schema and choose "Visualize Schema"
+to see one area at a time.
+
+`download chembl --format sqlite` stores the official SQLite release in
+`DATA_DIR/chembl/<version>/chembl_<version>.db` instead, via
+`chembl-downloader` (archive download as above, extraction by
+`chembl-downloader`, then the same checks). With `CHEMBL_HOME` pointing at
+`DATA_DIR/chembl`, `chembl_downloader.connect(version="37")` opens it.
 
 ## Not yet implemented
 

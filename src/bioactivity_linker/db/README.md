@@ -1,18 +1,34 @@
 # Database layer
 
-This package will own PostgreSQL connectivity, SQLAlchemy models, and shared
-persistence helpers. The schema covers:
+PostgreSQL connectivity, URL helpers, and the declarative base for the
+`core` and `derived` schemas. The layout is decision D6a in
+[`../../../docs/decisions.md`](../../../docs/decisions.md):
 
-- source records;
-- registered molecules and their links;
-- unique sequences, targets, and their links;
-- activity entries and structure entries;
-- entry links;
-- provenance (`source_releases`, `pipeline_runs`).
+| Database / schema | Managed by |
+| --- | --- |
+| `linker.pdb_staging` | `load pdb` (rebuilt per load, not migrated) |
+| `linker.core`, `linker.derived` | Alembic, from the models in `models.py` |
+| `chembl_<version>` | `load chembl` (restored from EBI's dump, tables in topic schemas `molecule`, `target`, `assay`, `activity`, `drug`, `document`, `meta`) |
 
-See [`../../../docs/data-model.md`](../../../docs/data-model.md).
+- [`engine.py`](engine.py): `make_engine(url, search_path=...)` points
+  unqualified table names at one schema, so the same table definitions load
+  into SQLite or any PostgreSQL schema. `with_database`, `redact`, and
+  `admin_engine` handle per-release databases and keep passwords out of logs
+  and manifests.
+- [`models.py`](models.py): `Base` with a naming convention for constraints.
+  Core tables from [`docs/data-model.md`](../../../docs/data-model.md) are
+  added here as they are implemented, each with an explicit schema.
 
-SQLAlchemy models define the schema and back Alembic migrations in the
-repository's `migrations/` directory. Bulk loads use `COPY` into per-source
-staging schemas rather than ORM inserts. Models, connection setup, and
-migrations are not implemented yet.
+## Migrations
+
+```bash
+uv run alembic upgrade head                        # apply
+uv run alembic revision --autogenerate -m "..."    # new migration from models.py
+uv run alembic upgrade head --sql                  # print SQL without connecting
+```
+
+Autogenerate only looks at the `core` and `derived` schemas
+([`migrations/env.py`](../../../migrations/env.py)), so it never proposes
+dropping staging tables. Review generated migrations before applying them.
+
+Bulk loads use `COPY` rather than ORM inserts.

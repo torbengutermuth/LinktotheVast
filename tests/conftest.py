@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import threading
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,10 +15,54 @@ from pathlib import Path
 import httpx
 import pytest
 
+from bioactivity_linker.config import Settings
 from bioactivity_linker.ingestion.http import RetryPolicy
 from bioactivity_linker.ingestion.sources.pdb import ccd, ligands, seqres
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+#: The developer's real database, read before tests isolate the settings. Only
+#: tests marked ``postgres`` use it, and only through a throwaway database.
+REAL_DATABASE_URL = os.environ.get("DATABASE_URL") or Settings().database_url
+
+_SETTINGS_ENV = ("DATA_DIR", "DATABASE_URL", "CHEMBL_DATABASE_URL")
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch):
+    """Keep the developer's ``.env`` and environment out of tests."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for name in _SETTINGS_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def pg_url() -> Iterator[str]:
+    """URL of a fresh, empty PostgreSQL database, dropped after the test.
+
+    Uses the server from DATABASE_URL (``.env``); start it with ``docker compose up -d``.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    from bioactivity_linker.db.engine import admin_engine, quote_ident, with_database
+
+    if not REAL_DATABASE_URL:
+        pytest.skip("DATABASE_URL is not set")
+    name = f"linker_test_{uuid.uuid4().hex[:12]}"
+    admin = admin_engine(REAL_DATABASE_URL)
+    try:
+        with admin.connect() as conn:
+            conn.execute(text(f"CREATE DATABASE {quote_ident(name)}"))
+    except OperationalError as exc:
+        admin.dispose()
+        pytest.fail(f"PostgreSQL not reachable ({exc.orig}); run `docker compose up -d`")
+    try:
+        yield with_database(REAL_DATABASE_URL, name)
+    finally:
+        with admin.connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {quote_ident(name)} WITH (FORCE)"))
+        admin.dispose()
 
 
 @pytest.fixture

@@ -7,10 +7,11 @@ registered and linked to each other, targets are linked through BLAST sequence
 comparison, and an activity entry is linked to a structure entry when both
 their molecules and their targets are linked.
 
-The project is at an **early stage**: downloading PDB and ChEMBL data is
-implemented and tested (see [Downloading data](#downloading-data)).
-Registration, sequence comparison, linking, and the core database schema are
-not implemented yet. Decisions and open questions are
+The project is at an **early stage**: downloading PDB and ChEMBL data and
+loading it into PostgreSQL are implemented and tested (see
+[Database setup](#database-setup) and [Downloading and loading data](#downloading-and-loading-data)).
+Registration, sequence comparison, linking, and the core tables are not
+implemented yet. Decisions and open questions are
 tracked in [`docs/decisions.md`](docs/decisions.md).
 
 ## Linking model
@@ -113,7 +114,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    kinases or aminergic GPCRs), end to end, against a small committed fixture
    set.
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
-5. Move staging data into PostgreSQL and scale to full releases.
+5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 
 ## Local development
 
@@ -124,6 +125,7 @@ cp .env.example .env
 uv sync
 uv run pytest                 # offline unit tests
 uv run pytest -m network      # live checks against RCSB, wwPDB and EBI
+uv run pytest -m postgres     # checks against the database server (throwaway databases)
 uv run ruff format .          # format
 uv run ruff check .           # lint
 ```
@@ -132,18 +134,83 @@ In VS Code, install the recommended Ruff extension. The workspace settings in
 `.vscode/` then format and fix imports on save.
 
 Downloaded source files go under `DATA_DIR` (default `./data`, ignored by
-git). `.env.example` also contains development-only PostgreSQL credentials for
-`compose.yaml`. Change them for your local setup and do not commit `.env`.
+git). `.env` holds the database password; do not commit it.
 
 BLAST+ is an external program and is not installed by `uv`. Install it
 separately (for example, from your system package manager or bioconda).
 
-## Downloading data
+## Database setup
+
+PostgreSQL runs in Docker (`compose.yaml`). One server holds:
+
+| Database | Contents |
+| --- | --- |
+| `linker` | Schemas `pdb_staging` (built by `load pdb`), `core` and `derived` (Alembic migrations) |
+| `chembl_<version>` | One per ChEMBL release, restored from EBI's dump by `load chembl`, with the tables in topic schemas (`molecule`, `target`, `assay`, `activity`, …) |
+
+Everything that must be joined lives in `linker`, because PostgreSQL cannot
+join across databases. ChEMBL is only read while loading, so it can move to
+another server by setting `CHEMBL_DATABASE_URL`. See decision D6a in
+[`docs/decisions.md`](docs/decisions.md).
+
+### 1. Install Docker (Ubuntu, once)
+
+```bash
+sudo apt install docker.io docker-compose-v2
+sudo usermod -aG docker "$USER"   # run docker without sudo; log out and back in
+docker run --rm hello-world       # check
+```
+
+Membership in the `docker` group is equivalent to root access on this machine.
+If that is not acceptable, use [rootless Docker](https://docs.docker.com/engine/security/rootless/)
+instead. Docker's own apt repository ([docs](https://docs.docker.com/engine/install/ubuntu/))
+has newer versions than Ubuntu's packages; either works.
+
+### 2. Start PostgreSQL
+
+```bash
+cp .env.example .env                 # then set POSTGRES_PASSWORD and the same password in DATABASE_URL
+docker compose up -d                 # start (restarts automatically after reboots)
+docker compose ps                    # STATUS should become "healthy"
+uv run alembic upgrade head          # create schemas core and derived
+uv run bioactivity-linker db check   # connection, schemas, ChEMBL databases
+```
+
+Useful commands:
+
+```bash
+docker compose exec postgres psql -U linker -d linker     # SQL shell
+docker compose exec postgres psql -U linker -d chembl_37  # ChEMBL
+docker compose logs -f postgres                           # server log
+docker compose down                                       # stop (data is kept)
+```
+
+Things to know about the container:
+
+- Data lives in the Docker volume `postgres_data`. `docker compose down` keeps
+  it; `docker compose down -v` **deletes all databases**. Scripts in
+  `/docker-entrypoint-initdb.d` and the `POSTGRES_*` variables only take
+  effect when the volume is first created; changing the password later
+  needs `ALTER USER` in `psql`.
+- The port is bound to `127.0.0.1` only, so the server isn't reachable from
+  the network.
+- `DATA_DIR` is mounted read-only at `/data`, so `load chembl` can run
+  `pg_restore` inside the container on downloaded files. Run Docker Compose
+  commands from the repository root.
+- Memory settings in `compose.yaml` suit a 16 GB workstation that also runs
+  RDKit and BLAST; override them in `.env`. `shm_size` must stay large, or
+  parallel queries fail with "could not resize shared memory segment".
+- ChEMBL in PostgreSQL needs about 40–50 GB of disk on top of the downloads.
+- From another container on the compose network the host is `postgres`, not
+  `localhost`; only `DATABASE_URL` changes.
+
+## Downloading and loading data
 
 ```bash
 uv run bioactivity-linker download pdb      # CCD, SEQRES, ligand placements
-uv run bioactivity-linker load pdb          # build DATA_DIR/pdb/<release>/pdb.sqlite
-uv run bioactivity-linker download chembl   # latest ChEMBL as SQLite
+uv run bioactivity-linker load pdb          # into schema pdb_staging (--sqlite: pdb.sqlite)
+uv run bioactivity-linker download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
+uv run bioactivity-linker load chembl       # restore into database chembl_<version>
 uv run bioactivity-linker status            # what is downloaded and complete
 ```
 
@@ -157,28 +224,33 @@ status of each part.
 | PDB | Chemical Component Dictionary (`components.cif.gz`) | `DATA_DIR/pdb/<date>/` |
 | PDB | SEQRES sequences of all chains (`pdb_seqres.txt.gz`) | same |
 | PDB | Per entry, via the RCSB GraphQL API: ligand instances and positions (`resid_chain`), neighbouring polymer residues and chains, covalent links, chain IDs, method, resolution, citation | same, `ligands/batch_*.json.gz` |
-| ChEMBL | Official SQLite release, via `chembl-downloader`, SHA-256 verified | `DATA_DIR/chembl/<version>/` |
+| ChEMBL | Official PostgreSQL dump (default) or SQLite release, SHA-256 verified | `DATA_DIR/chembl/<version>/` |
 
 PDB coordinate files are **not** downloaded. `load pdb` turns a PDB release
-into SQLite tables (`ccd_components`, `seqres`, `ligand_instances`,
-`ligand_chain_contacts`, …); see
+into tables (`ccd_components`, `seqres`, `ligand_instances`,
+`ligand_chain_contacts`, …) in schema `pdb_staging`; see
 [`ingestion/README.md`](src/bioactivity_linker/ingestion/README.md) for the
-table list and example queries.
+table list and example queries. `load chembl` restores the ChEMBL dump
+with its data unchanged; the tables are moved into topic schemas (`molecule`,
+`target`, `assay`, `activity`, …), and one index that newer PostgreSQL
+versions cannot build as a B-tree becomes a hash index (see the ingestion
+README). Both loads build into a temporary schema or database and switch
+over only when finished, so an interrupted load never replaces good data.
 
-ChEMBL is stored as SQLite for now because no PostgreSQL server is running
-locally yet. Run `uv run bioactivity-linker --help` for all options.
+Run `uv run bioactivity-linker --help` for all options.
 
 ## Repository layout
 
 ```text
 .
 ├── docs/                         Architecture, data model, decisions
-├── migrations/                   Database migration area (planned)
+├── compose.yaml                  PostgreSQL server (Docker)
+├── alembic.ini, migrations/      Alembic migrations for schemas core and derived
 ├── src/bioactivity_linker/
 │   ├── cli.py                    Command-line interface
-│   ├── config.py                 Settings (DATA_DIR)
+│   ├── config.py                 Settings (DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL)
 │   ├── resources/                Unwanted-ligand list
-│   ├── db/                       PostgreSQL access and schema (planned)
+│   ├── db/                       Engines, URL helpers, declarative base for core tables
 │   ├── ingestion/sources/        Source adapters
 │   ├── molecules/                Registration and molecule linking
 │   ├── sequences/                BLAST comparison and target linking
