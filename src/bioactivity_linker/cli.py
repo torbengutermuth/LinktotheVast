@@ -20,8 +20,12 @@ app = typer.Typer(
 download_app = typer.Typer(help="Download source data into DATA_DIR.", no_args_is_help=True)
 load_app = typer.Typer(help="Build queryable tables from downloaded data.", no_args_is_help=True)
 db_app = typer.Typer(help="Inspect the PostgreSQL databases.", no_args_is_help=True)
+build_app = typer.Typer(
+    help="Build the structure and activity tables of schema core.", no_args_is_help=True
+)
 app.add_typer(download_app, name="download")
 app.add_typer(load_app, name="load")
+app.add_typer(build_app, name="build")
 app.add_typer(db_app, name="db")
 
 
@@ -225,6 +229,104 @@ def load_chembl_command(
     typer.echo(f"ChEMBL {result.version} {verb} database {result.database} on {result.server}")
     for table, count in result.counts.items():
         typer.echo(f"  {table}: {count}")
+
+
+Workers = Annotated[
+    int | None,
+    typer.Option(min=1, help="Processes for molecule standardization (default: CPUs - 2)."),
+]
+
+
+def _version_key(version: str) -> list[int]:
+    return [int(x) for x in version.split(".") if x.isdigit()]
+
+
+def _print_build(result: object) -> None:
+    from bioactivity_linker.ingestion.entries import BuildResult
+
+    assert isinstance(result, BuildResult)
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+    typer.echo(
+        f"Molecules merged by InChIKey: {result.duplicate_inchikeys} InChIKeys shared by "
+        f"{result.duplicate_inchikeys + result.merged_molecules} source molecules"
+        + (
+            f" ({result.inchikey_collisions} with different InChIs)"
+            if result.inchikey_collisions
+            else ""
+        )
+    )
+    for inchikey, sources in result.duplicate_examples:
+        typer.echo(f"  {inchikey}: {sources}")
+    if result.duplicate_inchikeys > len(result.duplicate_examples):
+        typer.echo("  ...")
+    typer.echo(f"Not standardized: {result.standardization_failures} source molecules")
+    for name, path in result.reports.items():
+        typer.echo(f"  report {name}: {path}")
+
+
+@build_app.command("structure")
+def build_structure_command(
+    data_dir: DataDir = None, database_url: DatabaseUrl = None, workers: Workers = None
+) -> None:
+    """Rebuild core.structure_* from schema pdb_staging (run `load pdb` first)."""
+    from bioactivity_linker.ingestion.entries import CoreTablesMissingError
+    from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
+
+    url = _database_url(database_url)
+    try:
+        result = build_structure(url, _data_dir(data_dir), workers=workers)
+    except CoreTablesMissingError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo("Built the structure tables:")
+    _print_build(result)
+
+
+@build_app.command("activity")
+def build_activity_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    version: Annotated[
+        str | None, typer.Option(help="ChEMBL version (default: latest restored).")
+    ] = None,
+    chembl_database_url: Annotated[
+        str | None,
+        typer.Option(
+            help="ChEMBL server URL; the database name is replaced by chembl_<version> "
+            "(default: CHEMBL_DATABASE_URL, else DATABASE_URL)."
+        ),
+    ] = None,
+    workers: Workers = None,
+) -> None:
+    """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first)."""
+    from bioactivity_linker.db import with_database
+    from bioactivity_linker.ingestion.entries import CoreTablesMissingError
+    from bioactivity_linker.ingestion.sources.chembl import database_name
+    from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
+
+    root = _data_dir(data_dir)
+    url = _database_url(database_url)
+    server = _database_url(chembl_database_url or get_settings().chembl_server_url)
+    if version is None:
+        restored = [
+            path.parent.name
+            for path in (root / "chembl").glob("*/manifest.json")
+            if json.loads(path.read_text(encoding="utf-8"))
+            .get("items", {})
+            .get("postgres", {})
+            .get("status")
+            == "complete"
+        ]
+        if not restored:
+            raise _fail("No restored ChEMBL release found; run `load chembl` first")
+        version = max(restored, key=_version_key)
+    chembl_url = with_database(server, database_name(version))
+    try:
+        result = build_activity(url, chembl_url, root, workers=workers)
+    except CoreTablesMissingError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Built the activity tables from ChEMBL {version}:")
+    _print_build(result)
 
 
 @db_app.command("check")

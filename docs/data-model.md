@@ -1,95 +1,120 @@
-# Initial data-model proposal
+# Data model
 
-This is a starting point for the PostgreSQL schema, not a finalized schema.
-It implements the linking model in the [README](../README.md#linking-model)
-and depends on [`decisions.md`](decisions.md).
+The PostgreSQL schema of the `linker` database. It implements the linking
+model in the [README](../README.md#linking-model) and depends on
+[`decisions.md`](decisions.md). Staging schemas (`pdb_staging`) and the ChEMBL
+databases are described in the
+[ingestion README](../src/bioactivity_linker/ingestion/README.md).
 
-## Provenance
+## `core` (implemented)
 
-- **`source_releases`**: source name, release/version, download date, file
-  checksums, licence identifier.
+Defined in [`db/models.py`](../src/bioactivity_linker/db/models.py), created
+by Alembic (`migrations/versions/0002_*`, `0003_*`), and filled by
+`bioactivity-linker build structure` and `build activity`. Each command
+rebuilds its side completely in one transaction, so the surrogate `id`s are
+only stable within one build.
+
+The structure and activity sides have **separate, parallel tables** (decided
+2026-12-01). They replace the shared registry (`molecules`, `sequences`,
+`targets`) proposed earlier. Linking compares the two sides by InChIKey and,
+later, by BLAST between `structure_sequences` and `activity_sequences`.
+
+```
+structure_molecules ─┐                    ┌─ activity_molecules
+  (one per InChIKey) │                    │    (one per InChIKey)
+structure_molecule_sources (comp_id)      activity_molecule_sources (molregno)
+                     │                    │
+              structure_entries      activity_entries ── activity_entry_details (1:1)
+              (pdb_id, molecule,     (ChEMBL activity,     ├─ activity_assays
+               target)                molecule, target)    └─ activity_documents
+                     │               │
+                     │                    │
+structure_targets ───┘                    └─ activity_targets (tid, or tid + variant)
+  └ structure_target_sequences              └ activity_target_sequences
+      └ structure_sequences                     └ activity_sequences
+```
+
+### Molecules
+
+- **`structure_molecules`**, **`activity_molecules`**: `id`, `inchi`,
+  `inchikey` (unique). The standard InChI of the standardized structure:
+  `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
+  CCD component's stereo SMILES, **without** splitting salts or mixtures
+  ([`molecules/standardize.py`](../src/bioactivity_linker/molecules/standardize.py)).
+  More keys (parent, scaffold, …) are added later (D2).
+- **`structure_molecule_sources`** (`comp_id` → `molecule_id`),
+  **`activity_molecule_sources`** (`chembl_molregno`, `chembl_id` →
+  `molecule_id`): which source molecules a molecule stands for. Source
+  molecules with the same InChIKey share one molecule; each build reports
+  these cases (`DATA_DIR/builds/<side>/molecule_duplicates.csv`) and the
+  molecules that could not be standardized (`standardization_failures.csv`).
+
+### Sequences and targets
+
+- **`structure_sequences`**, **`activity_sequences`**: unique protein
+  sequences (`sequence`, `length`, `sequence_md5` unique).
+- **`structure_targets`**: all protein chains of a PDB entry (D1), as the set
+  of their distinct SEQRES sequences. Entries with the same set share a target
+  (`sequence_set_md5` unique, `n_sequences`).
+- **`activity_targets`**: one per ChEMBL target with protein components, and
+  one per (target, variant) used by an assay (`chembl_tid`,
+  `chembl_variant_id`, `mutation`, name, type, organism). In a variant target
+  the variant sequence replaces the component with the same accession (or the
+  only component), or is added to a complex.
+- **`structure_target_sequences`**, **`activity_target_sequences`**: target ↔
+  sequence (n:m); on the activity side with the ChEMBL component, accession,
+  and `is_variant`.
+
+### Entries
+
+- **`structure_entries`**: one per (PDB ID, molecule), with the entry's
+  target. `n_instances` counts the ligand copies;
+  `is_subject_of_investigation` (RCSB ligand of interest) and `is_covalent`
+  are true if any copy has them. Ligand codes with status `exclude` (D5) and
+  PDB entries without protein chains give no entries. The chains close to each
+  ligand copy are in `pdb_staging.ligand_chain_contacts`.
+- **`activity_entries`**: one per ChEMBL activity that could be linked: its
+  compound has a structure that could be standardized and its target has a
+  protein sequence. Only what linking needs: `id`, `chembl_activity_id` (the
+  measurement), `molecule_id`, `target_id` (split 2026-12-01).
+- **`activity_entry_details`**: everything else about the activity, 1:1 by
+  `entry_id` → `activity_entries.id`: assay and document, the ChEMBL compound
+  (`chembl_molregno`) and record, the measurement as published (`type`,
+  `relation`, `value`, `units`, …) and as standardized by ChEMBL
+  (`standard_*`, `pchembl_value`), and curation fields (`activity_comment`,
+  `data_validity_comment` and its description, `potential_duplicate`, …).
+- **`activity_assays`**: description, assay type (with its description),
+  test type, category, organism, strain, tissue, cell type, BAO format (with
+  label), confidence score and relationship type (with descriptions), source,
+  and the assay's target.
+- **`activity_documents`**: title, authors, abstract, journal, year, DOI,
+  PubMed ID, patent ID, source.
+
+### Provenance
+
+- **`build_info`** (`side`, `key`, `value`): source release (PDB release,
+  ChEMBL version), build time, code, RDKit, and `chembl_structure_pipeline`
+  versions, row counts, and duplicate and failure counts.
+
+## `derived` (proposed)
+
+- **`molecule_links`**: `molecule_a`, `molecule_b`, `link_type` (`identical`,
+  `parent`, `set_subset`, `stereo_different`, `scaffold`), direction for
+  `set_subset`, `via_parent` flag, run. Needs the linking keys of D2 on both
+  molecule tables.
+- **`sequence_alignments`**: BLAST hits between structure and activity
+  sequences: percent identity, alignment length, coverage of query and
+  subject, mismatches, gaps, E-value, bit score, run.
+- **`target_links`**: structure target, activity target, best identity,
+  number of linked sequences on each side, run. All links that pass the
+  identity rule are kept; best-match selection comes later.
+- **`entry_links`**: structure entry, activity entry, molecule link type,
+  target link (identity, number of linked sequences), whether the linked
+  structure chains are close to the ligand, run. Rebuilt per run (D6).
 - **`pipeline_runs`**: component, code version, tool versions (RDKit,
   `chembl_structure_pipeline`, BLAST+), configuration including thresholds,
   and the source releases used. Every derived row references a run.
 
-## Molecules
-
-- **`source_molecules`**: the structure as submitted by a source (molfile,
-  SMILES, or CCD component) and its source identifiers.
-- **`molecules`**: registry entries: standardized structure, standard
-  InChIKey, and the linking keys (parent key, constitution key, stereo
-  descriptor, Bemis–Murcko scaffold key).
-- **`molecule_registrations`**: source molecule → registry molecule, with the
-  standardization run and any warnings.
-- **`molecule_links`**: `molecule_a`, `molecule_b`, `link_type` (`identical`,
-  `parent`, `set_subset`, `stereo_different`, `scaffold`), direction for
-  `set_subset`, `via_parent` flag, run.
-
-## Sequences and targets
-
-- **`sequences`**: unique amino-acid sequences (stored once, keyed by hash).
-- **`targets`**: a source target: source and source ID, target type,
-  organism, variant/mutation description where given. A target may have no
-  sequences (e.g. ChEMBL cell-line or organism targets); its activity entries
-  are kept but cannot link.
-- **`target_sequences`**: target ↔ sequence (n:m), with the role of the
-  sequence (e.g. PDB chain IDs, ChEMBL component).
-- **`sequence_alignments`**: BLAST hits between unique sequences: query,
-  subject, percent identity, alignment length, coverage of query and subject,
-  mismatches, gaps, E-value, bit score, run.
-- **`target_links`**: `target_a`, `target_b`, best identity, number of
-  linked sequences on each side, run. All links that pass the identity rule are
-  kept; best-match selection comes later.
-
-## Activity entries
-
-- **`documents`**: publications (DOI, PMID, source document IDs).
-- **`assays`**: assay type, description, organism, cell line/tissue, source
-  ID, document.
-- **`activity_entries`**: one per source activity record:
-  - registry molecule (via its source molecule) and target;
-  - measurement as published: endpoint type, relation, value, unit;
-  - standardized measurement: endpoint, relation, value, unit, and a −log10
-    molar value where conversion is valid (pChEMBL where ChEMBL provides it);
-  - assay, document, source record ID, and source release;
-  - source metadata where available, for later filtering:
-    - ChEMBL: assay type, BAO format, target type, confidence score,
-      relationship type, organism, cell line, tissue, data-validity comment,
-      potential-duplicate flag;
-    - BindingDB: assay conditions (pH, temperature) and curation source.
-- **`measurement_duplicates`**: groups of activity entries from different
-  sources that describe the same measurement (BindingDB imports ChEMBL data).
-  Entries are kept; only the grouping is added.
-
-## Structure entries
-
-- **`structures`**: PDB ID, method, resolution, release date, primary
-  citation document.
-- **`structure_entries`**: one per (structure, registry molecule): the
-  molecule, target (all protein chains of the structure), structure, source
-  (PDB or PDBbind), and flags (covalent, …).
-- **`ligand_instances`**: the individual copies of the ligand that belong to
-  a structure entry (chain, residue number, CCD component).
-- **`ligand_chain_contacts`**: minimum heavy-atom distance between each
-  ligand instance and each protein chain of the structure. A chain counts as
-  close to the ligand below a configurable cutoff (default 5 Å).
-- **`unwanted_ligands`**: loaded from
-  `src/bioactivity_linker/resources/unwanted_ligands.csv` (code, categories,
-  status), so each run records which list version it used.
-
-## Entry links
-
-- **`entry_links`**: `structure_entry`, `activity_entry`, molecule link type,
-  target link (identity, number of linked sequences), whether the linked
-  structure chains are close to the ligand, run.
-  Rebuilt per run (D6).
-
-## Keys and indexes
-
-- Surrogate primary keys on all tables.
-- Unique constraints on (`source_release`, source identifier) for source
-  records, on standard InChIKey for registry molecules, and on the sequence
-  hash.
-- Indexes on all foreign keys, the molecule linking keys, PDB IDs, and DOIs.
-- Derived tables are keyed by `pipeline_run`, so a rebuild replaces them
-  without touching source data.
+Later sources (BindingDB, PDBbind) need a decision on whether they get their
+own tables or a `source` column in the existing ones, and how measurements
+that BindingDB imports from ChEMBL are grouped (`measurement_duplicates`).

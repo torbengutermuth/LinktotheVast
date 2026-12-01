@@ -28,9 +28,10 @@ downloaded by script. See
 - **staging**: source data in queryable form: schema `pdb_staging` of the
   `linker` database, and one `chembl_<version>` database per ChEMBL release,
   restored from EBI's dump (decision D6a).
-- **core** (schema `core`, managed by Alembic): source records, registered
-  molecules, unique sequences, targets, and activity and structure entries
-  (see [`data-model.md`](data-model.md)).
+- **core** (schema `core`, managed by Alembic, filled by `bioactivity-linker
+  build structure|activity`): one set of tables per side (D10): molecules
+  (standard InChI), unique sequences, targets, and structure or activity
+  entries, plus ChEMBL assays and documents (see [`data-model.md`](data-model.md)).
 - **derived** (schema `derived`, managed by Alembic): molecule links, BLAST
   alignments, target links, and entry links, each tagged with the
   `pipeline_run` that produced it.
@@ -47,15 +48,18 @@ release:
 2. `transform`: parse them into staging rows.
 3. `load`: COPY and SQL into core.
 
-Adapters create source molecules, target sequences, and activity or structure
-entries. The PDB adapter skips ligands on the unwanted-ligand list (D5) and
-records ligand–chain distances. They keep source record IDs, release, units, and raw measurement
-context.
+The `load` step into core is `bioactivity-linker build structure|activity`
+(`ingestion/sources/pdb/entries.py`, `ingestion/sources/chembl_entries.py`):
+it creates molecules, target sequences, and structure or activity entries.
+The PDB side skips ligands on the unwanted-ligand list (D5); ligand–chain
+distances stay in `pdb_staging`. Source record IDs, releases, units, and raw
+measurement context are kept.
 
 ### 2. Molecule registry and molecule linking
 
-`src/bioactivity_linker/molecules/` standardizes source molecules and assigns
-registry molecules. It computes per-molecule keys (structure, parent,
+`src/bioactivity_linker/molecules/` standardizes source molecules
+(`standardize.py`, implemented: standard InChI after `chembl_structure_pipeline`
+standardization). Planned: it computes per-molecule keys (structure, parent,
 constitution, stereo, scaffold) and derives molecule links of the types in
 decision D2 by joining on those keys. Structure logic is pure Python over RDKit
 objects; a thin layer handles persistence.

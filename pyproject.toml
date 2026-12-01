@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.13",
     "chembl-downloader>=0.5.2",
+    "chembl-structure-pipeline>=1.2.4",
     "gemmi>=0.7.5",
     "httpx>=0.28.1",
     "psycopg[binary]>=3.2",

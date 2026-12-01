@@ -1,0 +1,292 @@
+"""Building the core tables against a real PostgreSQL server (``uv run pytest -m postgres``).
+
+The structure side is built from the PDB test fixtures; the activity side from
+a small fake ChEMBL database with the tables and columns the build reads.
+"""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from rdkit import Chem
+from sqlalchemy import text
+
+from bioactivity_linker.db import make_engine
+from bioactivity_linker.ingestion.http import make_client
+from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
+from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
+from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
+
+pytestmark = pytest.mark.postgres
+
+REPO = Path(__file__).resolve().parents[2]
+IMATINIB = "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1"
+
+
+def _migrate(url: str) -> None:
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    command.upgrade(config, "head")
+
+
+def _rows(url: str, query: str) -> list:
+    engine = make_engine(url)
+    with engine.connect() as conn:
+        rows = conn.execute(text(query)).all()
+    engine.dispose()
+    return rows
+
+
+def test_migrations_match_the_models(pg_url):
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", pg_url.replace("%", "%%"))
+    command.upgrade(config, "head")
+    command.check(config)  # raises if the models and the migrations differ
+
+
+def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
+    with make_client(transport=pdb_transport) as client:
+        download_pdb(tmp_path, release="r1", client=client, policy=no_sleep_policy)
+    load_pdb(tmp_path / "pdb" / "r1", database_url=pg_url)
+    _migrate(pg_url)
+
+    result = build_structure(pg_url, tmp_path, workers=1)
+    again = build_structure(pg_url, tmp_path, workers=1)
+    assert again.counts == result.counts, "a rebuild replaces the tables"
+
+    entries = _rows(
+        pg_url,
+        """SELECT e.pdb_id, src.comp_id, e.n_instances, e.is_subject_of_investigation,
+                  e.is_covalent, t.n_sequences
+           FROM core.structure_entries e
+           JOIN core.structure_molecule_sources src ON src.molecule_id = e.molecule_id
+           JOIN core.structure_targets t ON t.id = e.target_id
+           ORDER BY 1, 2""",
+    )
+    # The fixture CCD holds only CAU, HOH, STI, and ZN; CL/SO4/PO4 are excluded codes.
+    assert entries == [
+        ("1IEP", "STI", 2, True, False, 1),  # chains A and B have the same sequence
+        ("2RH1", "CAU", 1, True, False, 1),
+    ]
+    [key] = _rows(
+        pg_url,
+        "SELECT m.inchikey FROM core.structure_molecules m "
+        "JOIN core.structure_molecule_sources s ON s.molecule_id = m.id WHERE s.comp_id = 'STI'",
+    )
+    assert key[0] == "KTUFNOKKBVMGRW-UHFFFAOYSA-N"
+    info = dict(_rows(pg_url, "SELECT key, value FROM core.build_info WHERE side = 'structure'"))
+    assert info["pdb_release"] == "r1" and info["n_structure_entries"] == "2"
+
+    # Ligands without CCD chemistry are reported, not silently dropped.
+    failures = list(csv.DictReader(result.reports["standardization_failures"].open()))
+    assert {"HEM", "CLR"} <= {f["source_id"] for f in failures}
+    assert result.standardization_failures == len(failures)
+
+
+# --- Activity side --------------------------------------------------------------
+
+FAKE_CHEMBL = """
+CREATE TABLE version (name text);
+CREATE TABLE target_dictionary (tid bigint, chembl_id text, pref_name text, target_type text,
+    organism text, tax_id bigint);
+CREATE TABLE component_sequences (component_id bigint, accession text, sequence text,
+    component_type text);
+CREATE TABLE target_components (tid bigint, component_id bigint);
+CREATE TABLE variant_sequences (variant_id bigint, mutation text, accession text, sequence text);
+CREATE TABLE assay_type (assay_type text, assay_desc text);
+CREATE TABLE bioassay_ontology (bao_id text, label text);
+CREATE TABLE confidence_score_lookup (confidence_score smallint, description text);
+CREATE TABLE relationship_type (relationship_type text, relationship_desc text);
+CREATE TABLE source (src_id integer, src_short_name text);
+CREATE TABLE data_validity_lookup (data_validity_comment text, description text);
+CREATE TABLE docs (doc_id bigint, chembl_id text, doc_type text, journal text, year integer,
+    volume text, issue text, first_page text, last_page text, title text, authors text,
+    abstract text, doi text, pubmed_id bigint, patent_id text, src_id integer);
+CREATE TABLE assays (assay_id bigint, chembl_id text, doc_id bigint, tid bigint,
+    variant_id bigint, description text, assay_type text, assay_test_type text,
+    assay_category text, assay_organism text, assay_tax_id bigint, assay_strain text,
+    assay_tissue text, assay_cell_type text, assay_subcellular_fraction text, bao_format text,
+    confidence_score smallint, relationship_type text, cell_id bigint, tissue_id bigint,
+    src_id integer, src_assay_id text, assay_group text, aidx text);
+CREATE TABLE activities (activity_id bigint, assay_id bigint, doc_id bigint, record_id bigint,
+    molregno bigint, type text, relation text, value numeric, upper_value numeric, units text,
+    text_value text, standard_type text, standard_relation text, standard_value numeric,
+    standard_upper_value numeric, standard_units text, standard_text_value text,
+    standard_flag smallint, pchembl_value numeric, uo_units text, qudt_units text,
+    bao_endpoint text, activity_comment text, data_validity_comment text,
+    potential_duplicate smallint, action_type text, modality text, toid integer,
+    src_id integer);
+CREATE TABLE molecule_dictionary (molregno bigint, chembl_id text);
+CREATE TABLE compound_structures (molregno bigint, molfile text);
+
+INSERT INTO version VALUES ('Bioassay Ontology 2.0'), ('ChEMBL_99'),
+    ('ChEMBL_Structure_Pipeline 1.2.0');
+INSERT INTO target_dictionary VALUES
+    (1, 'CHEMBL1862', 'ABL1', 'SINGLE PROTEIN', 'Homo sapiens', 9606),
+    (2, 'CHEMBL614', 'K562', 'CELL-LINE', 'Homo sapiens', 9606),
+    (3, 'CHEMBL2095', 'Complex', 'PROTEIN COMPLEX', 'Homo sapiens', 9606);
+INSERT INTO component_sequences VALUES
+    (10, 'P00519', 'MKINASE', 'PROTEIN'), (30, 'P11111', 'MALPHA', 'PROTEIN'),
+    (31, 'P22222', 'MBETA', 'PROTEIN');
+INSERT INTO target_components VALUES (1, 10), (3, 30), (3, 31);
+INSERT INTO variant_sequences VALUES (100, 'T315I', 'P00519', 'MKINASE-T315I');
+INSERT INTO assay_type VALUES ('B', 'Binding');
+INSERT INTO bioassay_ontology VALUES ('BAO_0000357', 'single protein format');
+INSERT INTO confidence_score_lookup VALUES (9, 'Direct single protein target assigned');
+INSERT INTO relationship_type VALUES ('D', 'Direct protein target assigned');
+INSERT INTO source VALUES (1, 'LITERATURE');
+INSERT INTO data_validity_lookup VALUES ('Outside typical range', 'Values outside range');
+INSERT INTO docs (doc_id, chembl_id, doc_type, title, doi, pubmed_id, src_id) VALUES
+    (500, 'CHEMBL1000', 'PUBLICATION', 'Imatinib paper', '10.1/x', 123, 1);
+INSERT INTO assays (assay_id, chembl_id, doc_id, tid, variant_id, description, assay_type,
+    bao_format, confidence_score, relationship_type, src_id) VALUES
+    (1, 'CHEMBL_A1', 500, 1, NULL, 'Inhibition of ABL1', 'B', 'BAO_0000357', 9, 'D', 1),
+    (2, 'CHEMBL_A2', 500, 2, NULL, 'K562 proliferation', 'F', NULL, 1, 'N', 1),
+    (3, 'CHEMBL_A3', 500, 1, 100, 'Inhibition of ABL1 T315I', 'B', NULL, 9, 'D', 1),
+    (4, 'CHEMBL_A4', 500, 3, NULL, 'Complex binding', 'B', NULL, 7, 'D', 1);
+INSERT INTO molecule_dictionary VALUES
+    (1, 'CHEMBL941'), (2, 'CHEMBL_DUP'), (3, 'CHEMBL_NOSTRUCT'), (4, 'CHEMBL_BROKEN'),
+    (5, 'CHEMBL_SALT');
+INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type,
+    standard_relation, standard_value, standard_units, pchembl_value, data_validity_comment)
+    VALUES
+    (1001, 1, 500, 1, 'IC50', '=', 25, 'nM', 7.6, NULL),
+    (1002, 1, 500, 2, 'IC50', '=', 30, 'nM', 7.52, 'Outside typical range'),
+    (1003, 1, 500, 3, 'IC50', '=', 40, 'nM', NULL, NULL),
+    (1004, 1, 500, 4, 'IC50', '=', 50, 'nM', NULL, NULL),
+    (1005, 2, 500, 1, 'GI50', '=', 100, 'nM', 7, NULL),
+    (1006, 3, 500, 1, 'IC50', '>', 10000, 'nM', NULL, NULL),
+    (1007, 4, 500, 5, 'Ki', '=', 5, 'uM', 5.3, NULL);
+"""
+
+
+def _fake_chembl(url: str) -> None:
+    molfile = Chem.MolToMolBlock(Chem.MolFromSmiles(IMATINIB))
+    salt = Chem.MolToMolBlock(Chem.MolFromSmiles("CC(=O)[O-].[Na+]"))
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        for statement in FAKE_CHEMBL.split(";"):
+            if statement.strip():
+                conn.execute(text(statement))
+        conn.execute(
+            text("INSERT INTO compound_structures VALUES (:m, :f)"),
+            [
+                {"m": 1, "f": molfile},
+                {"m": 2, "f": molfile},  # same structure as molregno 1: merged
+                {"m": 4, "f": "not a molfile"},  # molregno 3 has no structure at all
+                {"m": 5, "f": salt},
+            ],
+        )
+    engine.dispose()
+
+
+def test_build_activity(tmp_path, make_pg_database):
+    linker, chembl = make_pg_database(), make_pg_database()
+    _migrate(linker)
+    _fake_chembl(chembl)
+
+    result = build_activity(linker, chembl, tmp_path, workers=1)
+
+    entries = _rows(
+        linker,
+        """SELECT e.chembl_activity_id, src.chembl_id, t.chembl_tid, t.chembl_variant_id,
+                  t.n_sequences, x.standard_type, x.standard_value, x.pchembl_value,
+                  x.data_validity_description, a.chembl_id, d.chembl_id
+           FROM core.activity_entries e
+           JOIN core.activity_entry_details x ON x.entry_id = e.id
+           JOIN core.activity_molecule_sources src ON src.chembl_molregno = x.chembl_molregno
+           JOIN core.activity_targets t ON t.id = e.target_id
+           JOIN core.activity_assays a ON a.id = x.assay_id
+           JOIN core.activity_documents d ON d.id = x.document_id
+           ORDER BY 1""",
+    )
+    assert [tuple(r[:5]) for r in entries] == [
+        (1001, "CHEMBL941", 1, None, 1),
+        (1002, "CHEMBL_DUP", 1, None, 1),
+        # 1003 has no structure, 1004 cannot be standardized, 1005 is on a cell line.
+        (1006, "CHEMBL941", 1, 100, 1),  # the variant target
+        (1007, "CHEMBL_SALT", 3, None, 2),
+    ]
+    assert entries[1][8] == "Values outside range" and float(entries[0][7]) == 7.6
+    assert {r[9] for r in entries} == {"CHEMBL_A1", "CHEMBL_A3", "CHEMBL_A4"}
+    columns = _rows(
+        linker,
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'core' "
+        "AND table_name = 'activity_entries' ORDER BY ordinal_position",
+    )
+    assert [c[0] for c in columns] == ["id", "chembl_activity_id", "molecule_id", "target_id"]
+    assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 4
+
+    variant = _rows(
+        linker,
+        """SELECT s.sequence, ts.is_variant, t.mutation FROM core.activity_targets t
+           JOIN core.activity_target_sequences ts ON ts.target_id = t.id
+           JOIN core.activity_sequences s ON s.id = ts.sequence_id
+           WHERE t.chembl_variant_id = 100""",
+    )
+    assert variant == [("MKINASE-T315I", True, "T315I")]
+    [assay] = _rows(
+        linker,
+        "SELECT description, assay_type_description, bao_format_label, confidence_description, "
+        "relationship_description, src_short_name FROM core.activity_assays "
+        "WHERE chembl_id = 'CHEMBL_A1'",
+    )
+    assert tuple(assay) == (
+        "Inhibition of ABL1",
+        "Binding",
+        "single protein format",
+        "Direct single protein target assigned",
+        "Direct protein target assigned",
+        "LITERATURE",
+    )
+
+    # Molecules: imatinib (from two compounds) and the salt, kept as a mixture.
+    molecules = _rows(linker, "SELECT inchi FROM core.activity_molecules ORDER BY inchikey")
+    assert len(molecules) == 2
+    assert any(m[0].startswith("InChI=1S/C2H4O2.Na/") for m in molecules)
+    assert result.duplicate_inchikeys == 1 and result.merged_molecules == 1
+    assert result.duplicate_examples == [("KTUFNOKKBVMGRW-UHFFFAOYSA-N", "CHEMBL941 CHEMBL_DUP")]
+    assert result.standardization_failures == 1
+    assert result.counts["activities_without_molecule"] == 1
+    assert result.counts["activity_targets"] == 3 and result.counts["activity_sequences"] == 4
+    info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
+    assert info["chembl_version"] == "ChEMBL_99"
+
+
+def test_migration_0003_moves_activity_details_and_back(pg_url):
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", pg_url.replace("%", "%%"))
+    command.upgrade(config, "0002")
+    engine = make_engine(pg_url)
+    with engine.begin() as conn:
+        for statement in (
+            "INSERT INTO core.activity_molecules VALUES (1, 'InChI=1S/X', 'KEY')",
+            "INSERT INTO core.activity_targets (id, chembl_tid, n_sequences) VALUES (1, 7, 1)",
+            "INSERT INTO core.activity_assays (id, chembl_assay_id, target_id) VALUES (1, 70, 1)",
+            "INSERT INTO core.activity_entries (id, chembl_activity_id, molecule_id, target_id, "
+            "assay_id, chembl_molregno, standard_type, pchembl_value) "
+            "VALUES (1, 1001, 1, 1, 1, 5, 'IC50', 7.5)",
+        ):
+            conn.execute(text(statement))
+    engine.dispose()
+
+    command.upgrade(config, "0003")
+    [detail] = _rows(
+        pg_url,
+        "SELECT entry_id, assay_id, chembl_molregno, standard_type, pchembl_value "
+        "FROM core.activity_entry_details",
+    )
+    assert tuple(detail[:4]) == (1, 1, 5, "IC50") and float(detail[4]) == 7.5
+    assert _rows(pg_url, "SELECT * FROM core.activity_entries") == [(1, 1001, 1, 1)]
+    sequences = _rows(pg_url, "SELECT sequencename FROM pg_sequences WHERE schemaname = 'core'")
+    assert sequences == []
+
+    command.downgrade(config, "0002")
+    [entry] = _rows(
+        pg_url, "SELECT chembl_molregno, standard_type FROM core.activity_entries WHERE id = 1"
+    )
+    assert tuple(entry) == (5, "IC50")

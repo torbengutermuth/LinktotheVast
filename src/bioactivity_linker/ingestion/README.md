@@ -202,6 +202,41 @@ to see one area at a time.
 `chembl-downloader`, then the same checks). With `CHEMBL_HOME` pointing at
 `DATA_DIR/chembl`, `chembl_downloader.connect(version="37")` opens it.
 
+## Building `core` (`entries.py`, `sources/pdb/entries.py`, `sources/chembl_entries.py`)
+
+After `load pdb` and `load chembl`, and once `alembic upgrade head` has
+created the tables:
+
+```bash
+uv run bioactivity-linker build structure   # pdb_staging → core.structure_*
+uv run bioactivity-linker build activity    # chembl_<version> → core.activity_*
+```
+
+Both commands run on one connection to `linker`. They first collect source
+rows into session `TEMP` tables, committing as they go. ChEMBL rows are
+streamed from `chembl_<version>` with `COPY ... TO STDOUT` into `COPY ... FROM
+STDIN`, because PostgreSQL cannot join across databases. Molecules are
+standardized in worker processes (`--workers`, default: CPUs − 2).
+Then one transaction truncates the side's `core` tables and refills them with
+SQL; readers keep seeing the previous build until it commits.
+
+Rules (decisions D1, D3, D5, D10; tables in
+[`docs/data-model.md`](../../../docs/data-model.md)):
+
+- **Structure side:** all ligand instances except `exclude` codes, in PDB
+  entries with at least one protein chain; one entry per (PDB ID, molecule);
+  the target is the set of the entry's protein SEQRES sequences.
+- **Activity side:** activities whose compound has a molfile and whose
+  assay's target has a protein sequence (component or variant). One target per
+  ChEMBL target, plus one per (target, variant).
+- **Molecules:** standardized, one per InChIKey. Each build writes
+  `DATA_DIR/builds/<side>/molecule_duplicates.csv` (InChIKeys shared by
+  several source molecules, flagging different InChIs) and
+  `standardization_failures.csv`, and prints the counts.
+
+`core.build_info` records the source release, tool versions, and row counts
+of the current build of each side.
+
 ## Not yet implemented
 
 BindingDB and PDBbind adapters (placeholders in `sources/`). Licence terms

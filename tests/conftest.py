@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,8 +37,8 @@ def isolated_settings(monkeypatch):
 
 
 @pytest.fixture
-def pg_url() -> Iterator[str]:
-    """URL of a fresh, empty PostgreSQL database, dropped after the test.
+def make_pg_database() -> Iterator[Callable[[], str]]:
+    """Factory for fresh, empty PostgreSQL databases, all dropped after the test.
 
     Uses the server from DATABASE_URL (``.env``); start it with ``docker compose up -d``.
     """
@@ -49,20 +49,32 @@ def pg_url() -> Iterator[str]:
 
     if not REAL_DATABASE_URL:
         pytest.skip("DATABASE_URL is not set")
-    name = f"linker_test_{uuid.uuid4().hex[:12]}"
     admin = admin_engine(REAL_DATABASE_URL)
+    created: list[str] = []
+
+    def create() -> str:
+        name = f"linker_test_{uuid.uuid4().hex[:12]}"
+        try:
+            with admin.connect() as conn:
+                conn.execute(text(f"CREATE DATABASE {quote_ident(name)}"))
+        except OperationalError as exc:
+            pytest.fail(f"PostgreSQL not reachable ({exc.orig}); run `docker compose up -d`")
+        created.append(name)
+        return with_database(REAL_DATABASE_URL, name)
+
     try:
-        with admin.connect() as conn:
-            conn.execute(text(f"CREATE DATABASE {quote_ident(name)}"))
-    except OperationalError as exc:
-        admin.dispose()
-        pytest.fail(f"PostgreSQL not reachable ({exc.orig}); run `docker compose up -d`")
-    try:
-        yield with_database(REAL_DATABASE_URL, name)
+        yield create
     finally:
         with admin.connect() as conn:
-            conn.execute(text(f"DROP DATABASE IF EXISTS {quote_ident(name)} WITH (FORCE)"))
+            for name in created:
+                conn.execute(text(f"DROP DATABASE IF EXISTS {quote_ident(name)} WITH (FORCE)"))
         admin.dispose()
+
+
+@pytest.fixture
+def pg_url(make_pg_database) -> str:
+    """URL of a fresh, empty PostgreSQL database, dropped after the test."""
+    return make_pg_database()
 
 
 @pytest.fixture

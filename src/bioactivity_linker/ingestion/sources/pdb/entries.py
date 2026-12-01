@@ -1,0 +1,210 @@
+"""Build the structure side of ``core`` from ``pdb_staging``.
+
+Tables: ``structure_molecules`` (+ ``structure_molecule_sources``),
+``structure_sequences``, ``structure_targets`` (+ ``structure_target_sequences``),
+and ``structure_entries``.
+
+Rules (decisions D1 and D5 in ``docs/decisions.md``):
+
+- **Ligands:** every non-polymer ligand instance, except CCD codes with status
+  ``exclude`` on the unwanted-ligand list. ``review`` codes are kept (Q10).
+  All experimental methods are kept (Q11).
+- **Molecules:** the CCD component's stereo SMILES, standardized without
+  splitting mixtures (:mod:`bioactivity_linker.molecules.standardize`), one
+  row per InChIKey. Components that cannot be standardized are reported and
+  produce no entries.
+- **Targets:** all protein chains of the PDB entry. A target is the set of
+  their distinct SEQRES sequences; entries with the same set share a target.
+  Entries without a protein chain have no target and produce no entries.
+- **Entries:** one per (PDB entry, molecule). Copies of the ligand are counted
+  (``n_instances``), and the RCSB "ligand of interest" and covalent flags are
+  true if any copy has them. Which chains are close to each copy stays in
+  ``pdb_staging.ligand_chain_contacts``.
+
+Everything except standardization runs as SQL inside the ``linker`` database.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from sqlalchemy import text
+
+from bioactivity_linker.db.engine import CORE_SCHEMA, PDB_STAGING_SCHEMA, make_engine
+from bioactivity_linker.ingestion.entries import (
+    BuildResult,
+    analyze,
+    default_workers,
+    insert_molecules,
+    molecule_reports,
+    record_build_info,
+    require_core_tables,
+    standardize_into_temp,
+    table_counts,
+)
+from bioactivity_linker.molecules.standardize import SMILES
+
+logger = logging.getLogger(__name__)
+
+SIDE = "structure"
+#: In dependency order (referenced tables first).
+TABLES = (
+    "structure_molecules",
+    "structure_molecule_sources",
+    "structure_sequences",
+    "structure_targets",
+    "structure_target_sequences",
+    "structure_entries",
+)
+
+S = PDB_STAGING_SCHEMA
+C = CORE_SCHEMA
+
+#: Ligand instances that can form entries: not excluded, in an entry with a protein chain.
+INSTANCES = f"""
+CREATE TEMP TABLE tmp_instances AS
+SELECT l.entry_id, l.comp_id, l.is_subject_of_investigation, l.is_covalent_to_polymer
+FROM {S}.ligand_instances l
+LEFT JOIN {S}.unwanted_ligands u ON u.het_code = l.comp_id
+WHERE (u.status IS NULL OR u.status <> 'exclude')
+  AND EXISTS (
+      SELECT 1 FROM {S}.polymer_chains p
+      JOIN {S}.seqres s ON s.entry_id = p.entry_id AND s.auth_asym_id = p.auth_asym_id
+      WHERE p.entry_id = l.entry_id AND p.polymer_type = 'Protein' AND s.sequence <> ''
+  )
+"""
+
+#: Components missing from the CCD get no SMILES and show up as standardization failures.
+COMPONENTS = f"""
+SELECT i.comp_id, c.smiles
+FROM (SELECT DISTINCT comp_id FROM tmp_instances) i
+LEFT JOIN {S}.ccd_components c ON c.comp_id = i.comp_id
+ORDER BY i.comp_id
+"""
+
+#: Distinct protein sequences of each entry that has at least one standardized ligand.
+ENTRY_SEQUENCES = f"""
+CREATE TEMP TABLE tmp_entry_sequences AS
+SELECT DISTINCT p.entry_id, md5(s.sequence) AS sequence_md5, s.sequence
+FROM {S}.polymer_chains p
+JOIN {S}.seqres s ON s.entry_id = p.entry_id AND s.auth_asym_id = p.auth_asym_id
+WHERE p.polymer_type = 'Protein' AND s.sequence <> ''
+  AND p.entry_id IN (
+      SELECT i.entry_id FROM tmp_instances i
+      JOIN tmp_standardized t ON t.source_id = i.comp_id
+      WHERE t.inchikey IS NOT NULL
+  )
+"""
+
+ENTRY_TARGETS = """
+CREATE TEMP TABLE tmp_entry_targets AS
+SELECT entry_id,
+       md5(string_agg(sequence_md5, ',' ORDER BY sequence_md5)) AS sequence_set_md5,
+       COUNT(*) AS n_sequences
+FROM tmp_entry_sequences
+GROUP BY entry_id
+"""
+
+FILL = [
+    f"""
+    INSERT INTO {C}.structure_molecule_sources (comp_id, molecule_id)
+    SELECT t.source_id, m.id
+    FROM tmp_standardized t JOIN {C}.structure_molecules m ON m.inchikey = t.inchikey
+    """,
+    f"""
+    INSERT INTO {C}.structure_sequences (id, sequence, length, sequence_md5)
+    SELECT row_number() OVER (ORDER BY sequence_md5), min(sequence), length(min(sequence)),
+           sequence_md5
+    FROM tmp_entry_sequences
+    GROUP BY sequence_md5
+    """,
+    f"""
+    INSERT INTO {C}.structure_targets (id, sequence_set_md5, n_sequences)
+    SELECT row_number() OVER (ORDER BY sequence_set_md5), sequence_set_md5, min(n_sequences)
+    FROM tmp_entry_targets
+    GROUP BY sequence_set_md5
+    """,
+    # One representative entry per target is enough to list its sequences.
+    f"""
+    INSERT INTO {C}.structure_target_sequences (target_id, sequence_id)
+    SELECT t.id, s.id
+    FROM (
+        SELECT DISTINCT ON (sequence_set_md5) sequence_set_md5, entry_id
+        FROM tmp_entry_targets ORDER BY sequence_set_md5, entry_id
+    ) r
+    JOIN {C}.structure_targets t ON t.sequence_set_md5 = r.sequence_set_md5
+    JOIN tmp_entry_sequences es ON es.entry_id = r.entry_id
+    JOIN {C}.structure_sequences s ON s.sequence_md5 = es.sequence_md5
+    """,
+    f"""
+    INSERT INTO {C}.structure_entries
+        (id, pdb_id, molecule_id, target_id, n_instances, is_subject_of_investigation,
+         is_covalent)
+    SELECT row_number() OVER (ORDER BY i.entry_id, src.molecule_id),
+           i.entry_id, src.molecule_id, t.id, COUNT(*),
+           bool_or(i.is_subject_of_investigation),
+           COALESCE(bool_or(i.is_covalent_to_polymer), false)
+    FROM tmp_instances i
+    JOIN {C}.structure_molecule_sources src ON src.comp_id = i.comp_id
+    JOIN tmp_entry_targets et ON et.entry_id = i.entry_id
+    JOIN {C}.structure_targets t ON t.sequence_set_md5 = et.sequence_set_md5
+    GROUP BY i.entry_id, src.molecule_id, t.id
+    """,
+]
+
+
+def build_structure(
+    database_url: str, data_dir: Path, *, workers: int | None = None
+) -> BuildResult:
+    """Rebuild the structure tables of ``core`` from ``pdb_staging``; see the module docstring."""
+    workers = workers or default_workers()
+    result = BuildResult(SIDE)
+    engine = make_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            require_core_tables(conn, (*TABLES, "build_info"))
+            release = conn.execute(
+                text(f"SELECT value FROM {S}.load_info WHERE key = 'release'")
+            ).scalar()
+
+            conn.execute(text(INSTANCES))
+            conn.execute(text("ANALYZE tmp_instances"))
+            components = conn.execute(text(COMPONENTS)).all()
+            conn.commit()
+            logger.info("Standardizing %d CCD components", len(components))
+            standardize_into_temp(
+                conn,
+                [(comp_id, comp_id, SMILES, smiles) for comp_id, smiles in components],
+                workers=workers,
+            )
+            for statement in (ENTRY_SEQUENCES, ENTRY_TARGETS):
+                conn.execute(text(statement))
+            conn.execute(text("ANALYZE tmp_entry_sequences"))
+            conn.execute(text("ANALYZE tmp_entry_targets"))
+            conn.commit()
+
+            # The rebuild proper: one transaction.
+            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)}"))
+            insert_molecules(conn, SIDE)
+            for statement in FILL:
+                conn.execute(text(statement))
+            molecule_reports(conn, SIDE, data_dir / "builds" / SIDE, result)
+            result.counts = table_counts(conn, TABLES)
+            record_build_info(
+                conn,
+                SIDE,
+                {
+                    "pdb_release": release,
+                    **{f"n_{t}": n for t, n in result.counts.items()},
+                    "duplicate_inchikeys": result.duplicate_inchikeys,
+                    "merged_molecules": result.merged_molecules,
+                    "standardization_failures": result.standardization_failures,
+                },
+            )
+            conn.commit()
+            analyze(conn, TABLES)
+    finally:
+        engine.dispose()
+    logger.info("Structure tables built from PDB release %s", release)
+    return result

@@ -15,9 +15,11 @@ PostgreSQL connectivity, URL helpers, and the declarative base for the
   into SQLite or any PostgreSQL schema. `with_database`, `redact`, and
   `admin_engine` handle per-release databases and keep passwords out of logs
   and manifests.
-- [`models.py`](models.py): `Base` with a naming convention for constraints.
-  Core tables from [`docs/data-model.md`](../../../docs/data-model.md) are
-  added here as they are implemented, each with an explicit schema.
+- [`models.py`](models.py): `Base` with a naming convention for constraints,
+  and the `core` tables (`structure_*`, `activity_*`, `build_info`; see
+  [`docs/data-model.md`](../../../docs/data-model.md)), each with an explicit
+  schema. Migrations `0002` and `0003` create them; `bioactivity-linker build
+  structure|activity` fills them.
 
 ## Migrations
 

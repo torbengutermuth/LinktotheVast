@@ -1,0 +1,562 @@
+"""Build the activity side of ``core`` from a restored ChEMBL database.
+
+Tables: ``activity_molecules`` (+ ``activity_molecule_sources``),
+``activity_sequences``, ``activity_targets`` (+ ``activity_target_sequences``),
+``activity_documents``, ``activity_assays``, ``activity_entries`` (molecule,
+target, ChEMBL activity ID), and ``activity_entry_details`` (everything else).
+
+Which activities (decided 2026-12-01): every activity that could possibly be
+linked to a structure entry, i.e.
+
+- its compound has a structure (a molfile) that can be standardized, and
+- its assay's target has at least one protein sequence: a ChEMBL target with
+  protein components, or a variant with a sequence.
+
+Activities without a molecule, or on targets without protein sequences (cell
+lines, organisms, ...), are left out. Nothing else is filtered: endpoint,
+assay type, confidence, and validity comments are copied for later filtering.
+
+Targets (:func:`define_targets`): one per ChEMBL target with protein
+components, and one more per (target, variant) used by an assay (decision D3:
+"for ChEMBL activities on variants, the variant sequence is used"). In a
+variant target the variant sequence replaces the component with the same
+UniProt accession; if none matches it replaces the only component, or is
+added when there are several.
+
+ChEMBL lives in another database, so rows are streamed with ``COPY ... TO
+STDOUT`` into temporary tables of the ``linker`` session and joined there
+(decision D6a). Molecules are standardized like the structure side's.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sqlalchemy import Connection, text
+
+from bioactivity_linker.db.engine import CORE_SCHEMA, make_engine
+from bioactivity_linker.ingestion.entries import (
+    BuildResult,
+    analyze,
+    copy_rows,
+    default_workers,
+    insert_molecules,
+    molecule_reports,
+    record_build_info,
+    require_core_tables,
+    standardize_into_temp,
+    table_counts,
+    transfer,
+)
+from bioactivity_linker.molecules.standardize import MOLFILE
+
+logger = logging.getLogger(__name__)
+
+SIDE = "activity"
+#: Memory per sort/hash step in the build session.
+WORK_MEM = "256MB"
+#: In dependency order (referenced tables first).
+TABLES = (
+    "activity_molecules",
+    "activity_molecule_sources",
+    "activity_sequences",
+    "activity_targets",
+    "activity_target_sequences",
+    "activity_documents",
+    "activity_assays",
+    "activity_entries",
+    "activity_entry_details",
+)
+C = CORE_SCHEMA
+
+# --- Targets -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TargetInfo:
+    tid: int
+    chembl_id: str | None
+    pref_name: str | None
+    target_type: str | None
+    organism: str | None
+    tax_id: int | None
+
+
+@dataclass(frozen=True)
+class Component:
+    tid: int
+    component_id: int
+    accession: str | None
+    sequence: str
+
+
+@dataclass(frozen=True)
+class Variant:
+    tid: int
+    variant_id: int
+    mutation: str | None
+    accession: str | None
+    sequence: str
+
+
+@dataclass(frozen=True)
+class TargetSequence:
+    sequence: str
+    component_id: int | None
+    accession: str | None
+    is_variant: bool
+
+    @property
+    def md5(self) -> str:
+        return sequence_md5(self.sequence)
+
+
+@dataclass(frozen=True)
+class TargetDefinition:
+    id: int
+    info: TargetInfo
+    variant_id: int | None
+    mutation: str | None
+    sequences: tuple[TargetSequence, ...] = field(default_factory=tuple)
+
+
+def sequence_md5(sequence: str) -> str:
+    """Hex MD5 of a sequence, as PostgreSQL's ``md5()`` computes it (structure side)."""
+    return hashlib.md5(sequence.encode("utf-8")).hexdigest()
+
+
+def _unique(sequences: Iterable[TargetSequence]) -> tuple[TargetSequence, ...]:
+    seen: set[str] = set()
+    kept = []
+    for s in sequences:
+        if s.md5 not in seen:
+            seen.add(s.md5)
+            kept.append(s)
+    return tuple(kept)
+
+
+def variant_sequences(components: list[Component], variant: Variant) -> tuple[TargetSequence, ...]:
+    """The sequences of ``variant``'s target with the variant applied (module docstring)."""
+    mutated = TargetSequence(variant.sequence, None, variant.accession, True)
+    matching = [c for c in components if variant.accession and c.accession == variant.accession]
+    if not matching and len(components) == 1:
+        matching = components
+    if not matching:
+        return _unique(
+            [*(TargetSequence(c.sequence, c.component_id, c.accession, False) for c in components)]
+            + [mutated]
+        )
+    replaced = {c.component_id for c in matching}
+    return _unique(
+        TargetSequence(variant.sequence, c.component_id, c.accession, True)
+        if c.component_id in replaced
+        else TargetSequence(c.sequence, c.component_id, c.accession, False)
+        for c in components
+    )
+
+
+def define_targets(
+    targets: dict[int, TargetInfo], components: Iterable[Component], variants: Iterable[Variant]
+) -> list[TargetDefinition]:
+    """All targets with at least one protein sequence, numbered by (tid, variant)."""
+    by_tid: dict[int, list[Component]] = defaultdict(list)
+    for c in sorted(components, key=lambda c: (c.tid, c.component_id)):
+        by_tid[c.tid].append(c)
+    keyed: list[tuple[tuple[int, int], TargetInfo, int | None, str | None, tuple]] = []
+    for tid, comps in by_tid.items():
+        sequences = _unique(
+            TargetSequence(c.sequence, c.component_id, c.accession, False) for c in comps
+        )
+        keyed.append(((tid, 0), targets[tid], None, None, sequences))
+    for v in variants:
+        keyed.append(
+            (
+                (v.tid, v.variant_id),
+                targets[v.tid],
+                v.variant_id,
+                v.mutation,
+                variant_sequences(by_tid.get(v.tid, []), v),
+            )
+        )
+    keyed.sort(key=lambda item: item[0])
+    return [
+        TargetDefinition(i, info, variant_id, mutation, sequences)
+        for i, (_key, info, variant_id, mutation, sequences) in enumerate(keyed, start=1)
+    ]
+
+
+VERSION_QUERY = r"""
+SELECT name FROM version WHERE name ~* '^chembl_[0-9.]+$' ORDER BY name DESC
+"""
+TARGETS_QUERY = """
+SELECT tid, chembl_id, pref_name, target_type, organism, tax_id FROM target_dictionary
+"""
+COMPONENTS_QUERY = """
+SELECT tc.tid, cs.component_id, cs.accession, cs.sequence
+FROM target_components tc JOIN component_sequences cs ON cs.component_id = tc.component_id
+WHERE cs.component_type = 'PROTEIN' AND cs.sequence IS NOT NULL AND cs.sequence <> ''
+"""
+VARIANTS_QUERY = """
+SELECT DISTINCT a.tid, v.variant_id, v.mutation, v.accession, v.sequence
+FROM assays a JOIN variant_sequences v ON v.variant_id = a.variant_id
+WHERE a.tid IS NOT NULL AND v.sequence IS NOT NULL AND v.sequence <> ''
+"""
+
+
+def read_targets(chembl: Connection) -> list[TargetDefinition]:
+    targets = {row.tid: TargetInfo(*row) for row in chembl.execute(text(TARGETS_QUERY))}
+    components = [Component(*row) for row in chembl.execute(text(COMPONENTS_QUERY))]
+    variants = [Variant(*row) for row in chembl.execute(text(VARIANTS_QUERY))]
+    return define_targets(targets, components, variants)
+
+
+TARGETS_DDL = """
+CREATE TEMP TABLE tmp_targets (
+    id bigint PRIMARY KEY, tid bigint, variant_id bigint, chembl_id text, mutation text,
+    pref_name text, target_type text, organism text, tax_id bigint, n_sequences integer
+);
+CREATE TEMP TABLE tmp_target_sequences (
+    target_id bigint, sequence_md5 text, sequence text, component_id bigint, accession text,
+    is_variant boolean
+)
+"""
+
+
+def _target_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
+    for d in definitions:
+        i = d.info
+        yield (
+            d.id, i.tid, d.variant_id, i.chembl_id, d.mutation, i.pref_name, i.target_type,
+            i.organism, i.tax_id, len(d.sequences),
+        )  # fmt: skip
+
+
+def _target_sequence_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
+    for d in definitions:
+        for s in d.sequences:
+            yield d.id, s.md5, s.sequence, s.component_id, s.accession, s.is_variant
+
+
+# --- ChEMBL rows ---------------------------------------------------------------
+
+#: Assays whose target can have a protein sequence (component or variant).
+LINKABLE_ASSAYS = """
+SELECT s.assay_id FROM assays s
+WHERE EXISTS (
+        SELECT 1 FROM target_components tc
+        JOIN component_sequences cs ON cs.component_id = tc.component_id
+        WHERE tc.tid = s.tid AND cs.component_type = 'PROTEIN'
+          AND cs.sequence IS NOT NULL AND cs.sequence <> '')
+   OR EXISTS (
+        SELECT 1 FROM variant_sequences v
+        WHERE v.variant_id = s.variant_id AND v.sequence IS NOT NULL AND v.sequence <> '')
+"""
+
+ACTIVITIES_DDL = """
+CREATE TEMP TABLE tmp_activities (
+    activity_id bigint, assay_id bigint, doc_id bigint, record_id bigint, molregno bigint,
+    type text, relation text, value numeric, upper_value numeric, units text, text_value text,
+    standard_type text, standard_relation text, standard_value numeric,
+    standard_upper_value numeric, standard_units text, standard_text_value text,
+    standard_flag smallint, pchembl_value numeric, uo_units text, qudt_units text,
+    bao_endpoint text, activity_comment text, data_validity_comment text,
+    data_validity_description text, potential_duplicate smallint, action_type text,
+    modality text, toid integer, src_id integer
+)
+"""
+ACTIVITIES_QUERY = f"""
+SELECT a.activity_id, a.assay_id, a.doc_id, a.record_id, a.molregno,
+       a.type, a.relation, a.value, a.upper_value, a.units, a.text_value,
+       a.standard_type, a.standard_relation, a.standard_value,
+       a.standard_upper_value, a.standard_units, a.standard_text_value,
+       a.standard_flag, a.pchembl_value, a.uo_units, a.qudt_units,
+       a.bao_endpoint, a.activity_comment, a.data_validity_comment,
+       dv.description, a.potential_duplicate, a.action_type,
+       a.modality, a.toid, a.src_id
+FROM activities a
+LEFT JOIN data_validity_lookup dv ON dv.data_validity_comment = a.data_validity_comment
+WHERE a.assay_id IN ({LINKABLE_ASSAYS})
+  AND EXISTS (
+      SELECT 1 FROM compound_structures cs
+      WHERE cs.molregno = a.molregno AND cs.molfile IS NOT NULL)
+"""
+
+ASSAYS_DDL = """
+CREATE TEMP TABLE tmp_assays (
+    assay_id bigint PRIMARY KEY, chembl_id text, doc_id bigint, tid bigint, variant_id bigint,
+    description text, assay_type text, assay_type_description text, assay_test_type text,
+    assay_category text, assay_organism text, assay_tax_id bigint, assay_strain text,
+    assay_tissue text, assay_cell_type text, assay_subcellular_fraction text, bao_format text,
+    bao_format_label text, confidence_score smallint, confidence_description text,
+    relationship_type text, relationship_description text, cell_id bigint, tissue_id bigint,
+    src_id integer, src_short_name text, src_assay_id text, assay_group text, aidx text
+)
+"""
+ASSAYS_QUERY = f"""
+SELECT s.assay_id, s.chembl_id, s.doc_id, s.tid, s.variant_id,
+       s.description, s.assay_type, t.assay_desc, s.assay_test_type,
+       s.assay_category, s.assay_organism, s.assay_tax_id, s.assay_strain,
+       s.assay_tissue, s.assay_cell_type, s.assay_subcellular_fraction, s.bao_format,
+       b.label, s.confidence_score, cl.description,
+       s.relationship_type, r.relationship_desc, s.cell_id, s.tissue_id,
+       s.src_id, src.src_short_name, s.src_assay_id, s.assay_group, s.aidx
+FROM assays s
+LEFT JOIN assay_type t ON t.assay_type = s.assay_type
+LEFT JOIN bioassay_ontology b ON b.bao_id = s.bao_format
+LEFT JOIN confidence_score_lookup cl ON cl.confidence_score = s.confidence_score
+LEFT JOIN relationship_type r ON r.relationship_type = s.relationship_type
+LEFT JOIN source src ON src.src_id = s.src_id
+WHERE s.assay_id IN ({LINKABLE_ASSAYS})
+"""
+
+DOCUMENTS_DDL = """
+CREATE TEMP TABLE tmp_documents (
+    doc_id bigint PRIMARY KEY, chembl_id text, doc_type text, journal text, year integer,
+    volume text, issue text, first_page text, last_page text, title text, authors text,
+    abstract text, doi text, pubmed_id bigint, patent_id text, src_id integer,
+    src_short_name text
+)
+"""
+DOCUMENTS_QUERY = f"""
+SELECT d.doc_id, d.chembl_id, d.doc_type, d.journal, d.year, d.volume, d.issue,
+       d.first_page, d.last_page, d.title, d.authors, d.abstract, d.doi, d.pubmed_id,
+       d.patent_id, d.src_id, src.src_short_name
+FROM docs d LEFT JOIN source src ON src.src_id = d.src_id
+WHERE d.doc_id IN (SELECT doc_id FROM assays WHERE assay_id IN ({LINKABLE_ASSAYS}))
+"""
+
+MOLECULES_QUERY = f"""
+SELECT cs.molregno, md.chembl_id, cs.molfile
+FROM compound_structures cs
+JOIN molecule_dictionary md ON md.molregno = cs.molregno
+WHERE cs.molfile IS NOT NULL
+  AND cs.molregno IN (SELECT molregno FROM activities WHERE assay_id IN ({LINKABLE_ASSAYS}))
+"""
+
+# --- Final SQL (in the linker database) ----------------------------------------
+
+#: Each linkable assay's target: its variant target if there is one, else the plain target.
+ASSAY_TARGETS = """
+CREATE TEMP TABLE tmp_assay_targets AS
+SELECT s.assay_id, COALESCE(v.id, b.id) AS target_id
+FROM tmp_assays s
+LEFT JOIN tmp_targets v ON v.tid = s.tid AND v.variant_id = s.variant_id
+LEFT JOIN tmp_targets b ON b.tid = s.tid AND b.variant_id IS NULL
+"""
+
+#: Activities that become entries: standardized molecule and an assay target.
+KEPT = f"""
+CREATE TEMP TABLE tmp_kept AS
+SELECT a.activity_id, a.assay_id, a.doc_id, src.id AS molecule_id, at.target_id
+FROM tmp_activities a
+JOIN tmp_assay_targets at ON at.assay_id = a.assay_id AND at.target_id IS NOT NULL
+JOIN tmp_standardized std ON std.source_id = a.molregno::text AND std.inchikey IS NOT NULL
+JOIN {C}.activity_molecules src ON src.inchikey = std.inchikey
+"""
+
+FILL = [
+    f"""
+    INSERT INTO {C}.activity_molecule_sources (chembl_molregno, chembl_id, molecule_id)
+    SELECT t.source_id::bigint, t.label, m.id
+    FROM tmp_standardized t JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey
+    """,
+    KEPT,
+    "ANALYZE tmp_kept",
+    f"""
+    INSERT INTO {C}.activity_targets
+        (id, chembl_tid, chembl_id, chembl_variant_id, mutation, pref_name, target_type,
+         organism, tax_id, n_sequences)
+    SELECT id, tid, chembl_id, variant_id, mutation, pref_name, target_type, organism, tax_id,
+           n_sequences
+    FROM tmp_targets
+    WHERE id IN (SELECT DISTINCT target_id FROM tmp_kept)
+    """,
+    f"""
+    INSERT INTO {C}.activity_sequences (id, sequence, length, sequence_md5)
+    SELECT row_number() OVER (ORDER BY sequence_md5), min(sequence), length(min(sequence)),
+           sequence_md5
+    FROM tmp_target_sequences
+    WHERE target_id IN (SELECT id FROM {C}.activity_targets)
+    GROUP BY sequence_md5
+    """,
+    f"""
+    INSERT INTO {C}.activity_target_sequences
+        (target_id, sequence_id, chembl_component_id, accession, is_variant)
+    SELECT ts.target_id, s.id, ts.component_id, ts.accession, ts.is_variant
+    FROM tmp_target_sequences ts
+    JOIN {C}.activity_sequences s ON s.sequence_md5 = ts.sequence_md5
+    WHERE ts.target_id IN (SELECT id FROM {C}.activity_targets)
+    """,
+    f"""
+    INSERT INTO {C}.activity_documents
+        (id, chembl_doc_id, chembl_id, doc_type, journal, year, volume, issue, first_page,
+         last_page, title, authors, abstract, doi, pubmed_id, patent_id, src_id, src_short_name)
+    SELECT row_number() OVER (ORDER BY d.doc_id), d.doc_id, d.chembl_id, d.doc_type, d.journal,
+           d.year, d.volume, d.issue, d.first_page, d.last_page, d.title, d.authors, d.abstract,
+           d.doi, d.pubmed_id, d.patent_id, d.src_id, d.src_short_name
+    FROM tmp_documents d
+    -- One IN over a UNION, not "IN (...) OR IN (...)": an OR of two subqueries
+    -- cannot become a hash join and scans tmp_kept (millions of rows) per document.
+    WHERE d.doc_id IN (
+        SELECT doc_id FROM tmp_kept
+        UNION
+        SELECT s.doc_id FROM tmp_assays s WHERE s.assay_id IN (SELECT assay_id FROM tmp_kept)
+    )
+    """,
+    f"""
+    INSERT INTO {C}.activity_assays
+        (id, chembl_assay_id, chembl_id, document_id, target_id, description, assay_type,
+         assay_type_description, assay_test_type, assay_category, assay_organism, assay_tax_id,
+         assay_strain, assay_tissue, assay_cell_type, assay_subcellular_fraction, bao_format,
+         bao_format_label, confidence_score, confidence_description, relationship_type,
+         relationship_description, chembl_tid, chembl_variant_id, chembl_cell_id,
+         chembl_tissue_id, src_id, src_short_name, src_assay_id, assay_group, aidx)
+    SELECT row_number() OVER (ORDER BY s.assay_id), s.assay_id, s.chembl_id, d.id, at.target_id,
+           s.description, s.assay_type, s.assay_type_description, s.assay_test_type,
+           s.assay_category, s.assay_organism, s.assay_tax_id, s.assay_strain, s.assay_tissue,
+           s.assay_cell_type, s.assay_subcellular_fraction, s.bao_format, s.bao_format_label,
+           s.confidence_score, s.confidence_description, s.relationship_type,
+           s.relationship_description, s.tid, s.variant_id, s.cell_id, s.tissue_id, s.src_id,
+           s.src_short_name, s.src_assay_id, s.assay_group, s.aidx
+    FROM tmp_assays s
+    JOIN tmp_assay_targets at ON at.assay_id = s.assay_id
+    LEFT JOIN {C}.activity_documents d ON d.chembl_doc_id = s.doc_id
+    WHERE s.assay_id IN (SELECT assay_id FROM tmp_kept)
+    """,
+    f"""
+    INSERT INTO {C}.activity_entries (id, chembl_activity_id, molecule_id, target_id)
+    SELECT row_number() OVER (ORDER BY k.activity_id), k.activity_id, k.molecule_id, k.target_id
+    FROM tmp_kept k
+    """,
+    f"""
+    INSERT INTO {C}.activity_entry_details
+        (entry_id, assay_id, document_id, chembl_molregno, chembl_record_id, type, relation,
+         value, upper_value, units, text_value, standard_type, standard_relation,
+         standard_value, standard_upper_value, standard_units, standard_text_value,
+         standard_flag, pchembl_value, uo_units, qudt_units, bao_endpoint, activity_comment,
+         data_validity_comment, data_validity_description, potential_duplicate, action_type,
+         modality, toid, src_id)
+    SELECT e.id, s.id, d.id, a.molregno, a.record_id, a.type, a.relation, a.value,
+           a.upper_value, a.units, a.text_value, a.standard_type, a.standard_relation,
+           a.standard_value, a.standard_upper_value, a.standard_units, a.standard_text_value,
+           a.standard_flag, a.pchembl_value, a.uo_units, a.qudt_units, a.bao_endpoint,
+           a.activity_comment, a.data_validity_comment, a.data_validity_description,
+           a.potential_duplicate, a.action_type, a.modality, a.toid, a.src_id
+    FROM {C}.activity_entries e
+    JOIN tmp_activities a ON a.activity_id = e.chembl_activity_id
+    JOIN {C}.activity_assays s ON s.chembl_assay_id = a.assay_id
+    LEFT JOIN {C}.activity_documents d ON d.chembl_doc_id = a.doc_id
+    """,
+]
+
+
+def _stage(chembl: Connection, conn: Connection, *, workers: int) -> None:
+    """Copy everything the build needs from ChEMBL into temporary tables of ``conn``."""
+    definitions = read_targets(chembl)
+    logger.info("Defined %d targets with protein sequences", len(definitions))
+    for statement in TARGETS_DDL.split(";"):
+        conn.execute(text(statement))
+    copy_rows(
+        conn,
+        "tmp_targets",
+        ("id", "tid", "variant_id", "chembl_id", "mutation", "pref_name", "target_type",
+         "organism", "tax_id", "n_sequences"),
+        _target_rows(definitions),
+    )  # fmt: skip
+    copy_rows(
+        conn,
+        "tmp_target_sequences",
+        ("target_id", "sequence_md5", "sequence", "component_id", "accession", "is_variant"),
+        _target_sequence_rows(definitions),
+    )
+    conn.commit()
+
+    for ddl, query, table in (
+        (ASSAYS_DDL, ASSAYS_QUERY, "tmp_assays"),
+        (DOCUMENTS_DDL, DOCUMENTS_QUERY, "tmp_documents"),
+        (ACTIVITIES_DDL, ACTIVITIES_QUERY, "tmp_activities"),
+    ):
+        logger.info("Copying %s from ChEMBL", table)
+        conn.execute(text(ddl))
+        transfer(chembl, query, conn, table)
+        conn.commit()
+    conn.execute(text("CREATE INDEX ON tmp_activities (activity_id)"))
+    for table in ("tmp_targets", "tmp_target_sequences", "tmp_assays", "tmp_documents"):
+        conn.execute(text(f"ANALYZE {table}"))
+    conn.execute(text("ANALYZE tmp_activities"))
+    conn.commit()
+
+    logger.info("Standardizing ChEMBL compounds (%d workers)", workers)
+    rows = chembl.execution_options(stream_results=True, yield_per=5_000).execute(
+        text(MOLECULES_QUERY)
+    )
+    standardize_into_temp(
+        conn,
+        ((str(molregno), chembl_id, MOLFILE, molfile) for molregno, chembl_id, molfile in rows),
+        workers=workers,
+    )
+
+
+def build_activity(
+    database_url: str, chembl_url: str, data_dir: Path, *, workers: int | None = None
+) -> BuildResult:
+    """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``."""
+    workers = workers or default_workers()
+    result = BuildResult(SIDE)
+    engine = make_engine(database_url)
+    chembl_engine = make_engine(chembl_url)
+    try:
+        with engine.connect() as conn, chembl_engine.connect() as chembl:
+            require_core_tables(conn, (*TABLES, "build_info"))
+            # Large hash joins over ~10M activities; the server default is sized for queries.
+            conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
+            # The version table also lists BAO, RDKit, ... versions; pick the release row.
+            version = chembl.execute(text(VERSION_QUERY)).scalars().first()
+            _stage(chembl, conn, workers=workers)
+            chembl.rollback()  # read-only; end its snapshot before the long final step
+
+            conn.execute(text(ASSAY_TARGETS))
+            conn.execute(text("ANALYZE tmp_assay_targets"))
+            conn.commit()
+
+            # The rebuild proper: one transaction.
+            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)}"))
+            insert_molecules(conn, SIDE)
+            for statement in FILL:
+                started = time.monotonic()
+                conn.execute(text(statement))
+                logger.info(
+                    "%s (%.0f s)", " ".join(statement.split()[:4]), time.monotonic() - started
+                )
+            molecule_reports(conn, SIDE, data_dir / "builds" / SIDE, result)
+            dropped = conn.execute(
+                text(
+                    "SELECT (SELECT COUNT(*) FROM tmp_activities) - (SELECT COUNT(*) FROM tmp_kept)"
+                )
+            ).scalar_one()
+            result.counts = table_counts(conn, TABLES)
+            result.counts["activities_without_molecule"] = dropped
+            record_build_info(
+                conn,
+                SIDE,
+                {
+                    "chembl_version": version,
+                    **{f"n_{t}": n for t, n in result.counts.items()},
+                    "duplicate_inchikeys": result.duplicate_inchikeys,
+                    "merged_molecules": result.merged_molecules,
+                    "standardization_failures": result.standardization_failures,
+                },
+            )
+            conn.commit()
+            analyze(conn, TABLES)
+    finally:
+        engine.dispose()
+        chembl_engine.dispose()
+    logger.info("Activity tables built from %s", version)
+    return result

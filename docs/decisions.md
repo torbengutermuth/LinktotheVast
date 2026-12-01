@@ -19,13 +19,19 @@ into the decisions below, with the question number in brackets.
 
 Details:
 
-- **Activity entries [Q8]:** all of them are kept, whatever their endpoint, assay type, or
-  target type, and filtering happens later. An activity whose target has no
-  sequence (e.g. a cell line or organism) is still stored; it simply cannot be
-  linked. Important metadata is kept wherever the source provides it (see
-  `activity_entries` in [`data-model.md`](data-model.md)).
+- **Activity entries [Q8, revised 2026-12-01]:** every activity that could
+  possibly be linked is kept, whatever its endpoint, assay type, or
+  confidence, and filtering happens later. "Could be linked" means its
+  compound has a structure that can be standardized **and** its target has at
+  least one protein sequence. Activities without a molecule, or on targets
+  without a protein sequence (cell lines, organisms, …), are not stored (the
+  first answer to Q8 kept them too). Everything needed about the activity,
+  its assay (description, classification, confidence, …), and its document
+  is copied (see `activity_entry_details` in [`data-model.md`](data-model.md)).
 - **Structure entry targets [Q3]:** the target is **all protein chains** of the PDB entry.
   For each ligand instance, the chains close to it are recorded separately.
+  PDB entries whose protein chains have the same set of sequences share one
+  target (2026-12-01).
   *Implemented:* coordinate files are not downloaded. Instead, closeness comes
   from RCSB's precomputed neighbours (`rcsb_target_neighbors`): one row per
   polymer residue within about 5 Å of the ligand, with the closest atom pair.
@@ -178,6 +184,40 @@ PDBbind supplies both activity and structure entries and pairs them itself.
 Use those pairs as ground truth: report how many PDBbind pairs the linker
 recovers from PDB + ChEMBL + BindingDB, broken down by molecule link type and
 target identity.
+
+### D10. Core tables per side: Accepted (2026-12-01)
+
+The `core` schema has separate tables for the structure side and the activity
+side instead of one shared registry: `structure_molecules` /
+`activity_molecules`, `structure_targets` / `activity_targets`,
+`structure_sequences` / `activity_sequences`, `structure_entries` /
+`activity_entries`, with n:m tables between targets and sequences (see
+[`data-model.md`](data-model.md)). `activity_entries` holds only the entry
+(ID, ChEMBL activity ID, molecule, target); all other activity data is in the
+1:1 table `activity_entry_details`.
+
+- **Molecules** are, for now, their standard InChI: ChEMBL molfiles and CCD
+  stereo SMILES are standardized with `chembl_structure_pipeline`
+  (`standardize_molblock`), **without** removing salts or splitting mixtures,
+  and the InChI is generated from the standardized molfile. On ChEMBL this
+  reproduces ChEMBL's own `standard_inchi_key`.
+- **One molecule per InChIKey** per side, with a new surrogate ID. Source
+  molecules sharing an InChIKey are merged; every build reports how many and
+  which (`DATA_DIR/builds/<side>/molecule_duplicates.csv`), and which source
+  molecules could not be standardized.
+- **Activity targets:** one per ChEMBL target, plus one per variant sequence
+  (D3).
+- **Activity measurements:** the ChEMBL activity ID, with all measurement,
+  curation, assay, and document fields copied (ChEMBL is in another database,
+  so later filters need them in `linker`).
+
+*Proposed (technical):* the standardizer writes metal coordination (porphyrins,
+chlorophylls, cobalamin, ammine complexes) as dative bonds, which the InChI
+library's molfile reader rejects. For those molecules the dative bonds are
+removed before generating the InChI (standard InChI disconnects metals
+anyway). On the CCD this gives every component an InChI; about two thirds of
+the affected 388 match the CCD's own InChIKey and the rest differ in E/Z or
+H-count details next to the metal.
 
 ## Open questions
 

@@ -103,7 +103,7 @@ source records carazolol's stereochemistry, for example `identical` or
    target links to create entry links.
 
 See [`docs/architecture.md`](docs/architecture.md) for the data flow and
-[`docs/data-model.md`](docs/data-model.md) for the proposed entities.
+[`docs/data-model.md`](docs/data-model.md) for the tables.
 
 ## Roadmap
 
@@ -115,6 +115,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    set.
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
+6. ~~Structure and activity entries in `core`~~ (done); next: linking keys for
+   molecules (D2), BLAST between the two sequence tables (D3), entry links (D4).
 
 ## Local development
 
@@ -212,6 +214,9 @@ uv run bioactivity-linker load pdb          # into schema pdb_staging (--sqlite:
 uv run bioactivity-linker download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
 uv run bioactivity-linker load chembl       # restore into database chembl_<version>
 uv run bioactivity-linker status            # what is downloaded and complete
+uv run alembic upgrade head                 # create the core tables (once, and after updates)
+uv run bioactivity-linker build structure   # core.structure_* from pdb_staging (~1 min)
+uv run bioactivity-linker build activity    # core.activity_* from chembl_<version>
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -236,6 +241,16 @@ with its data unchanged; the tables are moved into topic schemas (`molecule`,
 versions cannot build as a B-tree becomes a hash index (see the ingestion
 README). Both loads build into a temporary schema or database and switch
 over only when finished, so an interrupted load never replaces good data.
+
+`build structure` and `build activity` fill the `core` schema with one set of
+tables per side: molecules (standard InChI after `chembl_structure_pipeline`
+standardization, salts kept, one per InChIKey), targets made of protein
+sequences, and entries (`structure_entries`: PDB ID + molecule + target;
+`activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
+assay, and document in `activity_entry_details`). Each build replaces its side in one transaction and reports, in
+`DATA_DIR/builds/<side>/`, which source molecules were merged because they
+share an InChIKey and which could not be standardized. See
+[`docs/data-model.md`](docs/data-model.md).
 
 Run `uv run bioactivity-linker --help` for all options.
 

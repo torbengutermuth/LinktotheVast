@@ -10,12 +10,15 @@ molecules are linked (RDKit-based registry: `identical` / `parent` /
 `set_subset` / `stereo_different` / `scaffold`) **and** their targets are linked
 (BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10).
 
-**Status:** early. Only downloading (PDB, ChEMBL) and loading them into
-PostgreSQL are implemented, plus the database infrastructure (`db/`, Alembic
-with an initial migration that only creates schemas). `molecules/`,
-`sequences/`, `linking/`, `db/models.py` tables, and the BindingDB and PDBbind
-adapters are placeholders. Their
-READMEs describe the *planned* design. Don't treat them as existing behaviour.
+**Status:** early. Implemented: downloading PDB and ChEMBL, loading them into
+PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
+(`structure_*`, `activity_*`: molecules as standard InChI, targets as protein
+sequences, entries; decision D10, `docs/data-model.md`). Molecule
+standardization lives in `molecules/standardize.py`. Molecule linking keys
+(`molecules/registry.py`), BLAST (`sequences/`), entry linking (`linking/`),
+the `derived` tables, and the BindingDB and PDBbind adapters are placeholders.
+Their READMEs describe the *planned* design. Don't treat them as existing
+behaviour.
 
 ## Commands
 
@@ -34,6 +37,8 @@ uv run bioactivity-linker download chembl [--version N] [--format postgresql|sql
 uv run bioactivity-linker load chembl [--version N] [--runner auto|docker|local] [--replace]
 uv run bioactivity-linker db check
 uv run bioactivity-linker status
+uv run bioactivity-linker build structure [--workers N]   # core.structure_* from pdb_staging
+uv run bioactivity-linker build activity [--version N]    # core.activity_* from chembl_<v>
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -86,6 +91,13 @@ ingestion/sources/
                           REPLACED_INDEXES (B-tree too large for PG12+) are skipped and rebuilt as hash;
                           organize_schemas moves tables into topic schemas (SCHEMAS) + search_path
 resources/unwanted_ligands.csv   package data, loaded into the unwanted_ligands table
+molecules/standardize.py  pure: molfile/SMILES → chembl_structure_pipeline → standard InChI(Key);
+                          no get_parent (salts kept); dative bonds removed only if InChI fails
+ingestion/entries.py      shared build steps: spawn pool standardization, COPY helpers,
+                          InChIKey dedup + reports (DATA_DIR/builds/<side>/), core.build_info
+ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
+ingestion/sources/chembl_entries.py build_activity: define_targets (variants), COPY from
+                          chembl_<v> into session temp tables, SQL → core.activity_*
 ```
 
 Key invariants to preserve when touching ingestion:
@@ -116,6 +128,12 @@ Key invariants to preserve when touching ingestion:
   PostgreSQL the foreign keys are added after `COPY`; a violated one stays
   `NOT VALID` (listed in `load_info.unvalidated_foreign_keys`) instead of
   failing the load. Check uniqueness on real data before adding a primary key.
+- **Core builds** (`build structure|activity`) stage into session `TEMP`
+  tables, then TRUNCATE and refill one side's `core` tables in a single
+  transaction; surrogate IDs are only stable within a build. Only linkable
+  activities are kept (structure that standardizes + protein-sequence target).
+  Change `core` tables in `db/models.py` plus an Alembic migration;
+  `test_migrations_match_the_models` runs `alembic check`.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
   `not_in_ccd` codes never match.

@@ -8,7 +8,9 @@
 - `integration/`: live checks against RCSB, wwPDB, and EBI, marked `network`,
   and checks against PostgreSQL, marked `postgres`. Both are excluded by
   default. `postgres` tests use the server from `DATABASE_URL` but each
-  creates and drops its own `linker_test_*` database.
+  creates and drops its own `linker_test_*` database (`make_pg_database`
+  creates more than one, e.g. a fake ChEMBL database for
+  `test_core_build.py::test_build_activity`).
 
 Unit tests never read your `.env`: the `isolated_settings` fixture in
 `conftest.py` removes it and the `DATA_DIR`/`DATABASE_URL` variables.

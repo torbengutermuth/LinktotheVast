@@ -31,4 +31,17 @@ D2 in [`../../../docs/decisions.md`](../../../docs/decisions.md).
   common tautomers.
 - Record RDKit and `chembl_structure_pipeline` versions in each run.
 
-`registry.py` is currently a placeholder.
+## Implemented: standardization
+
+[`standardize.py`](standardize.py) turns a ChEMBL molfile or a CCD stereo
+SMILES into a standard InChI and InChIKey: `chembl_structure_pipeline`
+`standardize_molblock` (no `get_parent`, so salts and mixtures are kept), then
+`MolBlockToInchi` on the standardized molfile, as ChEMBL computes its
+`standard_inchi`. SMILES go through an RDKit molfile first, so both sources
+take the same path. When the InChI library rejects the molfile because of
+dative metal–ligand bonds, they are removed and the InChI is generated again
+(D10). The functions are pure and run in worker processes during `build
+structure|activity`; the molecules land in `core.structure_molecules` and
+`core.activity_molecules`.
+
+`registry.py` (linking keys and molecule links) is still a placeholder.
