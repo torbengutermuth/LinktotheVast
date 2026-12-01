@@ -44,39 +44,44 @@ Details:
 - **Experimental methods** *(Proposed)*: structures from all methods are ingested, with method and
   resolution recorded for filtering (see Q11).
 
-### D2. Molecule link types: Accepted
+### D2. Molecule link types: Accepted (revised 2026-12-01)
 
 The link types are `identical`, `parent`, `set_subset`, `stereo_different`,
-and `scaffold`.
+and `scaffold` (table `derived.molecule_link_types`). Every rule is a string
+comparison of representations the builds precompute (D11, D13), between a
+structure molecule and an activity molecule:
 
 | Type | Rule |
 | --- | --- |
-| `identical` | Same registry molecule. Each standardized structure is registered once [Q5]. |
-| `parent` | Same after salt/solvent stripping, isotope removal, and charge neutralization (`chembl_structure_pipeline` get_parent plus isotope removal) |
-| `set_subset` | Same constitution; every stereo element defined in one molecule is either undefined in the other or the same. Directional: the less-defined molecule is the set, the more-defined one the subset. Covers stereocentres and E/Z double bonds. |
-| `stereo_different` | Same constitution; at least one stereo element is defined in both with a different configuration. Covers enantiomers, diastereomers, and E/Z isomers. |
-| `scaffold` | Same Bemis–Murcko scaffold [Q7] |
+| `identical` | The whole molecules (salts and isotopes as recorded) have the same canonical CXSMILES and standard InChI. |
+| `parent` | A pair of linkable parts (mixtures split, isotopes removed, neutralized; D11, D12) has the same CXSMILES and InChI. |
+| `set_subset` | Linkable parts with the same stereo-free SMILES, where the enumerated stereoisomers of one are a subset of the other's. Both directions count; `subset_direction` says which (`structure_in_activity`, `activity_in_structure`, or `equal`). |
+| `stereo_different` | Linkable parts with the same stereo-free SMILES and any other stereo relation (enantiomers, diastereomers, E/Z isomers, partly overlapping stereo sets). |
+| `scaffold` | Linkable parts with the same Bemis–Murcko scaffold SMILES [Q7]. |
 
 How the types combine and are computed:
 
-- **Comparisons on parents [Q5]:** `set_subset`, `stereo_different`, and
-  `scaffold` are compared on parent forms and flagged `via_parent` when the
-  parent step changed a molecule.
-- **Most specific type [Q5]:** only the most specific type is stored per pair,
-  in the order `identical` > `parent` > `set_subset` > `stereo_different` >
-  `scaffold`.
-- **Tautomers and charges [Q6]:** charges are neutralized in the parent step,
-  and identity is the standard InChIKey after standardization. Standard InChI
-  merges common mobile-H tautomers, and no further tautomer canonicalization is
-  applied.
+- **Most specific type [Q5]:** each molecule pair has one row, with its most
+  specific type in the order `identical` > `parent` > `set_subset` >
+  `stereo_different` > `scaffold`.
+- **Parts:** apart from `identical`, linkable parts are compared; a molecule
+  pair is linked if any of their part pairs is, and the matching parts are
+  stored. Whether a molecule is a mixture is on the molecule
+  (`is_mixture`), for later filtering.
+- **Tautomers and charges [Q6, revised]:** parts are neutralized (D11). All
+  SMILES are written from RDKit's canonical tautomer (D13), so structures
+  drawn as different tautomers compare equal. Standard InChI merges mobile-H
+  tautomers by itself; `same_inchi` on each link records whether the compared
+  structures share their InChI.
 - **Scaffolds [Q7]:** the Bemis–Murcko scaffold (RDKit `MurckoScaffold`, atom
-  types and bond orders kept) is always the full ring system with linkers, so
-  no scaffolds are excluded as trivial. Molecules without rings have no
+  types and bond orders kept, no stereo) is always the full ring system with
+  linkers, so no scaffolds are excluded as trivial, and **all scaffold links
+  are stored** (2026-12-01: about 93 million on the full data, 84 million of
+  them through benzene; to be optimized later). Parts without rings have no
   scaffold and get no scaffold links.
-- **Implementation:** each registered molecule stores linking keys (structure, parent,
-  constitution, stereo descriptor, scaffold). Links come from joining on these
-  keys, and stereo comparison is limited to molecules with the same
-  constitution key.
+- **Implementation:** `bioactivity-linker link molecules`
+  (`linking/molecule_links.py`) runs one SQL statement per type, most
+  specific first, into `derived.molecule_links` with `ON CONFLICT DO NOTHING`.
 
 ### D3. Target links: Accepted
 
@@ -274,6 +279,48 @@ flags set during the build):
 - A molecule without any linkable part is not stored, so it gives no
   structure or activity entries. Each build lists those source molecules in
   `DATA_DIR/builds/<side>/excluded_molecules.csv`.
+
+### D13. Representations for molecule linking: Accepted (2026-12-01)
+
+So that every link type of D2 is a string comparison in the database, the
+builds add ([`molecules/representations.py`](../src/bioactivity_linker/molecules/representations.py)):
+
+- **Canonical tautomer:** all SMILES (molecule, parts, stereo-free, stereoisomers,
+  scaffold) are written from RDKit's canonical tautomer, not the tautomer as
+  drawn. RDKit's defaults would remove the stereo of every centre a tautomer
+  could touch (the alpha carbon of each amino acid, even ibuprofen's centre),
+  so `tautomerRemoveSp3Stereo` and `tautomerRemoveBondStereo` are off and
+  stereo groups are kept. Only the canonical tautomer is stored; RDKit finds
+  it by enumerating tautomers and scoring them. The enumeration is limited to
+  100 tautomers and 100 transformations (RDKit's default: 1,000 each), which
+  makes it about 4x faster; 3 in 1,500 ChEMBL molecules, all large, then get
+  another (still deterministic) canonical tautomer. For such molecules two
+  drawings as different tautomers may not reach the same canonical tautomer.
+  The limit is configurable per build (`--max-tautomers`, default 100, used
+  for both RDKit limits) and recorded in `build_info`; `link molecules` only
+  links sides built with the same limit. Storing all tautomers per part, like
+  the stereoisomers, was considered and not done (2026-12-01).
+- **Stereo-free SMILES** per part (`smiles_without_stereo`).
+- **Stereoisomers** per part (`*_molecule_part_stereoisomers`): every isomer
+  the stereo description allows, as canonical isomeric SMILES. Undefined
+  centres and double bonds take both configurations, an AND/OR group both of
+  its relative forms as a unit, absolute centres stay fixed. Parts with more
+  than 1,024 possible isomers are not enumerated (`stereo_capped`); they can
+  be `stereo_different` but not `set_subset`.
+- All compared SMILES columns have hash indexes.
+
+### D14. Sample for fast iteration: Accepted (2026-12-01)
+
+`build structure|activity --sample N` builds only 1/N of the molecules, into
+a separate database (`linker_sample`), for quick iterations; the full data is
+for stress tests. A molecule is in the sample if the first block
+(connectivity) of its *parent* InChIKey falls into bucket 0 of N (MD5 hash,
+`ingestion/entries.py::sample_condition`): ChEMBL's parent from
+`molecule_hierarchy`, the CCD's InChIKey for PDB ligands. So a molecule, its
+salts, stereoisomers, and tautomers are in the sample or out of it together,
+and every link up to `stereo_different` survives; scaffold links shrink to
+about 1/N². `build_info` records the sample, and `link molecules` refuses
+sides from different samples.
 
 ## Open questions
 

@@ -115,8 +115,9 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    set.
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
-6. ~~Structure and activity entries in `core`~~ (done); next: linking keys for
-   molecules (D2), BLAST between the two sequence tables (D3), entry links (D4).
+6. ~~Structure and activity entries in `core`~~ (done).
+7. ~~Molecule links (D2)~~ (done); next: BLAST between the two sequence
+   tables (D3), entry links (D4), and fewer trivial scaffold links.
 
 ## Local development
 
@@ -217,6 +218,7 @@ uv run bioactivity-linker status            # what is downloaded and complete
 uv run alembic upgrade head                 # create the core tables (once, and after updates)
 uv run bioactivity-linker build structure   # core.structure_* from pdb_staging (~1 min)
 uv run bioactivity-linker build activity    # core.activity_* from chembl_<version>
+uv run bioactivity-linker link molecules    # derived.molecule_links (D2)
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -253,6 +255,35 @@ assay, and document in `activity_entry_details`). Each build replaces its side i
 `DATA_DIR/builds/<side>/`, which source molecules were merged because they
 share an InChIKey and which could not be standardized. See
 [`docs/data-model.md`](docs/data-model.md).
+
+`link molecules` links structure molecules to activity molecules with the
+types `identical`, `parent`, `set_subset`, `stereo_different`, and `scaffold`
+(decision D2), all as string comparisons of precomputed SMILES (canonical
+tautomer, stereo-free, enumerated stereoisomers, scaffold; D13). Run it again
+after every build. The search for the canonical tautomer is limited to 100
+tautomers by default; `build ... --max-tautomers N` raises it (slower, more
+robust for large molecules). Both sides must be built with the same limit.
+
+#### A sample for fast iteration
+
+The full builds take about an hour. For iterating, build a tenth of the
+molecules into a separate database (decision D14); related molecules (salts,
+stereoisomers, tautomers) stay together, so the links between them survive:
+
+```bash
+docker compose exec postgres createdb -U linker linker_sample   # once
+export DATABASE_URL=postgresql+psycopg://linker:<password>@localhost:5432/linker_sample
+export CHEMBL_DATABASE_URL=postgresql+psycopg://linker:<password>@localhost:5432/postgres
+uv run alembic upgrade head                          # once, and after migrations
+uv run bioactivity-linker load pdb                   # once per PDB release (~4 min)
+uv run bioactivity-linker build structure --sample 10
+uv run bioactivity-linker build activity --sample 10
+uv run bioactivity-linker link molecules
+```
+
+`CHEMBL_DATABASE_URL` keeps ChEMBL on the shared `chembl_<version>` database.
+`build_info` records the sample, and `link molecules` refuses to link sides
+built from different samples.
 
 Run `uv run bioactivity-linker --help` for all options.
 

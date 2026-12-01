@@ -63,7 +63,13 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   molecule has another organic part), `is_unwanted` (structure of an
   `exclude` CCD code), `is_linkable`, and `excluded_as`. Only linkable parts
   are compared by molecule linking; molecules without one
-  (`n_linkable_parts` on the molecule) are not stored.
+  (`n_linkable_parts` on the molecule) are not stored. For linking (D13):
+  `smiles_without_stereo` (hash-indexed), `n_stereoisomers`, and
+  `stereo_capped`; all SMILES come from the canonical tautomer.
+- **`structure_molecule_part_stereoisomers`**,
+  **`activity_molecule_part_stereoisomers`** (D13): every stereoisomer a part's
+  stereo description allows (`stereoisomer_index`, `stereo_smiles`, canonical
+  isomeric SMILES, hash-indexed); none for parts with more than 1,024.
 - **`structure_molecule_sources`** (`comp_id` → `structure_molecule_id`),
   **`activity_molecule_sources`** (`chembl_molregno`, `chembl_id` →
   `activity_molecule_id`): which source molecules a molecule stands for. Source
@@ -119,12 +125,18 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ChEMBL version), build time, code, RDKit, and `chembl_structure_pipeline`
   versions, row counts, and duplicate and failure counts.
 
-## `derived` (proposed)
+## `derived` (molecule links implemented)
 
-- **`molecule_links`**: `molecule_a`, `molecule_b`, `link_type` (`identical`,
-  `parent`, `set_subset`, `stereo_different`, `scaffold`), direction for
-  `set_subset`, `via_parent` flag, run. Needs the linking keys of D2 on both
-  molecule tables.
+- **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
+  rank, most specific first), `name`, `description`: `identical`, `parent`,
+  `set_subset`, `stereo_different`, `scaffold` (D2).
+- **`molecule_links`** (implemented, `bioactivity-linker link molecules`):
+  one row per (`structure_molecule_id`, `activity_molecule_id`) with its most
+  specific `molecule_link_type_id`, the matching parts
+  (`structure_molecule_part_id`, `activity_molecule_part_id`; NULL for
+  `identical`), `subset_direction` for `set_subset`, and `same_inchi`. A
+  build of either side empties it (`TRUNCATE ... CASCADE`), because the keys
+  change.
 - **`sequence_alignments`**: BLAST hits between structure and activity
   sequences: percent identity, alignment length, coverage of query and
   subject, mismatches, gaps, E-value, bit score, run.

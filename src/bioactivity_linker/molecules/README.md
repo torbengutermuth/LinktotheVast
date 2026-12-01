@@ -60,4 +60,12 @@ the unwanted ligands with status `exclude`. Whether a listed part counts as a
 counter-ion depends on the rest of the molecule and is decided in SQL during
 the build (`ingestion/entries.py`).
 
-`registry.py` (further linking keys and molecule links) is still a placeholder.
+For molecule linking (D13) every part also gets, from RDKit's canonical
+tautomer (stereo kept): its stereo-free SMILES and all stereoisomers its
+stereo description allows (up to 1,024; `stereo_capped` above). The tautomer
+search is limited to 100 tautomers and transformations by default
+(`set_max_tautomers`, `build ... --max-tautomers N`); worker processes set it
+in their pool initializer. The links
+themselves are computed in SQL by `linking/molecule_links.py`.
+
+`registry.py` is still a placeholder.

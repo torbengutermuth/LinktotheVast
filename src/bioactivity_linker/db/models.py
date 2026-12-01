@@ -47,7 +47,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from bioactivity_linker.db.engine import CORE_SCHEMA
+from bioactivity_linker.db.engine import CORE_SCHEMA, DERIVED_SCHEMA
 
 #: Deterministic constraint names, so migrations can refer to them.
 NAMING_CONVENTION = {
@@ -140,14 +140,26 @@ class MoleculePartColumns:
     is_linkable: Mapped[bool] = mapped_column(Boolean, server_default="false")
     #: The counter-ion name or the unwanted CCD code it matched.
     excluded_as: Mapped[str | None] = mapped_column(Text)
+    #: Canonical SMILES of the canonical tautomer without any stereo (D13).
+    smiles_without_stereo: Mapped[str | None] = mapped_column(Text)
+    #: Rows in the stereoisomer table; NULL if not enumerated.
+    n_stereoisomers: Mapped[int | None] = mapped_column(Integer)
+    #: More than 1,024 possible stereoisomers, so none were enumerated (D13).
+    stereo_capped: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
+
+def _hash_index(table: str, column: str) -> Index:
+    """Hash, not B-tree: SMILES of large molecules can exceed the B-tree entry
+    limit, and equality joins are all that molecule linking needs."""
+    return Index(f"ix_{table}_{column}", column, postgresql_using="hash")
 
 
 def _part_table_args(table: str, molecules: str) -> tuple:
     return (
         UniqueConstraint(key_name(molecules), "part_index"),
-        # Hash, not B-tree: scaffold SMILES of large molecules can exceed the
-        # B-tree entry limit; equality joins are all scaffold linking needs.
-        Index(f"ix_{table}_scaffold_smiles", "scaffold_smiles", postgresql_using="hash"),
+        _hash_index(table, "scaffold_smiles"),
+        _hash_index(table, "smiles"),
+        _hash_index(table, "smiles_without_stereo"),
         SCHEMA,
     )
 
@@ -173,7 +185,7 @@ class StructureMolecule(MoleculeRepresentationColumns, Base):
     """A standardized ligand: one row per distinct InChIKey."""
 
     __tablename__ = "structure_molecules"
-    __table_args__ = SCHEMA
+    __table_args__ = (_hash_index("structure_molecules", "smiles"), SCHEMA)
 
     structure_molecule_id: Mapped[int] = _key()
     inchi: Mapped[str] = mapped_column(Text)
@@ -186,6 +198,20 @@ class StructureMoleculePart(MoleculePartColumns, Base):
 
     structure_molecule_part_id: Mapped[int] = _key()
     structure_molecule_id: Mapped[int] = _fk("structure_molecules")
+
+
+class StructureMoleculePartStereoisomer(Base):
+    """Every stereoisomer a structure part's stereo description allows (D13)."""
+
+    __tablename__ = "structure_molecule_part_stereoisomers"
+    __table_args__ = (_hash_index("structure_molecule_part_stereoisomers", "stereo_smiles"), SCHEMA)
+
+    structure_molecule_part_id: Mapped[int] = _fk(
+        "structure_molecule_parts", primary_key=True, index=False
+    )
+    stereoisomer_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: Canonical isomeric SMILES of the canonical tautomer, without stereo groups.
+    stereo_smiles: Mapped[str] = mapped_column(Text)
 
 
 class StructureMoleculeSource(Base):
@@ -258,7 +284,7 @@ class ActivityMolecule(MoleculeRepresentationColumns, Base):
     """A standardized ChEMBL compound: one row per distinct InChIKey."""
 
     __tablename__ = "activity_molecules"
-    __table_args__ = SCHEMA
+    __table_args__ = (_hash_index("activity_molecules", "smiles"), SCHEMA)
 
     activity_molecule_id: Mapped[int] = _key()
     inchi: Mapped[str] = mapped_column(Text)
@@ -271,6 +297,20 @@ class ActivityMoleculePart(MoleculePartColumns, Base):
 
     activity_molecule_part_id: Mapped[int] = _key()
     activity_molecule_id: Mapped[int] = _fk("activity_molecules")
+
+
+class ActivityMoleculePartStereoisomer(Base):
+    """Every stereoisomer an activity part's stereo description allows (D13)."""
+
+    __tablename__ = "activity_molecule_part_stereoisomers"
+    __table_args__ = (_hash_index("activity_molecule_part_stereoisomers", "stereo_smiles"), SCHEMA)
+
+    activity_molecule_part_id: Mapped[int] = _fk(
+        "activity_molecule_parts", primary_key=True, index=False
+    )
+    stereoisomer_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: Canonical isomeric SMILES of the canonical tautomer, without stereo groups.
+    stereo_smiles: Mapped[str] = mapped_column(Text)
 
 
 class ActivityMoleculeSource(Base):
@@ -452,3 +492,60 @@ class ActivityEntryDetail(Base):
     modality: Mapped[str | None] = mapped_column(Text)
     toid: Mapped[int | None] = mapped_column(Integer)
     src_id: Mapped[int | None] = mapped_column(Integer)
+
+
+# --- Derived: molecule links (decision D2, D13) --------------------------------
+
+DERIVED = {"schema": DERIVED_SCHEMA}
+
+
+def _core_fk(table: str, *, nullable: bool = False, **kwargs: object) -> Mapped[int]:
+    return mapped_column(
+        BigInteger,
+        ForeignKey(f"{CORE_SCHEMA}.{table}.{key_name(table)}"),
+        nullable=nullable,
+        **kwargs,
+    )
+
+
+class MoleculeLinkType(Base):
+    """The molecule link types, most specific first (``molecule_link_type_id`` is the rank)."""
+
+    __tablename__ = "molecule_link_types"
+    __table_args__ = DERIVED
+
+    molecule_link_type_id: Mapped[int] = mapped_column(
+        SmallInteger, primary_key=True, autoincrement=False
+    )
+    name: Mapped[str] = mapped_column(Text, unique=True)
+    description: Mapped[str] = mapped_column(Text)
+
+
+class MoleculeLink(Base):
+    """A structure molecule and an activity molecule, with their most specific link type.
+
+    Rebuilt by ``bioactivity-linker link molecules``; a build of either side
+    empties it (its keys change), so link again after building.
+    """
+
+    __tablename__ = "molecule_links"
+    __table_args__ = DERIVED
+
+    structure_molecule_id: Mapped[int] = _core_fk("structure_molecules", primary_key=True)
+    activity_molecule_id: Mapped[int] = _core_fk("activity_molecules", primary_key=True, index=True)
+    molecule_link_type_id: Mapped[int] = mapped_column(
+        SmallInteger,
+        ForeignKey(f"{DERIVED_SCHEMA}.molecule_link_types.molecule_link_type_id"),
+        index=True,
+    )
+    #: The linkable parts that matched (NULL for ``identical``, which compares whole molecules).
+    structure_molecule_part_id: Mapped[int | None] = _core_fk(
+        "structure_molecule_parts", nullable=True
+    )
+    activity_molecule_part_id: Mapped[int | None] = _core_fk(
+        "activity_molecule_parts", nullable=True
+    )
+    #: For ``set_subset``: ``structure_in_activity``, ``activity_in_structure``, or ``equal``.
+    subset_direction: Mapped[str | None] = mapped_column(Text)
+    #: The compared molecules (``identical``) or parts have the same standard InChI.
+    same_inchi: Mapped[bool] = mapped_column(Boolean)

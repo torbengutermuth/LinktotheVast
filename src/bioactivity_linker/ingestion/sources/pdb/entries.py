@@ -40,9 +40,12 @@ from bioactivity_linker.ingestion.entries import (
     molecule_reports,
     record_build_info,
     require_core_tables,
+    sample_condition,
+    sample_label,
     standardize_into_temp,
     table_counts,
 )
+from bioactivity_linker.molecules.representations import DEFAULT_MAX_TAUTOMERS
 from bioactivity_linker.molecules.standardize import SMILES
 
 logger = logging.getLogger(__name__)
@@ -52,6 +55,7 @@ SIDE = "structure"
 TABLES = (
     "structure_molecules",
     "structure_molecule_parts",
+    "structure_molecule_part_stereoisomers",
     "structure_molecule_sources",
     "structure_sequences",
     "structure_targets",
@@ -74,6 +78,13 @@ WHERE (u.status IS NULL OR u.status <> 'exclude')
       JOIN {S}.seqres s ON s.entry_id = p.entry_id AND s.auth_asym_id = p.auth_asym_id
       WHERE p.entry_id = l.entry_id AND p.polymer_type = 'Protein' AND s.sequence <> ''
   )
+  /*SAMPLE*/
+"""
+
+#: With ``--sample``: only CCD components whose InChIKey falls into the sample bucket.
+SAMPLE_FILTER = f"""
+  AND l.comp_id IN (
+      SELECT comp_id FROM {S}.ccd_components WHERE inchikey IS NOT NULL AND {{condition}})
 """
 
 #: Components missing from the CCD get no SMILES and show up as standardization failures.
@@ -156,10 +167,21 @@ FILL = [
 
 
 def build_structure(
-    database_url: str, data_dir: Path, *, workers: int | None = None
+    database_url: str,
+    data_dir: Path,
+    *,
+    workers: int | None = None,
+    sample: int | None = None,
+    max_tautomers: int | None = None,
 ) -> BuildResult:
-    """Rebuild the structure tables of ``core`` from ``pdb_staging``; see the module docstring."""
+    """Rebuild the structure tables of ``core`` from ``pdb_staging``; see the module docstring.
+
+    ``sample`` keeps only the ligands in one of ``sample`` buckets (decision D14);
+    ``max_tautomers`` limits the canonical-tautomer search (D13; default
+    ``DEFAULT_MAX_TAUTOMERS``).
+    """
     workers = workers or default_workers()
+    max_tautomers = max_tautomers or DEFAULT_MAX_TAUTOMERS
     result = BuildResult(SIDE)
     engine = make_engine(database_url)
     try:
@@ -169,7 +191,12 @@ def build_structure(
                 text(f"SELECT value FROM {S}.load_info WHERE key = 'release'")
             ).scalar()
 
-            conn.execute(text(INSTANCES))
+            sample_filter = (
+                SAMPLE_FILTER.format(condition=sample_condition("inchikey", sample))
+                if sample
+                else ""
+            )
+            conn.execute(text(INSTANCES.replace("/*SAMPLE*/", sample_filter)))
             conn.execute(text("ANALYZE tmp_instances"))
             components = conn.execute(text(COMPONENTS)).all()
             conn.commit()
@@ -178,6 +205,7 @@ def build_structure(
                 conn,
                 [(comp_id, comp_id, SMILES, smiles) for comp_id, smiles in components],
                 workers=workers,
+                max_tautomers=max_tautomers,
             )
             for statement in (ENTRY_SEQUENCES, ENTRY_TARGETS):
                 conn.execute(text(statement))
@@ -186,7 +214,8 @@ def build_structure(
             conn.commit()
 
             # The rebuild proper: one transaction.
-            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)}"))
+            # CASCADE also empties derived.molecule_links, whose keys are now stale.
+            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)} CASCADE"))
             insert_molecules(conn, SIDE)
             for statement in FILL:
                 conn.execute(text(statement))
@@ -197,6 +226,8 @@ def build_structure(
                 SIDE,
                 {
                     "pdb_release": release,
+                    "sample": sample_label(sample),
+                    "max_tautomers": max_tautomers,
                     **{f"n_{t}": n for t, n in result.counts.items()},
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,

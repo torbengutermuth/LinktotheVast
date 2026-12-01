@@ -19,6 +19,7 @@ could not be standardized.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import logging
 import multiprocessing
@@ -35,12 +36,14 @@ from bioactivity_linker import __version__
 from bioactivity_linker.db.engine import CORE_SCHEMA
 from bioactivity_linker.ingestion.base import atomic_write_text, utc_now
 from bioactivity_linker.molecules.counterions import counterion_keys, unwanted_keys
+from bioactivity_linker.molecules.representations import DEFAULT_MAX_TAUTOMERS, set_max_tautomers
 from bioactivity_linker.molecules.standardize import quiet_rdkit, standardize_record
 
 logger = logging.getLogger(__name__)
 
-#: Records per worker task; large enough to keep inter-process overhead low.
-CHUNKSIZE = 500
+#: Records per worker task: large enough to keep inter-process overhead low, small
+#: enough that runs of slow molecules (peptides) don't leave one worker last.
+CHUNKSIZE = 100
 #: Rows per COPY write when streaming Python rows into PostgreSQL.
 COPY_BATCH = 10_000
 
@@ -72,6 +75,29 @@ class BuildResult:
     reports: dict[str, Path] = field(default_factory=dict)
 
 
+def sample_condition(inchikey_sql: str, sample: int) -> str:
+    """SQL condition: the InChIKey's connectivity block falls into bucket 0 of ``sample``.
+
+    The sample for fast iteration (decision D14): both sides keep the molecules
+    whose *parent* InChIKey hashes into the same bucket, so a molecule, its
+    salts, stereoisomers, and tautomers are all in the sample or all out of
+    it, and every link between them survives. Same as :func:`in_sample`.
+    """
+    return (
+        f"(('x' || substr(md5(left({inchikey_sql}, 14)), 1, 8))::bit(32)::int & 2147483647)"
+        f" % {int(sample)} = 0"
+    )
+
+
+def in_sample(inchikey: str, sample: int) -> bool:
+    """Python twin of :func:`sample_condition`."""
+    return (int(hashlib.md5(inchikey[:14].encode()).hexdigest()[:8], 16) & 0x7FFFFFFF) % sample == 0
+
+
+def sample_label(sample: int | None) -> str:
+    return f"1/{sample}" if sample else "full"
+
+
 def default_workers() -> int:
     return max(1, (os.cpu_count() or 2) - 2)
 
@@ -90,22 +116,31 @@ def require_core_tables(conn: Connection, tables: Iterable[str]) -> None:
         )
 
 
+def _init_worker(max_tautomers: int) -> None:
+    quiet_rdkit()
+    set_max_tautomers(max_tautomers)
+
+
 def standardize_all(
-    records: Iterable[tuple[str, str, str | None]], *, workers: int
+    records: Iterable[tuple[str, str, str | None]],
+    *,
+    workers: int,
+    max_tautomers: int = DEFAULT_MAX_TAUTOMERS,
 ) -> Iterator[tuple[str, Any, str | None]]:
     """Standardize ``(source_id, kind, text)`` records, in worker processes if ``workers > 1``.
 
     Yields ``(source_id, Standardized | None, error)`` (see ``standardize_record``).
+    ``max_tautomers`` limits the canonical-tautomer search (D13).
 
     Workers are spawned rather than forked, so they never inherit the parent's
-    database connections.
+    database connections (nor its settings: each worker sets the limit itself).
     """
     if workers <= 1:
-        quiet_rdkit()
+        _init_worker(max_tautomers)
         yield from map(standardize_record, records)
         return
     context = multiprocessing.get_context("spawn")
-    with context.Pool(workers, initializer=quiet_rdkit) as pool:
+    with context.Pool(workers, initializer=_init_worker, initargs=(max_tautomers,)) as pool:
         yield from pool.imap(standardize_record, records, chunksize=CHUNKSIZE)
 
 
@@ -147,7 +182,8 @@ CREATE TEMP TABLE tmp_results (
     n_fragments integer, error text, representation_error text,
     part_index integer, part_inchi text, part_inchikey text, part_smiles text,
     part_scaffold text, part_is_organic boolean, part_n_copies integer,
-    part_n_heavy_atoms integer, part_error text,
+    part_n_heavy_atoms integer, part_error text, part_smiles_without_stereo text,
+    part_stereoisomers text, part_stereo_capped boolean,
     -- Set by FLAG_PARTS (decision D12), not by the COPY.
     part_on_list boolean NOT NULL DEFAULT false,
     part_is_counterion boolean NOT NULL DEFAULT false,
@@ -160,6 +196,7 @@ RESULT_COLUMNS = (
     "source_id", "label", "inchi", "inchikey", "smiles", "n_fragments", "error",
     "representation_error", "part_index", "part_inchi", "part_inchikey", "part_smiles",
     "part_scaffold", "part_is_organic", "part_n_copies", "part_n_heavy_atoms", "part_error",
+    "part_smiles_without_stereo", "part_stereoisomers", "part_stereo_capped",
 )  # fmt: skip
 
 #: Reference keys of excluded parts: counter-ions/solvents (InChIKey connectivity
@@ -231,16 +268,21 @@ FROM tmp_standardized WHERE inchikey IS NOT NULL ORDER BY inchikey, source_id
 """
 
 
+#: Part columns per tmp_results row.
+PART_FIELDS = 12
+STEREOISOMER_SEPARATOR = "\n"
+
+
 def _result_rows(source_id: str, label: str | None, result: Any, error: str | None) -> list:
     if result is None:
-        return [(source_id, label, None, None, None, None, error, None) + (None,) * 9]
+        return [(source_id, label, None, None, None, None, error, None) + (None,) * PART_FIELDS]
     rep = result.representations
     molecule = (
         source_id, label, result.inchi, result.inchikey, rep.smiles, rep.n_fragments, None,
         rep.error,
     )  # fmt: skip
     if not rep.parts:
-        return [molecule + (None,) * 9]
+        return [molecule + (None,) * PART_FIELDS]
     return [
         molecule
         + (
@@ -253,6 +295,11 @@ def _result_rows(source_id: str, label: str | None, result: Any, error: str | No
             p.n_copies,
             p.n_heavy_atoms,
             p.error,
+            p.smiles_without_stereo,
+            # One text field: a second COPY stream is not possible on this connection,
+            # and SMILES never contain newlines.
+            STEREOISOMER_SEPARATOR.join(p.stereoisomers) if p.stereoisomers else None,
+            p.stereo_capped,
         )  # fmt: skip
         for index, p in enumerate(rep.parts, start=1)
     ]
@@ -273,6 +320,7 @@ def exclusion_rows(conn: Connection) -> list[tuple[str, str, str]]:
     The unwanted ligands' structures come from the CCD in ``pdb_staging``; if
     it has not been loaded, only counter-ions and solvents are excluded.
     """
+    quiet_rdkit()  # the keys are computed in this process, not in the workers
     rows = [(COUNTERION, key, name) for key, name in counterion_keys().items()]
     if conn.execute(text("SELECT to_regclass('pdb_staging.ccd_components')")).scalar() is None:
         logger.warning("pdb_staging is not loaded; unwanted ligands are not excluded from parts")
@@ -287,6 +335,7 @@ def standardize_into_temp(
     records: Iterable[tuple[str, str | None, str, str | None]],
     *,
     workers: int,
+    max_tautomers: int = DEFAULT_MAX_TAUTOMERS,
 ) -> int:
     """Standardize ``(source_id, label, kind, text)`` records into temporary tables.
 
@@ -295,6 +344,7 @@ def standardize_into_temp(
     ``tmp_representatives`` (per InChIKey). ``label`` is what reports show for
     the source molecule (CCD code, ChEMBL ID).
     """
+    set_max_tautomers(max_tautomers)  # also for the unwanted ligands' parts, in this process
     exclusions = exclusion_rows(conn)
     labels: dict[str, str | None] = {}
 
@@ -305,7 +355,9 @@ def standardize_into_temp(
 
     def rows() -> Iterator[tuple]:
         done = 0
-        for source_id, result, error in standardize_all(inputs(), workers=workers):
+        for source_id, result, error in standardize_all(
+            inputs(), workers=workers, max_tautomers=max_tautomers
+        ):
             done += 1
             if done % 100_000 == 0:
                 logger.info("Standardized %d molecules", done)
@@ -366,16 +418,35 @@ def insert_molecules(conn: Connection, side: str) -> None:
                 ({side}_molecule_part_id, {side}_molecule_id, part_index, inchi, inchikey,
                  smiles, scaffold_smiles,
                  is_organic, n_copies, n_heavy_atoms, error, is_counterion, is_unwanted,
-                 is_linkable, excluded_as)
+                 is_linkable, excluded_as, smiles_without_stereo, n_stereoisomers, stereo_capped)
             SELECT row_number() OVER (ORDER BY m.{side}_molecule_id, r.part_index),
                    m.{side}_molecule_id, r.part_index,
                    r.part_inchi, r.part_inchikey, r.part_smiles, r.part_scaffold,
                    r.part_is_organic, r.part_n_copies, r.part_n_heavy_atoms, r.part_error,
                    r.part_is_counterion, r.part_is_unwanted, r.part_is_linkable,
-                   r.part_excluded_as
+                   r.part_excluded_as, r.part_smiles_without_stereo,
+                   cardinality(string_to_array(NULLIF(r.part_stereoisomers, ''), E'\\n')),
+                   COALESCE(r.part_stereo_capped, false)
             FROM tmp_representatives rep
             JOIN {CORE_SCHEMA}.{side}_molecules m ON m.inchikey = rep.inchikey
             JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {CORE_SCHEMA}.{side}_molecule_part_stereoisomers
+                ({side}_molecule_part_id, stereoisomer_index, stereo_smiles)
+            SELECT p.{side}_molecule_part_id, u.stereoisomer_index, u.stereo_smiles
+            FROM tmp_representatives rep
+            JOIN {CORE_SCHEMA}.{side}_molecules m ON m.inchikey = rep.inchikey
+            JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
+            JOIN {CORE_SCHEMA}.{side}_molecule_parts p
+              ON p.{side}_molecule_id = m.{side}_molecule_id AND p.part_index = r.part_index
+            CROSS JOIN LATERAL unnest(string_to_array(r.part_stereoisomers, E'\\n'))
+                 WITH ORDINALITY AS u(stereo_smiles, stereoisomer_index)
+            WHERE r.part_stereoisomers <> ''
             """
         )
     )

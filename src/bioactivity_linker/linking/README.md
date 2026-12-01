@@ -12,7 +12,21 @@ A structure entry and an activity entry are linked **only if both** of these exi
 - a target link between the structure entry's target and the activity entry's
   target.
 
-## Planned approach
+## Implemented: molecule links
+
+[`molecule_links.py`](molecule_links.py) (`bioactivity-linker link molecules`)
+fills `derived.molecule_links`: one row per structure molecule and activity
+molecule with their most specific link type (D2): `identical` (same CXSMILES
+and InChI of the whole molecule), `parent` (same CXSMILES and InChI of a
+linkable part), `set_subset` (same stereo-free SMILES, one part's enumerated
+stereoisomers within the other's, either direction), `stereo_different`
+(same stereo-free SMILES), `scaffold` (same Bemis–Murcko scaffold). Each type
+is one SQL statement over the representations of D13, run most specific
+first with `ON CONFLICT DO NOTHING`. The links refer to the current builds'
+keys: both sides must come from the same sample (D14), and every build
+empties the table.
+
+## Planned approach (entry links)
 
 1. Join structure entries to molecule links, then to activity entries that
    share a linked molecule.

@@ -50,10 +50,13 @@ from bioactivity_linker.ingestion.entries import (
     molecule_reports,
     record_build_info,
     require_core_tables,
+    sample_condition,
+    sample_label,
     standardize_into_temp,
     table_counts,
     transfer,
 )
+from bioactivity_linker.molecules.representations import DEFAULT_MAX_TAUTOMERS
 from bioactivity_linker.molecules.standardize import MOLFILE
 
 logger = logging.getLogger(__name__)
@@ -65,6 +68,7 @@ WORK_MEM = "256MB"
 TABLES = (
     "activity_molecules",
     "activity_molecule_parts",
+    "activity_molecule_part_stereoisomers",
     "activity_molecule_sources",
     "activity_sequences",
     "activity_targets",
@@ -288,6 +292,18 @@ WHERE a.assay_id IN ({LINKABLE_ASSAYS})
   AND EXISTS (
       SELECT 1 FROM compound_structures cs
       WHERE cs.molregno = a.molregno AND cs.molfile IS NOT NULL)
+  /*SAMPLE*/
+"""
+
+#: With ``--sample``: compounds whose ChEMBL *parent* (salt-stripped) InChIKey falls
+#: into the sample bucket, so salts and free bases stay together (decision D14).
+SAMPLE_FILTER = """
+  AND {column} IN (
+      SELECT cs.molregno FROM compound_structures cs
+      LEFT JOIN molecule_hierarchy h ON h.molregno = cs.molregno
+      LEFT JOIN compound_structures pcs ON pcs.molregno = h.parent_molregno
+      WHERE COALESCE(pcs.standard_inchi_key, cs.standard_inchi_key) IS NOT NULL
+        AND {condition})
 """
 
 ASSAYS_DDL = """
@@ -340,6 +356,7 @@ FROM compound_structures cs
 JOIN molecule_dictionary md ON md.molregno = cs.molregno
 WHERE cs.molfile IS NOT NULL
   AND cs.molregno IN (SELECT molregno FROM activities WHERE assay_id IN ({LINKABLE_ASSAYS}))
+  /*SAMPLE*/
 """
 
 # --- Final SQL (in the linker database) ----------------------------------------
@@ -467,7 +484,16 @@ FILL = [
 ]
 
 
-def _stage(chembl: Connection, conn: Connection, *, workers: int) -> None:
+def _sample_filter(column: str, sample: int | None) -> str:
+    if not sample:
+        return ""
+    condition = sample_condition("COALESCE(pcs.standard_inchi_key, cs.standard_inchi_key)", sample)
+    return SAMPLE_FILTER.format(column=column, condition=condition)
+
+
+def _stage(
+    chembl: Connection, conn: Connection, *, workers: int, sample: int | None, max_tautomers: int
+) -> None:
     """Copy everything the build needs from ChEMBL into temporary tables of ``conn``."""
     definitions = read_targets(chembl)
     logger.info("Defined %d targets with protein sequences", len(definitions))
@@ -499,7 +525,11 @@ def _stage(chembl: Connection, conn: Connection, *, workers: int) -> None:
     for ddl, query, table in (
         (ASSAYS_DDL, ASSAYS_QUERY, "tmp_assays"),
         (DOCUMENTS_DDL, DOCUMENTS_QUERY, "tmp_documents"),
-        (ACTIVITIES_DDL, ACTIVITIES_QUERY, "tmp_activities"),
+        (
+            ACTIVITIES_DDL,
+            ACTIVITIES_QUERY.replace("/*SAMPLE*/", _sample_filter("a.molregno", sample)),
+            "tmp_activities",
+        ),
     ):
         logger.info("Copying %s from ChEMBL", table)
         conn.execute(text(ddl))
@@ -513,20 +543,33 @@ def _stage(chembl: Connection, conn: Connection, *, workers: int) -> None:
 
     logger.info("Standardizing ChEMBL compounds (%d workers)", workers)
     rows = chembl.execution_options(stream_results=True, yield_per=5_000).execute(
-        text(MOLECULES_QUERY)
+        text(MOLECULES_QUERY.replace("/*SAMPLE*/", _sample_filter("cs.molregno", sample)))
     )
     standardize_into_temp(
         conn,
         ((str(molregno), chembl_id, MOLFILE, molfile) for molregno, chembl_id, molfile in rows),
         workers=workers,
+        max_tautomers=max_tautomers,
     )
 
 
 def build_activity(
-    database_url: str, chembl_url: str, data_dir: Path, *, workers: int | None = None
+    database_url: str,
+    chembl_url: str,
+    data_dir: Path,
+    *,
+    workers: int | None = None,
+    sample: int | None = None,
+    max_tautomers: int | None = None,
 ) -> BuildResult:
-    """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``."""
+    """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``.
+
+    ``sample`` keeps only the compounds in one of ``sample`` buckets (decision D14);
+    ``max_tautomers`` limits the canonical-tautomer search (D13; default
+    ``DEFAULT_MAX_TAUTOMERS``).
+    """
     workers = workers or default_workers()
+    max_tautomers = max_tautomers or DEFAULT_MAX_TAUTOMERS
     result = BuildResult(SIDE)
     engine = make_engine(database_url)
     chembl_engine = make_engine(chembl_url)
@@ -537,7 +580,7 @@ def build_activity(
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
             # The version table also lists BAO, RDKit, ... versions; pick the release row.
             version = chembl.execute(text(VERSION_QUERY)).scalars().first()
-            _stage(chembl, conn, workers=workers)
+            _stage(chembl, conn, workers=workers, sample=sample, max_tautomers=max_tautomers)
             chembl.rollback()  # read-only; end its snapshot before the long final step
 
             conn.execute(text(ASSAY_TARGETS))
@@ -545,7 +588,8 @@ def build_activity(
             conn.commit()
 
             # The rebuild proper: one transaction.
-            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)}"))
+            # CASCADE also empties derived.molecule_links, whose keys are now stale.
+            conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)} CASCADE"))
             insert_molecules(conn, SIDE)
             for statement in FILL:
                 started = time.monotonic()
@@ -566,6 +610,8 @@ def build_activity(
                 SIDE,
                 {
                     "chembl_version": version,
+                    "sample": sample_label(sample),
+                    "max_tautomers": max_tautomers,
                     **{f"n_{t}": n for t, n in result.counts.items()},
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,

@@ -16,10 +16,12 @@ from rdkit import Chem
 from sqlalchemy import text
 
 from bioactivity_linker.db import make_engine
+from bioactivity_linker.ingestion.entries import in_sample
 from bioactivity_linker.ingestion.http import make_client
 from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
 from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
 from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
+from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
 
 pytestmark = pytest.mark.postgres
 
@@ -94,6 +96,7 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     assert result.counts["structure_molecule_parts"] == result.counts["structure_molecules"]
     info = dict(_rows(pg_url, "SELECT key, value FROM core.build_info WHERE side = 'structure'"))
     assert info["pdb_release"] == "r1" and info["n_structure_entries"] == "2"
+    assert info["max_tautomers"] == "100"
 
     # Ligands without CCD chemistry are reported, not silently dropped.
     failures = list(csv.DictReader(result.reports["standardization_failures"].open()))
@@ -135,7 +138,8 @@ CREATE TABLE activities (activity_id bigint, assay_id bigint, doc_id bigint, rec
     potential_duplicate smallint, action_type text, modality text, toid integer,
     src_id integer);
 CREATE TABLE molecule_dictionary (molregno bigint, chembl_id text);
-CREATE TABLE compound_structures (molregno bigint, molfile text);
+CREATE TABLE compound_structures (molregno bigint, molfile text, standard_inchi_key text);
+CREATE TABLE molecule_hierarchy (molregno bigint, parent_molregno bigint);
 
 INSERT INTO version VALUES ('Bioassay Ontology 2.0'), ('ChEMBL_99'),
     ('ChEMBL_Structure_Pipeline 1.2.0');
@@ -190,7 +194,7 @@ def _fake_chembl(url: str) -> None:
             if statement.strip():
                 conn.execute(text(statement))
         conn.execute(
-            text("INSERT INTO compound_structures VALUES (:m, :f)"),
+            text("INSERT INTO compound_structures (molregno, molfile) VALUES (:m, :f)"),
             [
                 {"m": 1, "f": molfile},
                 {"m": 2, "f": molfile},  # same structure as molregno 1: merged
@@ -204,8 +208,11 @@ def _fake_chembl(url: str) -> None:
     engine.dispose()
 
 
-def _molfile(smiles: str) -> str:
-    return Chem.MolToMolBlock(Chem.MolFromSmiles(smiles))
+def _molfile(smiles: str, chiral_flag: int = 0) -> str:
+    """V2000 molfile with the given chiral flag (0: racemic/relative, 1: absolute)."""
+    lines = Chem.MolToMolBlock(Chem.MolFromSmiles(smiles)).splitlines()
+    lines[3] = lines[3][:12] + f"{chiral_flag:>3}" + lines[3][15:]
+    return "\n".join(lines) + "\n"
 
 
 def _unwanted_list(url: str) -> None:
@@ -340,7 +347,7 @@ def test_build_activity(tmp_path, make_pg_database):
     assert result.counts["activities_without_linkable_molecule"] == 2  # 1004 and 1009
     assert result.counts["activity_targets"] == 3 and result.counts["activity_sequences"] == 4
     info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
-    assert info["chembl_version"] == "ChEMBL_99"
+    assert info["chembl_version"] == "ChEMBL_99" and info["max_tautomers"] == "100"
 
 
 def test_migration_0003_moves_activity_details_and_back(pg_url):
@@ -391,3 +398,141 @@ def test_migration_0006_renames_keys_both_ways(pg_url):
     )
     command.upgrade(config, "head")
     command.check(config)  # names of columns, indexes, and constraints match the models
+
+
+# --- Molecule linking (D2, D13) and the sample (D14) -----------------------------
+
+#: (S)-carazolol, as CCD CAU in 2RH1.
+CARAZOLOL_S = "CC(C)NC[C@@H](COc1cccc2c1c3ccccc3[nH]2)O"
+LINK_COMPOUNDS = [
+    # molregno, ChEMBL ID, molfile
+    (9, "CHEMBL_CARAZOLOL_RAC", _molfile(CARAZOLOL_S, 0)),  # flag 0: racemic
+    (10, "CHEMBL_CARAZOLOL_R", _molfile(CARAZOLOL_S.replace("@@", "@"), 1)),
+    (11, "CHEMBL_CARAZOLOL_UNDEF", _molfile(CARAZOLOL_S.replace("@@", ""), 0)),
+    (12, "CHEMBL_CARBAZOLOL", _molfile("Oc1cccc2[nH]c3ccccc3c12", 0)),  # carbazole scaffold
+]
+
+
+def _add_link_compounds(url: str) -> None:
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        for molregno, chembl_id, molfile in LINK_COMPOUNDS:
+            conn.execute(
+                text("INSERT INTO molecule_dictionary VALUES (:m, :c)"),
+                {"m": molregno, "c": chembl_id},
+            )
+            conn.execute(
+                text("INSERT INTO compound_structures (molregno, molfile) VALUES (:m, :f)"),
+                {"m": molregno, "f": molfile},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO activities (activity_id, assay_id, doc_id, molregno, "
+                    "standard_type) VALUES (:a, 1, 500, :m, 'IC50')"
+                ),
+                {"a": 2000 + molregno, "m": molregno},
+            )
+        # ChEMBL's parent of the imatinib TFA salt (molregno 6) is imatinib (1).
+        conn.execute(text("INSERT INTO molecule_hierarchy VALUES (6, 1)"))
+        # The sample filter reads ChEMBL's own (parent) InChIKeys.
+        for molregno, molfile in conn.execute(
+            text("SELECT molregno, molfile FROM compound_structures")
+        ).all():
+            mol = Chem.MolFromMolBlock(molfile)
+            key = Chem.MolToInchiKey(mol) if mol is not None else None
+            conn.execute(
+                text("UPDATE compound_structures SET standard_inchi_key = :k WHERE molregno = :m"),
+                {"k": key, "m": molregno},
+            )
+    engine.dispose()
+
+
+def _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=None):
+    linker, chembl = make_pg_database(), make_pg_database()
+    with make_client(transport=pdb_transport) as client:
+        download_pdb(tmp_path, release="r1", client=client, policy=no_sleep_policy)
+    load_pdb(tmp_path / "pdb" / "r1", database_url=linker)
+    _migrate(linker)
+    _fake_chembl(chembl)
+    _add_link_compounds(chembl)
+    build_structure(linker, tmp_path, workers=1, sample=sample)
+    build_activity(linker, chembl, tmp_path, workers=1, sample=sample)
+    return linker, chembl
+
+
+LINKS_QUERY = """
+SELECT ss.comp_id, sa.chembl_id, t.name, l.subset_direction, l.same_inchi
+FROM derived.molecule_links l
+JOIN core.structure_molecule_sources ss USING (structure_molecule_id)
+JOIN core.activity_molecule_sources sa USING (activity_molecule_id)
+JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+ORDER BY 1, 2
+"""
+
+
+def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    linker, _ = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    result = link_molecules(linker)
+
+    assert [tuple(r) for r in _rows(linker, LINKS_QUERY)] == [
+        ("CAU", "CHEMBL_CARAZOLOL_R", "stereo_different", None, False),
+        # Racemate (AND group) and undefined centre both enumerate to {R, S} ⊇ {S}.
+        ("CAU", "CHEMBL_CARAZOLOL_RAC", "set_subset", "structure_in_activity", True),
+        ("CAU", "CHEMBL_CARAZOLOL_UNDEF", "set_subset", "structure_in_activity", False),
+        ("CAU", "CHEMBL_CARBAZOLOL", "scaffold", None, False),
+        ("STI", "CHEMBL941", "identical", None, True),
+        ("STI", "CHEMBL_DUP", "identical", None, True),  # merged with CHEMBL941
+        ("STI", "CHEMBL_TFA_SALT", "parent", None, True),  # TFA is a counter-ion
+    ]
+    assert result.sample == "full"
+    assert result.counts == {
+        "identical": 1,
+        "parent": 1,
+        "set_subset": 2,
+        "stereo_different": 1,
+        "scaffold": 1,
+    }
+    # A new build empties the links (their keys are stale).
+    build_structure(linker, tmp_path, workers=1)
+    assert _rows(linker, "SELECT COUNT(*) FROM derived.molecule_links") == [(0,)]
+
+    # Both sides must have searched for the canonical tautomer alike.
+    build_structure(linker, tmp_path, workers=1, max_tautomers=50)
+    with pytest.raises(LinkError, match="different max_tautomers"):
+        link_molecules(linker)
+
+
+def test_sample_keeps_related_molecules_together(
+    tmp_path, make_pg_database, pdb_transport, no_sleep_policy
+):
+    linker, chembl = _both_sides(
+        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=2
+    )
+    info = dict(_rows(linker, "SELECT side || ':' || key, value FROM core.build_info"))
+    assert info["structure:sample"] == info["activity:sample"] == "1/2"
+
+    # The SQL bucket rule and its Python twin agree, on both sides.
+    built = {r[0] for r in _rows(linker, "SELECT comp_id FROM core.structure_molecule_sources")}
+    candidates = _rows(
+        linker,
+        "SELECT comp_id, inchikey FROM pdb_staging.ccd_components WHERE comp_id IN ('CAU', 'STI')",
+    )
+    assert built == {comp for comp, key in candidates if in_sample(key, 2)}
+    compounds = dict(_rows(chembl, "SELECT molregno, standard_inchi_key FROM compound_structures"))
+    kept = {
+        r[0] for r in _rows(linker, "SELECT chembl_molregno FROM core.activity_molecule_sources")
+    }
+    parent = {6: 1}  # molecule_hierarchy
+    in_bucket = {m for m in compounds if in_sample(compounds[parent.get(m, m)] or "", 2)}
+    assert kept <= in_bucket
+    # Salts follow their ChEMBL parent: the TFA salt goes with imatinib, whatever its own key.
+    imatinib_in = in_sample(compounds[1], 2)
+    assert (6 in kept) == (1 in kept) == imatinib_in
+    # Carazolol and its stereoisomers share a connectivity block: all in or all out.
+    carazolols = {9, 10, 11}
+    assert carazolols <= kept or not carazolols & kept
+
+    link_molecules(linker)  # same sample on both sides: fine
+    build_structure(linker, tmp_path, workers=1)  # now full vs. 1/2
+    with pytest.raises(LinkError, match="different sample"):
+        link_molecules(linker)

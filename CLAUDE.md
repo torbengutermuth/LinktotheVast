@@ -15,9 +15,10 @@ PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
 (`structure_*`, `activity_*`: molecules as standard InChI with CXSMILES and
 parts, targets as protein sequences, entries; decisions D10, D11,
 `docs/data-model.md`). Molecule
-standardization lives in `molecules/standardize.py`. Molecule linking keys
-(`molecules/registry.py`), BLAST (`sequences/`), entry linking (`linking/`),
-the `derived` tables, and the BindingDB and PDBbind adapters are placeholders.
+standardization lives in `molecules/standardize.py`. Molecule links
+(`derived.molecule_links`, D2/D13, `linking/molecule_links.py`) are
+implemented. BLAST (`sequences/`), entry linking (`linking/service.py`), the
+other `derived` tables, and the BindingDB and PDBbind adapters are placeholders.
 Their READMEs describe the *planned* design. Don't treat them as existing
 behaviour.
 
@@ -40,6 +41,9 @@ uv run bioactivity-linker db check
 uv run bioactivity-linker status
 uv run bioactivity-linker build structure [--workers N]   # core.structure_* from pdb_staging
 uv run bioactivity-linker build activity [--version N]    # core.activity_* from chembl_<v>
+uv run bioactivity-linker build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
+uv run bioactivity-linker build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
+uv run bioactivity-linker link molecules                  # derived.molecule_links (D2, D13)
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -96,7 +100,8 @@ molecules/standardize.py  pure: molfile/SMILES → chembl_structure_pipeline →
                           no get_parent (salts kept); calls representations on the same molfile
 molecules/inchi.py        InChI from molfile; dative bonds removed only if InChI fails
 molecules/representations.py  D11: chiral flag → enhanced stereo CXSMILES (CCD = absolute),
-                          parts (fragments: isotopes removed, neutralized, InChI, scaffold)
+                          parts (fragments: isotopes removed, neutralized, InChI, scaffold);
+                          canonical tautomer (limit set_max_tautomers, per worker process)
 molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwanted ligands;
                           FLAG_PARTS in ingestion/entries.py sets is_counterion/is_unwanted/is_linkable
 ingestion/entries.py      shared build steps: spawn pool standardization, COPY helpers,
@@ -104,6 +109,8 @@ ingestion/entries.py      shared build steps: spawn pool standardization, COPY h
 ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
 ingestion/sources/chembl_entries.py build_activity: define_targets (variants), COPY from
                           chembl_<v> into session temp tables, SQL → core.activity_*
+linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
+                          ON CONFLICT DO NOTHING into derived.molecule_links
 ```
 
 Key invariants to preserve when touching ingestion:
@@ -140,6 +147,10 @@ Key invariants to preserve when touching ingestion:
   activities are kept (structure that standardizes + protein-sequence target).
   Molecules without a linkable part (D12) are not stored, so they give no
   entries; downstream code must use only parts with `is_linkable`.
+  Builds `TRUNCATE ... CASCADE`, which also empties `derived.molecule_links`
+  (stale keys): run `link molecules` after building. Iterate on the 1/10
+  sample in the `linker_sample` database (D14); the bucket rule must stay
+  identical on both sides (`entries.sample_condition`, `in_sample`).
   Key columns are `<table singular>_id` and foreign keys reuse that name
   (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
   bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;

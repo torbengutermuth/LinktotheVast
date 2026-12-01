@@ -3,7 +3,13 @@
 import pytest
 from rdkit import Chem
 
-from bioactivity_linker.molecules.standardize import from_molblock, from_smiles
+from bioactivity_linker.ingestion.entries import standardize_all
+from bioactivity_linker.molecules.representations import (
+    DEFAULT_MAX_TAUTOMERS,
+    max_tautomers,
+    set_max_tautomers,
+)
+from bioactivity_linker.molecules.standardize import SMILES, from_molblock, from_smiles
 
 IBUPROFEN = "CC(C)Cc1ccc([C@H](C)C(=O)O)cc1"
 IBUPROFEN_KEY = "HEFNNWSXXWATRW-JTQLQIEISA-N"
@@ -84,3 +90,71 @@ def test_metal_complex_parts_get_an_inchi():
     [part] = from_smiles("[NH3][Pt]([NH3])(Cl)Cl").representations.parts
     assert part.inchikey == "LXZZYRPGZAFOLE-UHFFFAOYSA-L"  # the CCD's key for cisplatin
     assert not part.is_organic and part.error is None
+
+
+# --- Linking representations (D13) ---------------------------------------------
+
+
+TRIAZOLES = ("Oc1cccc(-c2n[nH]c(NC)n2)c1", "Oc1cccc(-c2nnc(NC)[nH]2)c1")  # two tautomers
+
+
+@pytest.fixture
+def default_tautomer_limit():
+    """Restore the process-wide tautomer limit after a test changes it."""
+    yield
+    set_max_tautomers(DEFAULT_MAX_TAUTOMERS)
+
+
+def test_tautomers_get_the_same_smiles():
+    a, b = (from_smiles(s).representations.parts[0] for s in TRIAZOLES)
+    assert a.smiles == b.smiles and a.smiles_without_stereo == b.smiles_without_stereo
+    assert a.scaffold_smiles == b.scaffold_smiles
+
+
+def test_tautomer_limit_is_configurable(default_tautomer_limit):
+    assert max_tautomers() == DEFAULT_MAX_TAUTOMERS
+    set_max_tautomers(1)  # only the drawn tautomer: no longer canonical
+    a, b = (from_smiles(s).representations.parts[0] for s in TRIAZOLES)
+    assert a.smiles != b.smiles
+    with pytest.raises(ValueError):
+        set_max_tautomers(0)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_tautomer_limit_reaches_the_workers(workers, default_tautomer_limit):
+    records = [(str(i), SMILES, s) for i, s in enumerate(TRIAZOLES)]
+    for limit, same in ((1, False), (DEFAULT_MAX_TAUTOMERS, True)):
+        results = standardize_all(records, workers=workers, max_tautomers=limit)
+        smiles = {r.representations.parts[0].smiles for _, r, _ in results}
+        assert (len(smiles) == 1) is same
+
+
+def test_tautomer_canonicalization_keeps_stereo_next_to_carbonyls():
+    [part] = from_smiles("C[C@H](N)C(=O)O").representations.parts  # L-alanine
+    assert part.smiles == "C[C@H](N)C(=O)O |a:1|"
+    assert part.smiles_without_stereo == "CC(N)C(=O)O"
+
+
+@pytest.mark.parametrize(
+    ("flag", "n_isomers"),
+    [(0, 2), (1, 1)],  # racemic/relative: both enantiomers; absolute: just this one
+)
+def test_stereoisomers_follow_the_stereo_groups(flag, n_isomers):
+    [part] = from_molblock(_molfile(IBUPROFEN, flag)).representations.parts
+    assert len(part.stereoisomers) == n_isomers and not part.stereo_capped
+    assert IBUPROFEN in part.stereoisomers
+
+
+def test_undefined_stereo_is_enumerated():
+    [part] = from_smiles("CC(C)Cc1ccc(C(C)C(=O)O)cc1").representations.parts
+    assert sorted(part.stereoisomers) == sorted(
+        ["CC(C)Cc1ccc([C@H](C)C(=O)O)cc1", "CC(C)Cc1ccc([C@@H](C)C(=O)O)cc1"]
+    )
+
+
+def test_too_many_stereoisomers_are_not_enumerated():
+    # 11 undefined stereocentres: 2,048 > MAX_STEREOISOMERS possible isomers.
+    polyol = "C" + "C(O)" * 11 + "CC"
+    [part] = from_smiles(polyol).representations.parts
+    assert part.stereo_capped and part.stereoisomers == ()
+    assert part.smiles_without_stereo is not None

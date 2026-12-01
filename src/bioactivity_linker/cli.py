@@ -25,7 +25,11 @@ build_app = typer.Typer(
 )
 app.add_typer(download_app, name="download")
 app.add_typer(load_app, name="load")
+link_app = typer.Typer(
+    help="Link structure and activity data (schema derived).", no_args_is_help=True
+)
 app.add_typer(build_app, name="build")
+app.add_typer(link_app, name="link")
 app.add_typer(db_app, name="db")
 
 
@@ -231,9 +235,28 @@ def load_chembl_command(
         typer.echo(f"  {table}: {count}")
 
 
+Sample = Annotated[
+    int | None,
+    typer.Option(
+        min=2,
+        help="Build only 1/N of the molecules (bucket rule, decision D14), for fast "
+        "iteration; use a separate database such as linker_sample.",
+    ),
+]
+
 Workers = Annotated[
     int | None,
     typer.Option(min=1, help="Processes for molecule standardization (default: CPUs - 2)."),
+]
+
+MaxTautomers = Annotated[
+    int | None,
+    typer.Option(
+        min=1,
+        help="Limit of the tautomer enumeration behind the canonical tautomer (RDKit "
+        "MaxTautomers and MaxTransforms; default 100). Larger is slower but more "
+        "robust for large molecules; link only sides built with the same limit.",
+    ),
 ]
 
 
@@ -273,7 +296,11 @@ def _print_build(result: object) -> None:
 
 @build_app.command("structure")
 def build_structure_command(
-    data_dir: DataDir = None, database_url: DatabaseUrl = None, workers: Workers = None
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    workers: Workers = None,
+    sample: Sample = None,
+    max_tautomers: MaxTautomers = None,
 ) -> None:
     """Rebuild core.structure_* from schema pdb_staging (run `load pdb` first)."""
     from bioactivity_linker.ingestion.entries import CoreTablesMissingError
@@ -281,7 +308,13 @@ def build_structure_command(
 
     url = _database_url(database_url)
     try:
-        result = build_structure(url, _data_dir(data_dir), workers=workers)
+        result = build_structure(
+            url,
+            _data_dir(data_dir),
+            workers=workers,
+            sample=sample,
+            max_tautomers=max_tautomers,
+        )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None
     typer.echo("Built the structure tables:")
@@ -303,6 +336,8 @@ def build_activity_command(
         ),
     ] = None,
     workers: Workers = None,
+    sample: Sample = None,
+    max_tautomers: MaxTautomers = None,
 ) -> None:
     """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first)."""
     from bioactivity_linker.db import with_database
@@ -328,11 +363,28 @@ def build_activity_command(
         version = max(restored, key=_version_key)
     chembl_url = with_database(server, database_name(version))
     try:
-        result = build_activity(url, chembl_url, root, workers=workers)
+        result = build_activity(
+            url, chembl_url, root, workers=workers, sample=sample, max_tautomers=max_tautomers
+        )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None
     typer.echo(f"Built the activity tables from ChEMBL {version}:")
     _print_build(result)
+
+
+@link_app.command("molecules")
+def link_molecules_command(database_url: DatabaseUrl = None) -> None:
+    """Rebuild derived.molecule_links (run both builds first)."""
+    from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
+
+    try:
+        result = link_molecules(_database_url(database_url))
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    tautomers = f", max {result.max_tautomers} tautomers" if result.max_tautomers else ""
+    typer.echo(f"Linked molecules ({result.sample}{tautomers}):")
+    for name, count in result.counts.items():
+        typer.echo(f"  {name}: {count}")
 
 
 @db_app.command("check")
