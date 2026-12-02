@@ -26,6 +26,23 @@ first with `ON CONFLICT DO NOTHING`. The links refer to the current builds'
 keys: both sides must come from the same sample (D14), and every build
 empties the table.
 
+## Implemented: target links
+
+[`target_links.py`](target_links.py) (`bioactivity-linker link targets`) fills
+`derived.target_links` from the alignments that `link sequences` stored
+(`../sequences/`, decisions D3 and D15): two targets are linked if at least one
+of their sequence pairs reaches 90 % identity on its best HSP, covering 70 % of
+the shorter sequence, with E ≤ 1e-10. Each link keeps the strongest linked
+sequence pair and how many sequences of each side are linked, out of how many
+the targets have. The thresholds are options, and the run records them in
+`derived.run_info` and on `sequence_matches.is_linked`.
+
+A target link is **not** a statement that the ligand sits on the matched chain:
+a structure target is every protein chain of the PDB entry (D1), so a receptor
+with a T4-lysozyme fusion also links to a lysozyme activity target. Entry
+linking has to check the contacts, through `core.structure_chains` and
+`pdb_staging.ligand_chain_contacts`.
+
 ## Planned approach (entry links)
 
 1. Join structure entries to molecule links, then to activity entries that
@@ -41,4 +58,7 @@ PDBbind pairs serve as ground truth. Each run reports how many PDBbind pairs
 are recovered, broken down by molecule link type and target identity, so the
 effect of threshold changes can be compared.
 
-`service.py` is a placeholder and does not generate links yet.
+`service.py` is a placeholder and does not generate entry links yet.
+[`sides.py`](sides.py) holds the check that both sides come from comparable
+builds (the same sample, D14, and the same tautomer limit, D13), shared by
+`link molecules`, `link sequences`, and `link targets`.

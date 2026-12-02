@@ -17,8 +17,12 @@ parts, targets as protein sequences, entries; decisions D10, D11,
 `docs/data-model.md`). Molecule
 standardization lives in `molecules/standardize.py`. Molecule links
 (`derived.molecule_links`, D2/D13, `linking/molecule_links.py`) are
-implemented. BLAST (`sequences/`), entry linking (`linking/service.py`), the
-other `derived` tables, and the BindingDB and PDBbind adapters are placeholders.
+implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
+links (`linking/target_links.py`, `link targets`, D3/D15) are **written but
+never run** (2026-12-02, on a machine without the data): expect to debug their
+SQL and the hand-written migration 0008 on first use, and read
+`docs/next-blast-matching.md` first. Entry linking (`linking/service.py`),
+`derived.entry_links`, and the BindingDB and PDBbind adapters are placeholders.
 Their READMEs describe the *planned* design. Don't treat them as existing
 behaviour.
 
@@ -44,6 +48,8 @@ uv run bioactivity-linker build activity [--version N]    # core.activity_* from
 uv run bioactivity-linker build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
 uv run bioactivity-linker build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
 uv run bioactivity-linker link molecules                  # derived.molecule_links (D2, D13)
+uv run bioactivity-linker link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
+uv run bioactivity-linker link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -56,7 +62,9 @@ All code is formatted with `ruff format`. Run it (and `ruff check`) before
 finishing a change. Don't hand-format against it. `.vscode/settings.json`
 formats on save with the Ruff extension, using the ruff in `.venv`.
 
-BLAST+ is an external dependency, not installed by uv. Nothing uses it yet.
+BLAST+ (`blastp`, `makeblastdb`) is an external dependency, not installed by
+uv. `link sequences` needs it on the PATH; `sequences/blast.py` only builds the
+command lines, so everything except the search itself is testable without it.
 
 ## Where the documentation lives
 
@@ -65,7 +73,9 @@ The repo already has thorough docs. Read them instead of re-deriving, and
 docs alongside code):
 
 - `README.md`: linking model, CLI usage, roadmap
-- `docs/decisions.md`: accepted/proposed decisions D1–D9 and open questions
+- `docs/next-blast-matching.md`: what the BLAST step does, the run book for
+  the first real run, the verification SQL, and the risks (written 2026-12-02)
+- `docs/decisions.md`: accepted/proposed decisions D1–D15 and open questions
   (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods). Check
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
@@ -111,6 +121,13 @@ ingestion/sources/chembl_entries.py build_activity: define_targets (variants), C
                           chembl_<v> into session temp tables, SQL → core.activity_*
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links
+linking/sides.py          require_matching_builds: both sides from comparable builds (D13, D14)
+linking/target_links.py   link_targets: D3 rule over derived.sequence_matches -> target_links
+sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)
+sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, run fingerprint
+sequences/rules.py        storage thresholds and the identity rule of D3
+sequences/btop.py         btop trace-back -> residue positions (for binding-site differences)
+sequences/search.py       search_sequences: export, blastp per chunk, COPY hits into derived
 ```
 
 Key invariants to preserve when touching ingestion:
@@ -147,8 +164,12 @@ Key invariants to preserve when touching ingestion:
   activities are kept (structure that standardizes + protein-sequence target).
   Molecules without a linkable part (D12) are not stored, so they give no
   entries; downstream code must use only parts with `is_linkable`.
-  Builds `TRUNCATE ... CASCADE`, which also empties `derived.molecule_links`
-  (stale keys): run `link molecules` after building. Iterate on the 1/10
+  Builds `TRUNCATE ... CASCADE`, which also empties `derived.molecule_links`,
+  `sequence_alignments`, `sequence_matches`, and `target_links` (stale keys):
+  after building, run `link molecules`, then `link sequences --reload-only`
+  (the hit files survive) and `link targets`. `core.structure_chains`
+  (pdb_id, asym_id -> structure_sequence_id) is the only join from a ligand
+  contact to a sequence; keep it filled by the structure build. Iterate on the 1/10
   sample in the `linker_sample` database (D14); the bucket rule must stay
   identical on both sides (`entries.sample_condition`, `in_sample`).
   Key columns are `<table singular>_id` and foreign keys reuse that name
@@ -158,6 +179,18 @@ Key invariants to preserve when touching ingestion:
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
   `not_in_ccd` codes never match.
+- **Sequence comparison** (`link sequences`): hits live in
+  `DATA_DIR/blast/<fingerprint>/` with a manifest per chunk, and FASTA files
+  name each sequence by its **MD5**, not by the generated key, so a rebuild of
+  `core` only needs `link sequences --reload-only`. The fingerprint covers the
+  BLAST+ version, every parameter that can change a hit, and both sequence
+  sets; don't add anything to `BlastParams` that cannot change results
+  (`threads` is excluded deliberately), and keep `-dbsize` fixed so E-values
+  stay comparable between sample and full runs. BLAST's `-outfmt 6` is loaded
+  with `COPY ... FROM STDIN` unparsed, so the column list in
+  `blast.OUTFMT_COLUMNS` must stay in step with `blast.OUTFMT_FIELDS`.
+  Thresholds live in `sequences/rules.py`: the search keeps everything, loading
+  applies the storage thresholds, `link targets` applies the rule of D3.
 - Heavy imports (`chembl_downloader`, source modules) are lazy inside CLI
   commands and `chembl._downloader()`, so `--help` stays fast. Keep it that way.
 - Shared HTTP behaviour (user agent, retries on 408/425/429/5xx, `Retry-After`)

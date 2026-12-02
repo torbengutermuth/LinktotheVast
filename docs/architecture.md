@@ -68,13 +68,20 @@ objects; a thin layer handles persistence.
 
 `src/bioactivity_linker/sequences/`:
 
-1. Deduplicates sequences.
-2. Runs BLAST all-against-all over the unique sequences and stores the
-   alignments.
+1. Exports the deduplicated sequences of both sides to FASTA, named by their
+   MD5, and builds a BLAST database from the smaller (activity) set.
+2. Runs `blastp` chunk by chunk (`link sequences`) and loads the hits into
+   `derived.sequence_alignments` (with BLAST's `btop` trace-back) and
+   `derived.sequence_matches` (one row per sequence pair: the best alignment,
+   the coverages, the best-match flags).
 3. Links targets that share at least one sequence pair passing the identity
-   rule (D3), recording the number of linked sequences on each side.
+   rule (`link targets`, D3), recording the strongest pair and the number of
+   linked sequences on each side.
 
-The BLAST+ version and parameters are recorded per run.
+The BLAST+ version, the parameters, and the thresholds are recorded in
+`derived.run_info`. Hits are cached per content (parameters plus both sequence
+sets), so a rebuild of `core` only has to map them onto the new keys
+(`link sequences --reload-only`). See decision D15.
 
 ### 4. Entry linking
 

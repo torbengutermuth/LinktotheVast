@@ -35,6 +35,7 @@ from __future__ import annotations
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -44,6 +45,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -234,6 +236,32 @@ class StructureSequence(Base):
     sequence: Mapped[str] = mapped_column(Text)
     length: Mapped[int] = mapped_column(Integer)
     sequence_md5: Mapped[str] = mapped_column(Md5, unique=True)
+
+
+class StructureChain(Base):
+    """A polymer chain of a PDB entry, with the sequence it carries.
+
+    The bridge from ligand contacts to sequences: ``pdb_staging``'s contacts
+    name the chain by its *label* ID (``asym_id``) and a neighbouring residue
+    by its position in the entity sequence, while ``structure_sequences`` holds
+    each distinct sequence once. Non-protein chains (DNA, RNA) are kept with
+    ``structure_sequence_id`` NULL, so a contact to one can still be explained.
+    """
+
+    __tablename__ = "structure_chains"
+    __table_args__ = (UniqueConstraint("pdb_id", "auth_asym_id"), SCHEMA)
+
+    pdb_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    #: Label chain ID, as used by the contact tables.
+    asym_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    #: Author chain ID, as used by SEQRES and the ligand instances.
+    auth_asym_id: Mapped[str] = mapped_column(Text)
+    entity_id: Mapped[str | None] = mapped_column(Text)
+    polymer_type: Mapped[str | None] = mapped_column(Text)
+    #: NULL for chains that are not protein or have no sequence.
+    structure_sequence_id: Mapped[int | None] = _fk("structure_sequences", nullable=True)
+    organisms: Mapped[str | None] = mapped_column(Text)
+    taxonomy_ids: Mapped[str | None] = mapped_column(Text)
 
 
 class StructureTarget(Base):
@@ -549,3 +577,139 @@ class MoleculeLink(Base):
     subset_direction: Mapped[str | None] = mapped_column(Text)
     #: The compared molecules (``identical``) or parts have the same standard InChI.
     same_inchi: Mapped[bool] = mapped_column(Boolean)
+
+
+# --- Derived: sequence alignments and target links (decision D3) ---------------
+
+
+class RunInfo(Base):
+    """What produced the current rows of a ``derived`` component (as ``core.build_info``).
+
+    One row per ``(component, key)``, replaced when the component is rebuilt:
+    tool versions, parameters, thresholds, and row counts. The ``derived``
+    tables are rebuilt completely, so there is no history to keep and no run
+    key on the rows themselves (which would cost eight bytes on tens of
+    millions of alignments).
+    """
+
+    __tablename__ = "run_info"
+    __table_args__ = DERIVED
+
+    component: Mapped[str] = mapped_column(Text, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text)
+
+
+class SequenceAlignment(Base):
+    """One BLAST alignment (HSP) between a structure and an activity sequence.
+
+    Written by ``bioactivity-linker link sequences``; only hits at or above the
+    storage thresholds of ``sequences/rules.py`` are kept. ``btop`` is BLAST's
+    trace-back: with the start positions it reproduces the alignment residue by
+    residue (``sequences/btop.py``), which the binding-site comparison needs.
+    """
+
+    __tablename__ = "sequence_alignments"
+    __table_args__ = (
+        Index("ix_derived_sequence_alignments_activity_sequence_id", "activity_sequence_id"),
+        DERIVED,
+    )
+
+    structure_sequence_id: Mapped[int] = _core_fk("structure_sequences", primary_key=True)
+    activity_sequence_id: Mapped[int] = _core_fk("activity_sequences", primary_key=True)
+    #: 1 is the best alignment of this pair (by bit score).
+    hsp_index: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    #: Percent identity over the aligned columns, as BLAST reports it.
+    identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    n_identical: Mapped[int] = mapped_column(Integer)
+    alignment_length: Mapped[int] = mapped_column(Integer)
+    n_mismatches: Mapped[int] = mapped_column(Integer)
+    n_gap_opens: Mapped[int] = mapped_column(Integer)
+    n_gaps: Mapped[int] = mapped_column(Integer)
+    #: 1-based, inclusive, in the structure sequence (BLAST's query).
+    structure_start: Mapped[int] = mapped_column(Integer)
+    structure_end: Mapped[int] = mapped_column(Integer)
+    #: 1-based, inclusive, in the activity sequence (BLAST's subject).
+    activity_start: Mapped[int] = mapped_column(Integer)
+    activity_end: Mapped[int] = mapped_column(Integer)
+    evalue: Mapped[float] = mapped_column(Float)
+    bit_score: Mapped[float] = mapped_column(Float)
+    score: Mapped[int] = mapped_column(Integer)
+    btop: Mapped[str | None] = mapped_column(Text)
+
+
+class SequenceMatch(Base):
+    """The best alignment of a sequence pair, with the coverages, for querying.
+
+    One row per (structure sequence, activity sequence) pair that has a stored
+    alignment: the best HSP's numbers plus what the identity rule of D3 needs.
+    Coverage is the alignment's span on a sequence divided by its length.
+    ``is_linked`` is set by ``link targets`` from the thresholds it ran with.
+    """
+
+    __tablename__ = "sequence_matches"
+    __table_args__ = (
+        Index("ix_derived_sequence_matches_activity_sequence_id", "activity_sequence_id"),
+        Index(
+            "ix_derived_sequence_matches_linked",
+            "structure_sequence_id",
+            "activity_sequence_id",
+            postgresql_where=text("is_linked"),
+        ),
+        DERIVED,
+    )
+
+    structure_sequence_id: Mapped[int] = _core_fk("structure_sequences", primary_key=True)
+    activity_sequence_id: Mapped[int] = _core_fk("activity_sequences", primary_key=True)
+    identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    alignment_length: Mapped[int] = mapped_column(Integer)
+    n_mismatches: Mapped[int] = mapped_column(Integer)
+    n_gaps: Mapped[int] = mapped_column(Integer)
+    #: Alignment span on the structure sequence, in percent of its length.
+    structure_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    activity_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    #: Coverage of the shorter of the two sequences (the rule of D3).
+    shorter_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    evalue: Mapped[float] = mapped_column(Float)
+    bit_score: Mapped[float] = mapped_column(Float)
+    #: Stored alignments of this pair.
+    n_hsps: Mapped[int] = mapped_column(SmallInteger)
+    #: Passes the identity rule of D3 with the thresholds of the last `link targets`.
+    is_linked: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: The pair is this structure sequence's best match (by bit score), or the
+    #: activity sequence's; both are convenience flags for queries.
+    is_best_for_structure: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    is_best_for_activity: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
+
+class TargetLink(Base):
+    """A structure target and an activity target with at least one linked sequence pair (D3).
+
+    Rebuilt by ``bioactivity-linker link targets``. ``best_*`` describes the
+    strongest linked sequence pair; the others are reachable through
+    ``sequence_matches`` where ``is_linked``. The counts say how much of each
+    target is matched, which is what tells a single-protein match from a
+    complete complex.
+    """
+
+    __tablename__ = "target_links"
+    __table_args__ = (
+        Index("ix_derived_target_links_activity_target_id", "activity_target_id"),
+        DERIVED,
+    )
+
+    structure_target_id: Mapped[int] = _core_fk("structure_targets", primary_key=True)
+    activity_target_id: Mapped[int] = _core_fk("activity_targets", primary_key=True)
+    best_identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    best_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    best_evalue: Mapped[float] = mapped_column(Float)
+    best_bit_score: Mapped[float] = mapped_column(Float)
+    best_structure_sequence_id: Mapped[int] = _core_fk("structure_sequences")
+    best_activity_sequence_id: Mapped[int] = _core_fk("activity_sequences")
+    #: Linked (structure sequence, activity sequence) pairs between the targets.
+    n_sequence_pairs: Mapped[int] = mapped_column(Integer)
+    n_linked_structure_sequences: Mapped[int] = mapped_column(Integer)
+    n_linked_activity_sequences: Mapped[int] = mapped_column(Integer)
+    #: Sequences the targets have in total (``*_targets.n_sequences``).
+    n_structure_sequences: Mapped[int] = mapped_column(Integer)
+    n_activity_sequences: Mapped[int] = mapped_column(Integer)

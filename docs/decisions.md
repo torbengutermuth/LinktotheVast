@@ -322,6 +322,51 @@ and every link up to `stereo_different` survives; scaffold links shrink to
 about 1/N². `build_info` records the sample, and `link molecules` refuses
 sides from different samples.
 
+### D15. How the BLAST comparison is run: Proposed (2026-12-02)
+
+Implementation of D3 (`sequences/`, `bioactivity-linker link sequences` and
+`link targets`; the run book and the risks are in
+[`next-blast-matching.md`](next-blast-matching.md)). Written but **not yet run
+on real data**.
+
+- **Cross-side only:** every structure sequence is compared with every activity
+  sequence. Comparisons within a side are not run; entry linking does not need
+  them.
+- **Direction:** the activity sequences (the smaller set) are the BLAST
+  database, the structure sequences the queries, in chunks of 2,000.
+- **Two levels of thresholds** (`sequences/rules.py`): the search keeps
+  everything down to E ≤ 1e-5; a sequence pair is *stored* when its best
+  alignment reaches 70 % identity over 50 % of the shorter sequence; a pair
+  *links* under the rule of D3 (90 %, 70 %, 1e-10), applied by `link targets`,
+  which also records the thresholds and sets `sequence_matches.is_linked`. So
+  the rule can be relaxed without a new search.
+- **Coverage** is the alignment's span on a sequence (`end - start + 1`) over
+  that sequence's length, not the alignment length, which insertions can make
+  longer than the sequence. Identity and coverage come from the best HSP, so
+  coverage is not summed over several domains.
+- **Fixed `-dbsize`** (1e9 letters): an E-value depends on the size of the
+  searched database, and without this the threshold of D3 would mean something
+  different in a sample build (D14) than in a full one.
+- **Alignments are stored with BLAST's `btop` trace-back** and the start
+  positions, which reproduce the alignment residue by residue
+  (`sequences/btop.py`). Without it, the binding-site comparison would have to
+  run BLAST again.
+- **Hit files are cached by content, not by build:** FASTA files name each
+  sequence by its MD5, and the run directory
+  (`DATA_DIR/blast/<fingerprint>/`) is named after a digest of the BLAST+
+  version, the parameters, and both sequence sets. A rebuild of `core`
+  renumbers the sequences and empties the derived tables, but
+  `link sequences --reload-only` maps the existing hits onto the new keys.
+- **`derived.run_info`** (`component`, `key`, `value`), like `core.build_info`,
+  records what produced the current rows, instead of the `pipeline_runs` table
+  of `data-model.md` and a run key on every row: the derived tables are rebuilt
+  completely, so there is no history to keep.
+- **`core.structure_chains`** (new): every polymer chain of a kept PDB entry
+  with the sequence it carries. It is the join from a ligand contact
+  (`pdb_staging.ligand_chain_contacts`, by label chain ID) to a
+  `structure_sequences` row, which both the "close to the ligand" part of D4
+  and the binding-site comparison need.
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?

@@ -7,12 +7,14 @@ registered and linked to each other, targets are linked through BLAST sequence
 comparison, and an activity entry is linked to a structure entry when both
 their molecules and their targets are linked.
 
-The project is at an **early stage**: downloading PDB and ChEMBL data and
-loading it into PostgreSQL are implemented and tested (see
-[Database setup](#database-setup) and [Downloading and loading data](#downloading-and-loading-data)).
-Registration, sequence comparison, linking, and the core tables are not
-implemented yet. Decisions and open questions are
-tracked in [`docs/decisions.md`](docs/decisions.md).
+The project is at an **early stage**: downloading PDB and ChEMBL data, loading
+it into PostgreSQL, the `core` tables of both sides, and molecule links are
+implemented and tested (see [Database setup](#database-setup) and
+[Downloading and loading data](#downloading-and-loading-data)). Sequence
+comparison and target links are written but have not been run on real data yet
+([`docs/next-blast-matching.md`](docs/next-blast-matching.md)); entry links are
+not implemented. Decisions and open questions are tracked in
+[`docs/decisions.md`](docs/decisions.md).
 
 ## Linking model
 
@@ -98,7 +100,8 @@ source records carazolol's stereochemistry, for example `identical` or
 2. **Molecule registry** (`src/bioactivity_linker/molecules/`) — RDKit-based
    standardization, registration, and molecule linking.
 3. **Sequences and targets** (`src/bioactivity_linker/sequences/`) — BLAST
-   comparison of all sequences and target linking.
+   comparison of all sequences, and target linking in
+   `src/bioactivity_linker/linking/target_links.py`.
 4. **Linking** (`src/bioactivity_linker/linking/`) — joins molecule links and
    target links to create entry links.
 
@@ -116,8 +119,12 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 6. ~~Structure and activity entries in `core`~~ (done).
-7. ~~Molecule links (D2)~~ (done); next: BLAST between the two sequence
-   tables (D3), entry links (D4), and fewer trivial scaffold links.
+7. ~~Molecule links (D2)~~ (done).
+8. BLAST between the two sequence tables and target links (D3, D15): written,
+   not yet run on real data -- see
+   [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+9. Next: entry links (D4), binding-site differences from the PDB contact data,
+   and fewer trivial scaffold links.
 
 ## Local development
 
@@ -219,6 +226,8 @@ uv run alembic upgrade head                 # create the core tables (once, and 
 uv run bioactivity-linker build structure   # core.structure_* from pdb_staging (~1 min)
 uv run bioactivity-linker build activity    # core.activity_* from chembl_<version>
 uv run bioactivity-linker link molecules    # derived.molecule_links (D2)
+uv run bioactivity-linker link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
+uv run bioactivity-linker link targets      # derived.target_links (D3)
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -264,6 +273,18 @@ after every build. The search for the canonical tautomer is limited to 100
 tautomers by default; `build ... --max-tautomers N` raises it (slower, more
 robust for large molecules). Both sides must be built with the same limit.
 
+`link sequences` compares every structure sequence with every activity
+sequence using BLAST+ and stores the alignments in
+`derived.sequence_alignments`, with one row per sequence pair in
+`derived.sequence_matches` (best alignment, coverages, best-match flags).
+`link targets` then applies the identity rule of D3 (≥ 90 % identity over
+≥ 70 % of the shorter sequence, E ≤ 1e-10) and fills `derived.target_links`.
+The hits are cached per content under `DATA_DIR/blast/`, so a rebuild of
+`core` only needs `link sequences --reload-only`, and the link thresholds can
+be changed by running `link targets` again. Both commands are written but have
+not been run on real data yet; the run book and the pitfalls are in
+[`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+
 #### A sample for fast iteration
 
 The full builds take about an hour. For iterating, build a tenth of the
@@ -279,6 +300,8 @@ uv run bioactivity-linker load pdb                   # once per PDB release (~4 
 uv run bioactivity-linker build structure --sample 10
 uv run bioactivity-linker build activity --sample 10
 uv run bioactivity-linker link molecules
+uv run bioactivity-linker link sequences
+uv run bioactivity-linker link targets
 ```
 
 `CHEMBL_DATABASE_URL` keeps ChEMBL on the shared `chembl_<version>` database.

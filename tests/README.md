@@ -5,6 +5,9 @@
   `httpx.MockTransport`. Parsers run on real data excerpts in
   `fixtures/pdb/`: four CCD blocks, SEQRES records, and a recorded GraphQL
   response for 1IEP, 2RH1, and 4HHB.
+  `unit/test_sequences.py` covers the pure parts of the BLAST step (FASTA,
+  `btop` expansion, command lines, run fingerprint); it needs no BLAST+
+  installation, and was written on 2026-12-02 without being run.
 - `integration/`: live checks against RCSB, wwPDB, and EBI, marked `network`,
   and checks against PostgreSQL, marked `postgres`. Both are excluded by
   default. `postgres` tests use the server from `DATABASE_URL` but each

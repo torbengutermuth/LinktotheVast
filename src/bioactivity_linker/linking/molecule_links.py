@@ -33,11 +33,19 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import text
 
 from bioactivity_linker.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
+from bioactivity_linker.linking.sides import (
+    MUST_MATCH,
+    LinkError,
+    require_matching_builds,
+)
 
 logger = logging.getLogger(__name__)
+
+#: Re-exported so callers can catch it without knowing where the check lives.
+__all__ = ["LinkError", "LinkResult", "link_molecules"]
 
 C, D = CORE_SCHEMA, DERIVED_SCHEMA
 WORK_MEM = "512MB"
@@ -162,10 +170,6 @@ STATEMENTS = [
 ]
 
 
-class LinkError(RuntimeError):
-    """The two sides cannot be linked (not built, or built from different samples)."""
-
-
 @dataclass
 class LinkResult:
     sample: str
@@ -174,44 +178,12 @@ class LinkResult:
     seconds: dict[str, float] = field(default_factory=dict)
 
 
-#: ``build_info`` keys that must be equal on both sides: the same sample (D14),
-#: and the same canonical-tautomer search, or equal molecules could get different SMILES.
-MUST_MATCH = ("sample", "max_tautomers")
-
-
-def _sides(conn: Connection) -> dict[str, dict[str, str]]:
-    """The :data:`MUST_MATCH` settings of each built side (``build_info``)."""
-    sides: dict[str, dict[str, str]] = {}
-    for side, key, value in conn.execute(
-        text(f"SELECT side, key, value FROM {C}.build_info WHERE key IN :keys").bindparams(
-            bindparam("keys", expanding=True)
-        ),
-        {"keys": list(MUST_MATCH)},
-    ):
-        sides.setdefault(side, {})[key] = value
-    return sides
-
-
 def link_molecules(database_url: str) -> LinkResult:
     """Rebuild ``derived.molecule_links`` from the current core tables."""
     engine = make_engine(database_url)
     try:
         with engine.connect() as conn:
-            sides = _sides(conn)
-            missing = {"structure", "activity"} - {s for s, i in sides.items() if "sample" in i}
-            if missing:
-                raise LinkError(
-                    f"No {' or '.join(sorted(missing))} build with representations; "
-                    "run `build structure` and `build activity` first"
-                )
-            structure, activity = sides["structure"], sides["activity"]
-            for key in MUST_MATCH:
-                if structure.get(key) != activity.get(key):
-                    raise LinkError(
-                        f"The sides were built with different {key}: structure "
-                        f"{structure.get(key)}, activity {activity.get(key)}; rebuild one of "
-                        "them with the other's setting"
-                    )
+            structure = require_matching_builds(conn, MUST_MATCH)
             result = LinkResult(structure["sample"], max_tautomers=structure.get("max_tautomers"))
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
             conn.execute(text(f"TRUNCATE {D}.molecule_links"))

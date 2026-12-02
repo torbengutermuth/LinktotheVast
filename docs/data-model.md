@@ -41,6 +41,7 @@ structure_molecule_sources (comp_id)      activity_molecule_sources (molregno)
 structure_targets ───┘                    └─ activity_targets (tid, or tid + variant)
   └ structure_target_sequences              └ activity_target_sequences
       └ structure_sequences                     └ activity_sequences
+          ^ structure_chains (pdb_id, asym_id)
 ```
 
 ### Molecules
@@ -81,6 +82,11 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 
 - **`structure_sequences`**, **`activity_sequences`**: unique protein
   sequences (`sequence`, `length`, `sequence_md5` unique).
+- **`structure_chains`** (D15): every polymer chain of a kept PDB entry,
+  `(pdb_id, asym_id)` with `auth_asym_id`, `entity_id`, `polymer_type`,
+  `organisms`, `taxonomy_ids`, and the `structure_sequence_id` it carries
+  (NULL for chains that are not protein). The join from a ligand contact,
+  which names its chain by the *label* ID, to a sequence.
 - **`structure_targets`**: all protein chains of a PDB entry (D1), as the set
   of their distinct SEQRES sequences. Entries with the same set share a target
   (`sequence_set_md5` unique, `n_sequences`).
@@ -125,7 +131,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ChEMBL version), build time, code, RDKit, and `chembl_structure_pipeline`
   versions, row counts, and duplicate and failure counts.
 
-## `derived` (molecule links implemented)
+## `derived` (molecule links, alignments, and target links implemented)
 
 - **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
   rank, most specific first), `name`, `description`: `identical`, `parent`,
@@ -137,18 +143,35 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `identical`), `subset_direction` for `set_subset`, and `same_inchi`. A
   build of either side empties it (`TRUNCATE ... CASCADE`), because the keys
   change.
-- **`sequence_alignments`**: BLAST hits between structure and activity
-  sequences: percent identity, alignment length, coverage of query and
-  subject, mismatches, gaps, E-value, bit score, run.
-- **`target_links`**: structure target, activity target, best identity,
-  number of linked sequences on each side, run. All links that pass the
-  identity rule are kept; best-match selection comes later.
-- **`entry_links`**: structure entry, activity entry, molecule link type,
-  target link (identity, number of linked sequences), whether the linked
-  structure chains are close to the ligand, run. Rebuilt per run (D6).
-- **`pipeline_runs`**: component, code version, tool versions (RDKit,
-  `chembl_structure_pipeline`, BLAST+), configuration including thresholds,
-  and the source releases used. Every derived row references a run.
+- **`sequence_alignments`** (implemented, `bioactivity-linker link sequences`;
+  D15): one row per stored BLAST alignment (HSP) between a structure and an
+  activity sequence, `hsp_index = 1` being the best by bit score: `identity`,
+  `n_identical`, `alignment_length`, `n_mismatches`, `n_gap_opens`, `n_gaps`,
+  `structure_start`/`structure_end`, `activity_start`/`activity_end`,
+  `evalue`, `bit_score`, `score`, and `btop` (BLAST's trace-back, which
+  reproduces the alignment residue by residue).
+- **`sequence_matches`** (implemented): one row per sequence pair with its best
+  alignment and the derived numbers for querying: `identity`,
+  `structure_coverage`, `activity_coverage`, `shorter_coverage` (the span of
+  the alignment over the sequence's length), `evalue`, `bit_score`, `n_hsps`,
+  and the flags `is_best_for_structure`, `is_best_for_activity`, `is_linked`
+  (set by `link targets` from the thresholds it used).
+- **`target_links`** (implemented, `bioactivity-linker link targets`):
+  structure target, activity target, the strongest linked sequence pair
+  (`best_identity`, `best_coverage`, `best_evalue`, `best_bit_score`,
+  `best_structure_sequence_id`, `best_activity_sequence_id`), how many
+  sequence pairs and how many sequences of each side are linked, and how many
+  sequences each target has. All links that pass the identity rule are kept;
+  best-match selection comes later. A link does **not** say that the ligand is
+  close to the matched chain -- that is entry linking's job (D4).
+- **`entry_links`** (planned): structure entry, activity entry, molecule link
+  type, target link (identity, number of linked sequences), whether the linked
+  structure chains are close to the ligand. Rebuilt per run (D6).
+- **`run_info`** (implemented, `component`, `key`, `value`): what produced the
+  current rows of a component -- tool versions (BLAST+), parameters,
+  thresholds, row counts -- exactly as `core.build_info` does per side. It
+  replaces the `pipeline_runs` table proposed earlier, and the derived rows
+  carry no run key: every component is rebuilt completely (D15).
 
 Later sources (BindingDB, PDBbind) need a decision on whether they get their
 own tables or a `source` column in the existing ones, and how measurements

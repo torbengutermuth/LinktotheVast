@@ -260,6 +260,18 @@ MaxTautomers = Annotated[
 ]
 
 
+#: Defaults of `link sequences`, duplicated here so `--help` needs no heavy imports.
+DEFAULT_CHUNK_SIZE = 2_000
+STORE_MIN_IDENTITY = 70.0
+STORE_MIN_COVERAGE = 50.0
+
+
+def _default_threads() -> int:
+    import os
+
+    return max(1, (os.cpu_count() or 2) - 2)
+
+
 def _version_key(version: str) -> list[int]:
     return [int(x) for x in version.split(".") if x.isdigit()]
 
@@ -385,6 +397,115 @@ def link_molecules_command(database_url: DatabaseUrl = None) -> None:
     typer.echo(f"Linked molecules ({result.sample}{tautomers}):")
     for name, count in result.counts.items():
         typer.echo(f"  {name}: {count}")
+
+
+@link_app.command("sequences")
+def link_sequences_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    threads: Annotated[
+        int | None, typer.Option(min=1, help="blastp threads (default: CPUs - 2).")
+    ] = None,
+    chunk_size: Annotated[
+        int, typer.Option(min=1, help="Query sequences per blastp call.")
+    ] = DEFAULT_CHUNK_SIZE,
+    evalue: Annotated[
+        float, typer.Option(help="Search E-value; looser than the linking threshold.")
+    ] = 1e-5,
+    max_target_seqs: Annotated[
+        int, typer.Option(min=1, help="Activity sequences kept per structure sequence.")
+    ] = 5000,
+    max_hsps: Annotated[int, typer.Option(min=1, help="Alignments kept per sequence pair.")] = 10,
+    min_identity: Annotated[
+        float, typer.Option(help="Store only hits with at least this percent identity.")
+    ] = STORE_MIN_IDENTITY,
+    min_coverage: Annotated[
+        float,
+        typer.Option(help="Store only hits covering this percent of the shorter sequence."),
+    ] = STORE_MIN_COVERAGE,
+    reload_only: Annotated[
+        bool,
+        typer.Option(
+            "--reload-only",
+            help="Do not run BLAST; load the hit files of the matching run again "
+            "(after a rebuild of core).",
+        ),
+    ] = False,
+) -> None:
+    """BLAST all structure sequences against all activity sequences (D3; needs BLAST+)."""
+    from bioactivity_linker.linking.sides import LinkError
+    from bioactivity_linker.sequences.blast import BlastNotInstalledError, BlastParams
+    from bioactivity_linker.sequences.search import BlastRunError, search_sequences
+
+    params = BlastParams(
+        evalue=evalue,
+        max_target_seqs=max_target_seqs,
+        max_hsps=max_hsps,
+        threads=threads or _default_threads(),
+    )
+    try:
+        result = search_sequences(
+            _database_url(database_url),
+            _data_dir(data_dir),
+            params=params,
+            chunk_size=chunk_size,
+            min_identity=min_identity,
+            min_coverage=min_coverage,
+            reload_only=reload_only,
+        )
+    except (LinkError, BlastNotInstalledError, BlastRunError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        f"Compared {result.n_structure_sequences} structure with "
+        f"{result.n_activity_sequences} activity sequences "
+        f"(BLAST+ {result.blast_version}, {result.sample}):"
+    )
+    typer.echo(f"  run directory: {result.directory}")
+    typer.echo(f"  chunks: {result.n_chunks} ({result.n_chunks_searched} searched now)")
+    typer.echo(f"  hits read: {result.n_hits}")
+    typer.echo(f"  sequence_alignments: {result.n_alignments}")
+    typer.echo(
+        f"  sequence_matches: {result.n_matches} ({result.n_linked_matches} pass the identity rule)"
+    )
+    for step, seconds in result.seconds.items():
+        typer.echo(f"  {step}: {seconds:.0f} s")
+
+
+@link_app.command("targets")
+def link_targets_command(
+    database_url: DatabaseUrl = None,
+    min_identity: Annotated[float, typer.Option(help="Percent identity of the best HSP.")] = 90.0,
+    min_coverage: Annotated[
+        float, typer.Option(help="Percent of the shorter sequence the alignment must cover.")
+    ] = 70.0,
+    max_evalue: Annotated[float, typer.Option(help="Largest E-value that still links.")] = 1e-10,
+) -> None:
+    """Rebuild derived.target_links from the stored alignments (run `link sequences` first)."""
+    from bioactivity_linker.linking.sides import LinkError
+    from bioactivity_linker.linking.target_links import link_targets
+    from bioactivity_linker.sequences.rules import TargetRule
+
+    rule = TargetRule(min_identity=min_identity, min_coverage=min_coverage, max_evalue=max_evalue)
+    try:
+        result = link_targets(_database_url(database_url), rule=rule)
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        f"Linked targets ({result.sample}, identity >= {rule.min_identity} %, coverage >= "
+        f"{rule.min_coverage} % of the shorter sequence, E <= {rule.max_evalue:g}):"
+    )
+    typer.echo(f"  linked sequence pairs: {result.n_linked_sequence_pairs}")
+    typer.echo(f"  target_links: {result.n_target_links}")
+    typer.echo(
+        f"  structure targets linked: {result.n_linked_structure_targets}"
+        f" of {result.n_structure_targets}"
+    )
+    typer.echo(
+        f"  activity targets linked: {result.n_linked_activity_targets}"
+        f" of {result.n_activity_targets}"
+    )
+    for step, seconds in result.seconds.items():
+        typer.echo(f"  {step}: {seconds:.0f} s")
 
 
 @db_app.command("check")

@@ -1,27 +1,59 @@
 # Sequences and target linking
 
-This package compares all sequences with BLAST and links targets. See decision
-D3 in
-[`../../../docs/decisions.md`](../../../docs/decisions.md).
+This package compares all sequences with BLAST and links targets. See decisions
+D3 and D15 in [`../../../docs/decisions.md`](../../../docs/decisions.md), and
+the run book and risk list in
+[`../../../docs/next-blast-matching.md`](../../../docs/next-blast-matching.md).
 
-## Planned responsibilities
+**Status (2026-12-02): written, not yet run on real data.** BLAST+ is an
+external program and must be installed separately (system package, bioconda, or
+a container).
 
-1. **Deduplicate** identical amino-acid sequences from all targets so each
-   one is stored once.
-2. **BLAST all-against-all:** build a BLAST database of the unique sequences
-   and run `blastp` with every sequence as a query. Store hits with identity,
-   alignment length, coverage of both sequences, mismatches, gaps, E-value, and
-   bit score.
-3. **Link targets:** two targets are linked if at least one sequence pair
-   passes the identity rule: ≥ 90 % identity on the best HSP, the alignment
-   covers ≥ 70 % of the shorter sequence, and E-value ≤ 1e-10. Sequences
-   shorter than 30 residues are not BLASTed.
-4. **Keep all links:** each target link records the best identity and how many
-   sequences of each target are linked. Choosing the best match among several
-   linked targets is a later step.
+## Modules
 
-BLAST+ is an external program and must be installed separately (system
-package, bioconda, or a container). Record its version and parameters with
-each run.
+| Module | What it does |
+| --- | --- |
+| [`fasta.py`](fasta.py) | FASTA export; every sequence is named by its MD5, and sequences shorter than 30 residues are left out (D3) |
+| [`blast.py`](blast.py) | `makeblastdb`/`blastp` command lines, the tabular output format, `BlastParams`, and the run fingerprint |
+| [`rules.py`](rules.py) | the storage thresholds and the identity rule of D3, in one place |
+| [`btop.py`](btop.py) | expands BLAST's `btop` trace-back into residue positions, for the binding-site comparison |
+| [`search.py`](search.py) | `bioactivity-linker link sequences`: export, run `blastp` per chunk, load the hits |
 
-`matching.py` is currently a placeholder.
+Target linking itself lives next door, in
+[`../linking/target_links.py`](../linking/target_links.py)
+(`bioactivity-linker link targets`).
+
+## What a run does
+
+1. **Deduplicate:** already done by the builds; `core.structure_sequences` and
+   `core.activity_sequences` hold each sequence once.
+2. **Search:** the activity sequences become the BLAST database (the smaller
+   set), the structure sequences the queries, in chunks of 2,000. Hits are
+   written per chunk to `DATA_DIR/blast/<fingerprint>/hits/`, and
+   `manifest.json` records a chunk only once its file is complete, so an
+   interrupted search resumes.
+3. **Store:** `derived.sequence_alignments` keeps every stored HSP with its
+   identity, mismatches, gaps, start and end on both sequences, E-value, bit
+   score, and `btop`; `derived.sequence_matches` keeps one row per sequence
+   pair with its best alignment, the coverages, and the flags
+   `is_best_for_structure`, `is_best_for_activity`, and `is_linked`.
+   `derived.run_info` records the BLAST+ version, the parameters, and the
+   thresholds.
+4. **Link targets:** two targets are linked if at least one of their sequence
+   pairs passes the rule of D3 (identity ≥ 90 % on the best HSP, the alignment
+   covering ≥ 70 % of the shorter sequence, E ≤ 1e-10). Every link keeps the
+   strongest pair and how many sequences of each side are linked; nothing is
+   ranked or filtered (D3).
+
+## Two things that are easy to get wrong
+
+- **The thresholds are in three layers on purpose.** `blastp` searches at
+  E ≤ 1e-5 and the hit files are never filtered; loading stores pairs from
+  70 % identity and 50 % coverage; linking applies 90 % / 70 % / 1e-10. So a
+  lower link threshold costs a `link targets` run (minutes), a lower storage
+  threshold a `link sequences --reload-only` (minutes), and only a different
+  BLAST parameter costs a new search (hours).
+- **Hits survive a rebuild of `core`, derived rows do not.** The generated keys
+  change with every build, so the derived tables are emptied; the FASTA and hit
+  files are named by sequence MD5 and stay valid. `--reload-only` maps them
+  onto the new keys.

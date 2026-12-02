@@ -1,8 +1,8 @@
 """Build the structure side of ``core`` from ``pdb_staging``.
 
 Tables: ``structure_molecules`` (+ ``structure_molecule_sources``),
-``structure_sequences``, ``structure_targets`` (+ ``structure_target_sequences``),
-and ``structure_entries``.
+``structure_sequences``, ``structure_chains``, ``structure_targets``
+(+ ``structure_target_sequences``), and ``structure_entries``.
 
 Rules (decisions D1 and D5 in ``docs/decisions.md``):
 
@@ -20,6 +20,12 @@ Rules (decisions D1 and D5 in ``docs/decisions.md``):
   (``n_instances``), and the RCSB "ligand of interest" and covalent flags are
   true if any copy has them. Which chains are close to each copy stays in
   ``pdb_staging.ligand_chain_contacts``.
+- **Chains:** every polymer chain of a kept entry, with the sequence it
+  carries (``structure_chains``). The contact tables name a chain by its label
+  ID and a residue by its position in that chain's sequence, so this is the
+  join that turns a ligand contact into a position in a ``structure_sequences``
+  row; without it, binding-site comparison would have to go back to
+  ``pdb_staging``.
 
 Everything except standardization runs as SQL inside the ``linker`` database.
 """
@@ -58,6 +64,7 @@ TABLES = (
     "structure_molecule_part_stereoisomers",
     "structure_molecule_sources",
     "structure_sequences",
+    "structure_chains",
     "structure_targets",
     "structure_target_sequences",
     "structure_entries",
@@ -130,6 +137,20 @@ FILL = [
            sequence_md5
     FROM tmp_entry_sequences
     GROUP BY sequence_md5
+    """,
+    # Every polymer chain of a kept entry, with the sequence it carries (NULL for
+    # chains that are not protein, which a ligand can still be close to).
+    f"""
+    INSERT INTO {C}.structure_chains
+        (pdb_id, asym_id, auth_asym_id, entity_id, polymer_type, structure_sequence_id,
+         organisms, taxonomy_ids)
+    SELECT p.entry_id, p.asym_id, p.auth_asym_id, p.entity_id, p.polymer_type,
+           s.structure_sequence_id, p.organisms, p.taxonomy_ids
+    FROM {S}.polymer_chains p
+    JOIN tmp_entry_targets et ON et.entry_id = p.entry_id
+    LEFT JOIN {S}.seqres q
+           ON q.entry_id = p.entry_id AND q.auth_asym_id = p.auth_asym_id AND q.sequence <> ''
+    LEFT JOIN {C}.structure_sequences s ON s.sequence_md5 = md5(q.sequence)
     """,
     f"""
     INSERT INTO {C}.structure_targets (structure_target_id, sequence_set_md5, n_sequences)
