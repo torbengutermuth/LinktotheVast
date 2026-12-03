@@ -19,7 +19,7 @@ produced them. Decisions and open questions are in
 
 Licensing and acquisition differ per source; PDBbind in particular cannot be
 downloaded by script. See
-[`../src/bioactivity_linker/ingestion/README.md`](../src/bioactivity_linker/ingestion/README.md).
+[`../src/linktothevast/ingestion/README.md`](../src/linktothevast/ingestion/README.md).
 
 ## Storage layers
 
@@ -28,7 +28,7 @@ downloaded by script. See
 - **staging**: source data in queryable form: schema `pdb_staging` of the
   `linker` database, and one `chembl_<version>` database per ChEMBL release,
   restored from EBI's dump (decision D6a).
-- **core** (schema `core`, managed by Alembic, filled by `bioactivity-linker
+- **core** (schema `core`, managed by Alembic, filled by `linktothevast
   build structure|activity`): one set of tables per side (D10): molecules
   (standard InChI), unique sequences, targets, and structure or activity
   entries, plus ChEMBL assays and documents (see [`data-model.md`](data-model.md)).
@@ -40,7 +40,7 @@ downloaded by script. See
 
 ### 1. Ingestion
 
-`src/bioactivity_linker/ingestion/` handles acquisition and source-specific
+`src/linktothevast/ingestion/` handles acquisition and source-specific
 parsing. Each adapter implements three idempotent steps, keyed by source
 release:
 
@@ -48,7 +48,7 @@ release:
 2. `transform`: parse them into staging rows.
 3. `load`: COPY and SQL into core.
 
-The `load` step into core is `bioactivity-linker build structure|activity`
+The `load` step into core is `linktothevast build structure|activity`
 (`ingestion/sources/pdb/entries.py`, `ingestion/sources/chembl_entries.py`):
 it creates molecules, target sequences, and structure or activity entries.
 The PDB side skips ligands on the unwanted-ligand list (D5); ligand–chain
@@ -57,7 +57,7 @@ measurement context are kept.
 
 ### 2. Molecule registry and molecule linking
 
-`src/bioactivity_linker/molecules/` standardizes source molecules
+`src/linktothevast/molecules/` standardizes source molecules
 (`standardize.py`, implemented: standard InChI after `chembl_structure_pipeline`
 standardization). Planned: it computes per-molecule keys (structure, parent,
 constitution, stereo, scaffold) and derives molecule links of the types in
@@ -66,7 +66,7 @@ objects; a thin layer handles persistence.
 
 ### 3. Sequences and target linking
 
-`src/bioactivity_linker/sequences/`:
+`src/linktothevast/sequences/`:
 
 1. Exports the deduplicated sequences of both sides to FASTA, named by their
    MD5, and builds a BLAST database from the smaller (activity) set.
@@ -85,7 +85,7 @@ sets), so a rebuild of `core` only has to map them onto the new keys
 
 ### 4. Entry linking
 
-`src/bioactivity_linker/linking/entry_links.py` (`link entries`) joins each
+`src/linktothevast/linking/entry_links.py` (`link entries`) joins each
 ligand copy of a structure entry to activity entries through molecule links
 **and** a linked sequence pair on a chain the copy touches, and records the
 evidence from both plus the binding-site mutations (D4).

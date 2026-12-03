@@ -1,6 +1,6 @@
-# Bioactivity Linker
+# LinktotheVast
 
-Bioactivity Linker is a local Python project that links **activity entries**
+LinktotheVast is a local Python project that links **activity entries**
 (from ChEMBL, BindingDB, and PDBbind) to **structure entries** (from the PDB
 and PDBbind). Source data is normalized into PostgreSQL, molecules are
 registered and linked to each other, targets are linked through BLAST sequence
@@ -42,7 +42,7 @@ filtered later.
 | Target | All protein chains of the structure. For each ligand, the chains close to it are marked. |
 | Structure identifier | PDB ID, e.g. `2RH1` |
 
-Ligands on the [unwanted-ligand list](src/bioactivity_linker/resources/unwanted_ligands.csv)
+Ligands on the [unwanted-ligand list](src/linktothevast/resources/unwanted_ligands.csv)
 (ions, solvents, buffers, detergents, and other crystallization additives)
 don't create structure entries.
 
@@ -95,16 +95,16 @@ source records carazolol's stereochemistry, for example `identical` or
 
 ## Components
 
-1. **Ingestion** (`src/bioactivity_linker/ingestion/`) — source adapters
+1. **Ingestion** (`src/linktothevast/ingestion/`) — source adapters
    (fetch → staging → core) that create activity entries (ChEMBL, BindingDB,
    PDBbind) and structure entries (PDB, PDBbind), keeping source identifiers
    and provenance.
-2. **Molecule registry** (`src/bioactivity_linker/molecules/`) — RDKit-based
+2. **Molecule registry** (`src/linktothevast/molecules/`) — RDKit-based
    standardization, registration, and molecule linking.
-3. **Sequences and targets** (`src/bioactivity_linker/sequences/`) — BLAST
+3. **Sequences and targets** (`src/linktothevast/sequences/`) — BLAST
    comparison of all sequences, and target linking in
-   `src/bioactivity_linker/linking/target_links.py`.
-4. **Linking** (`src/bioactivity_linker/linking/`) — joins molecule links and
+   `src/linktothevast/linking/target_links.py`.
+4. **Linking** (`src/linktothevast/linking/`) — joins molecule links and
    target links to create entry links.
 
 See [`docs/architecture.md`](docs/architecture.md) for the data flow and
@@ -189,7 +189,7 @@ cp .env.example .env                 # then set POSTGRES_PASSWORD and the same p
 docker compose up -d                 # start (restarts automatically after reboots)
 docker compose ps                    # STATUS should become "healthy"
 uv run alembic upgrade head          # create schemas core and derived
-uv run bioactivity-linker db check   # connection, schemas, ChEMBL databases
+uv run linktothevast db check   # connection, schemas, ChEMBL databases
 ```
 
 Useful commands:
@@ -223,17 +223,17 @@ Things to know about the container:
 ## Downloading and loading data
 
 ```bash
-uv run bioactivity-linker download pdb      # CCD, SEQRES, ligand placements
-uv run bioactivity-linker load pdb          # into schema pdb_staging (--sqlite: pdb.sqlite)
-uv run bioactivity-linker download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
-uv run bioactivity-linker load chembl       # restore into database chembl_<version>
-uv run bioactivity-linker status            # what is downloaded and complete
+uv run linktothevast download pdb      # CCD, SEQRES, ligand placements
+uv run linktothevast load pdb          # into schema pdb_staging (--sqlite: pdb.sqlite)
+uv run linktothevast download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
+uv run linktothevast load chembl       # restore into database chembl_<version>
+uv run linktothevast status            # what is downloaded and complete
 uv run alembic upgrade head                 # create the core tables (once, and after updates)
-uv run bioactivity-linker build structure   # core.structure_* from pdb_staging (~1 min)
-uv run bioactivity-linker build activity    # core.activity_* from chembl_<version>
-uv run bioactivity-linker link molecules    # derived.molecule_links (D2)
-uv run bioactivity-linker link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
-uv run bioactivity-linker link targets      # derived.target_links (D3)
+uv run linktothevast build structure   # core.structure_* from pdb_staging (~1 min)
+uv run linktothevast build activity    # core.activity_* from chembl_<version>
+uv run linktothevast link molecules    # derived.molecule_links (D2)
+uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
+uv run linktothevast link targets      # derived.target_links (D3)
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -251,7 +251,7 @@ status of each part.
 PDB coordinate files are **not** downloaded. `load pdb` turns a PDB release
 into tables (`ccd_components`, `seqres`, `ligand_instances`,
 `ligand_chain_contacts`, …) in schema `pdb_staging`; see
-[`ingestion/README.md`](src/bioactivity_linker/ingestion/README.md) for the
+[`ingestion/README.md`](src/linktothevast/ingestion/README.md) for the
 table list and example queries. `load chembl` restores the ChEMBL dump
 with its data unchanged; the tables are moved into topic schemas (`molecule`,
 `target`, `assay`, `activity`, …), and one index that newer PostgreSQL
@@ -277,7 +277,7 @@ types `identical`, `parent`, `set_subset`, `stereo_different`, and `scaffold`
 tautomer, stereo-free, enumerated stereoisomers, scaffold; D13). Run it again
 after every build. Scaffold links are only made for Bemis–Murcko scaffolds with
 at least 7 heavy atoms (`--min-scaffold-atoms`), plus the sugar rings in
-[`resources/scaffold_allow_list.toml`](src/bioactivity_linker/resources/scaffold_allow_list.toml);
+[`resources/scaffold_allow_list.toml`](src/linktothevast/resources/scaffold_allow_list.toml);
 single small rings such as benzene would otherwise give over 90 % of all links. The search for the canonical tautomer is limited to 100
 tautomers by default; `build ... --max-tautomers N` raises it (slower, more
 robust for large molecules). Both sides must be built with the same limit.
@@ -315,22 +315,22 @@ docker compose exec postgres createdb -U linker linker_sample   # once
 export DATABASE_URL=postgresql+psycopg://linker:<password>@localhost:5432/linker_sample
 export CHEMBL_DATABASE_URL=postgresql+psycopg://linker:<password>@localhost:5432/postgres
 uv run alembic upgrade head                          # once, and after migrations
-uv run bioactivity-linker load pdb                   # once per PDB release (~4 min)
-uv run bioactivity-linker build structure --sample 10
-uv run bioactivity-linker build activity --sample 10
-uv run bioactivity-linker link molecules
-uv run bioactivity-linker link sequences
-uv run bioactivity-linker link targets
+uv run linktothevast load pdb                   # once per PDB release (~4 min)
+uv run linktothevast build structure --sample 10
+uv run linktothevast build activity --sample 10
+uv run linktothevast link molecules
+uv run linktothevast link sequences
+uv run linktothevast link targets
 ```
 
 `CHEMBL_DATABASE_URL` keeps ChEMBL on the shared `chembl_<version>` database.
 `build_info` records the sample, and `link molecules` refuses to link sides
 built from different samples. Every sample also contains the PDB entries and
 ChEMBL targets listed in
-[`resources/sample_extras.toml`](src/bioactivity_linker/resources/sample_extras.toml)
+[`resources/sample_extras.toml`](src/linktothevast/resources/sample_extras.toml)
 (currently 3QRJ and CHEMBL1862, D14); after editing it, rebuild both sides.
 
-Run `uv run bioactivity-linker --help` for all options.
+Run `uv run linktothevast --help` for all options.
 
 ### Running the CLI in Docker instead
 
@@ -370,7 +370,7 @@ docker compose run --rm --entrypoint alembic app upgrade head
 ├── docs/                         Architecture, data model, decisions
 ├── compose.yaml                  PostgreSQL server (Docker)
 ├── alembic.ini, migrations/      Alembic migrations for schemas core and derived
-├── src/bioactivity_linker/
+├── src/linktothevast/
 │   ├── cli.py                    Command-line interface
 │   ├── config.py                 Settings (DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL)
 │   ├── resources/                Unwanted-ligand list

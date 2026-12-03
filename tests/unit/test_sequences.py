@@ -6,9 +6,9 @@ import subprocess
 
 import pytest
 
-from bioactivity_linker.sequences import blast, btop
-from bioactivity_linker.sequences.fasta import clean_sequence, fasta_record, write_fasta
-from bioactivity_linker.sequences.rules import TargetRule
+from linktothevast.sequences import blast, btop
+from linktothevast.sequences.fasta import clean_sequence, fasta_record, write_fasta
+from linktothevast.sequences.rules import TargetRule
 
 SEQUENCE = "MKVLAAGIVGLNLGGKYSAQTR"
 

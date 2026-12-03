@@ -2,7 +2,7 @@
 
 import gzip
 
-from bioactivity_linker.ingestion.sources.pdb import ccd
+from linktothevast.ingestion.sources.pdb import ccd
 
 
 def test_iter_components_parses_real_blocks(fixtures_dir):

@@ -6,9 +6,9 @@ offline unit tests cannot.
 
 import pytest
 
-from bioactivity_linker.ingestion.http import make_client, request_with_retry
-from bioactivity_linker.ingestion.sources import chembl
-from bioactivity_linker.ingestion.sources.pdb import ccd, ligands, seqres
+from linktothevast.ingestion.http import make_client, request_with_retry
+from linktothevast.ingestion.sources import chembl
+from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres
 
 pytestmark = pytest.mark.network
 

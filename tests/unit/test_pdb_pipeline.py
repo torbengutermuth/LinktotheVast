@@ -6,8 +6,8 @@ import sqlite3
 import httpx
 import pytest
 
-from bioactivity_linker.ingestion.http import make_client
-from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
+from linktothevast.ingestion.http import make_client
+from linktothevast.ingestion.sources.pdb import download_pdb, load_pdb
 
 
 def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy):
@@ -102,7 +102,7 @@ def test_load_into_explicit_database_url(tmp_path, pdb_transport, no_sleep_polic
 def test_chains_missing_from_pdb_seqres_are_filled(tmp_path, pdb_transport, no_sleep_policy):
     import gzip
 
-    from bioactivity_linker.ingestion.sources.pdb import seqres as seqres_module
+    from linktothevast.ingestion.sources.pdb import seqres as seqres_module
 
     url = seqres_module.SEQRES_URL
     lines = gzip.decompress(pdb_transport.files[url]).decode().splitlines(keepends=True)

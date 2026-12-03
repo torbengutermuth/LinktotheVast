@@ -5,10 +5,10 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from bioactivity_linker.cli import app
-from bioactivity_linker.ingestion.http import RetryPolicy, make_client
-from bioactivity_linker.ingestion.sources import chembl
-from bioactivity_linker.ingestion.sources.pdb import download as pdb_download
+from linktothevast.cli import app
+from linktothevast.ingestion.http import RetryPolicy, make_client
+from linktothevast.ingestion.sources import chembl
+from linktothevast.ingestion.sources.pdb import download as pdb_download
 
 runner = CliRunner()
 
@@ -50,7 +50,7 @@ def test_pdb_download_exits_nonzero_when_incomplete(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(pdb_download, "make_client", lambda: make_client(transport=failing))
     monkeypatch.setattr(
-        "bioactivity_linker.ingestion.sources.pdb.ligands.GRAPHQL_RETRY",
+        "linktothevast.ingestion.sources.pdb.ligands.GRAPHQL_RETRY",
         RetryPolicy(attempts=1, sleep=lambda _s: None),
     )
     result = runner.invoke(
@@ -84,7 +84,7 @@ def test_load_pdb_needs_a_database(tmp_path):
 
 
 def test_load_pdb_uses_database_url_from_environment(tmp_path, monkeypatch):
-    from bioactivity_linker.ingestion.sources import pdb
+    from linktothevast.ingestion.sources import pdb
 
     (tmp_path / "pdb" / "r1").mkdir(parents=True)
     (tmp_path / "pdb" / "r1" / "manifest.json").write_text("{}")
@@ -176,9 +176,9 @@ def test_data_dir_defaults_to_environment(tmp_path, monkeypatch):
 
 def test_cli_defaults_match_the_modules():
     """The CLI duplicates some defaults so that `--help` needs no heavy imports."""
-    from bioactivity_linker import cli
-    from bioactivity_linker.molecules.scaffolds import DEFAULT_MIN_SCAFFOLD_ATOMS
-    from bioactivity_linker.sequences import rules, search
+    from linktothevast import cli
+    from linktothevast.molecules.scaffolds import DEFAULT_MIN_SCAFFOLD_ATOMS
+    from linktothevast.sequences import rules, search
 
     assert cli.DEFAULT_MIN_SCAFFOLD_ATOMS == DEFAULT_MIN_SCAFFOLD_ATOMS
     assert cli.DEFAULT_CHUNK_SIZE == search.DEFAULT_CHUNK_SIZE

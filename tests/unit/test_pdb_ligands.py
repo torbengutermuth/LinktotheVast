@@ -5,9 +5,9 @@ import json
 import httpx
 import pytest
 
-from bioactivity_linker.ingestion.base import Manifest
-from bioactivity_linker.ingestion.http import make_client
-from bioactivity_linker.ingestion.sources.pdb import ligands
+from linktothevast.ingestion.base import Manifest
+from linktothevast.ingestion.http import make_client
+from linktothevast.ingestion.sources.pdb import ligands
 
 
 @pytest.fixture
@@ -156,7 +156,7 @@ def test_download_ligands_limit_is_partial(tmp_path, graphql_entries, no_sleep_p
 
 
 def test_entry_rows_chain_sequences_match_pdb_seqres(graphql_entries, fixtures_dir):
-    from bioactivity_linker.ingestion.sources.pdb import seqres
+    from linktothevast.ingestion.sources.pdb import seqres
 
     expected = {
         (r["entry_id"], r["auth_asym_id"]): r

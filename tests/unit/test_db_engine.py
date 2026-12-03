@@ -2,8 +2,8 @@
 
 import pytest
 
-from bioactivity_linker.config import Settings
-from bioactivity_linker.db import (
+from linktothevast.config import Settings
+from linktothevast.db import (
     DatabaseNotConfiguredError,
     is_postgres,
     make_engine,
@@ -38,7 +38,7 @@ def test_require_url():
 
 
 def test_search_path_only_on_postgres(monkeypatch):
-    from bioactivity_linker.db import engine as engine_module
+    from linktothevast.db import engine as engine_module
 
     seen = []
     monkeypatch.setattr(engine_module, "create_engine", lambda url, **kw: seen.append(kw))

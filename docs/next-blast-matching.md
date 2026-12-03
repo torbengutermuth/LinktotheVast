@@ -28,10 +28,10 @@ Read [`decisions.md`](decisions.md) D3 and the new D15 next to this file.
 New commands:
 
 ```bash
-uv run bioactivity-linker link sequences [--threads N] [--chunk-size 2000] \
+uv run linktothevast link sequences [--threads N] [--chunk-size 2000] \
     [--evalue 1e-5] [--max-target-seqs 5000] [--max-hsps 10] \
     [--min-identity 70] [--min-coverage 50] [--reload-only]
-uv run bioactivity-linker link targets [--min-identity 90] [--min-coverage 70] \
+uv run linktothevast link targets [--min-identity 90] [--min-coverage 70] \
     [--max-evalue 1e-10]
 ```
 
@@ -101,17 +101,17 @@ DATABASE_URL=$SAMPLE_URL uv run alembic upgrade head
 
 # structure_chains is new, so the structure side has to be built again;
 # that empties derived.molecule_links, hence link molecules afterwards
-uv run bioactivity-linker build structure --sample 10 --database-url "$SAMPLE_URL"
-uv run bioactivity-linker link molecules   --database-url "$SAMPLE_URL"
-uv run bioactivity-linker link sequences   --database-url "$SAMPLE_URL" --threads 8
-uv run bioactivity-linker link targets     --database-url "$SAMPLE_URL"
+uv run linktothevast build structure --sample 10 --database-url "$SAMPLE_URL"
+uv run linktothevast link molecules   --database-url "$SAMPLE_URL"
+uv run linktothevast link sequences   --database-url "$SAMPLE_URL" --threads 8
+uv run linktothevast link targets     --database-url "$SAMPLE_URL"
 
 # then the full data
 uv run pytest -m postgres -k "migration or build"   # alembic check, model/migration match
-uv run bioactivity-linker build structure
-uv run bioactivity-linker link molecules
-uv run bioactivity-linker link sequences --threads 12
-uv run bioactivity-linker link targets
+uv run linktothevast build structure
+uv run linktothevast link molecules
+uv run linktothevast link sequences --threads 12
+uv run linktothevast link targets
 ```
 
 Order matters: `build structure|activity` → `link molecules` → `link sequences`

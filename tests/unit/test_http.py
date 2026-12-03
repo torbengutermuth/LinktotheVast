@@ -6,7 +6,7 @@ import os
 import httpx
 import pytest
 
-from bioactivity_linker.ingestion.http import (
+from linktothevast.ingestion.http import (
     ChecksumMismatchError,
     DownloadError,
     download_file,

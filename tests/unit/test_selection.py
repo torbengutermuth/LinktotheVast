@@ -2,15 +2,15 @@
 
 import pytest
 
-from bioactivity_linker.linking.selection import (
+from linktothevast.linking.selection import (
     OTHER_TYPE_RANK,
     allows_several_sequences,
     target_type_rank,
     target_type_ranks_sql,
 )
-from bioactivity_linker.sequences.merge import PairMatch
-from bioactivity_linker.sequences.sites import SiteResidue
-from bioactivity_linker.sequences.target_match import ChainPair, match_target
+from linktothevast.sequences.merge import PairMatch
+from linktothevast.sequences.sites import SiteResidue
+from linktothevast.sequences.target_match import ChainPair, match_target
 
 
 def test_complex_like_types_may_use_several_sequences():

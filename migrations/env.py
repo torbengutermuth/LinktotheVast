@@ -12,15 +12,15 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import pool
 
-from bioactivity_linker.config import get_settings
-from bioactivity_linker.db.engine import (
+from linktothevast.config import get_settings
+from linktothevast.db.engine import (
     CORE_SCHEMA,
     DERIVED_SCHEMA,
     is_postgres,
     make_engine,
     require_url,
 )
-from bioactivity_linker.db.models import Base
+from linktothevast.db.models import Base
 
 MANAGED_SCHEMAS = {CORE_SCHEMA, DERIVED_SCHEMA}
 

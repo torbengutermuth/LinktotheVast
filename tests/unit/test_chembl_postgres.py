@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from bioactivity_linker.ingestion.sources import chembl_postgres as cp
+from linktothevast.ingestion.sources import chembl_postgres as cp
 
 URL = "postgresql+psycopg://linker:pw@localhost:5432/linker"
 

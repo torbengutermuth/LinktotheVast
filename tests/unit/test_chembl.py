@@ -12,8 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from bioactivity_linker.ingestion.http import ChecksumMismatchError, make_client
-from bioactivity_linker.ingestion.sources import chembl
+from linktothevast.ingestion.http import ChecksumMismatchError, make_client
+from linktothevast.ingestion.sources import chembl
 
 VERSION = "99"
 

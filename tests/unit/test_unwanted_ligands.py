@@ -8,7 +8,7 @@ STATUSES = {"exclude", "review", "not_in_ccd"}
 
 
 def _rows() -> list[dict[str, str]]:
-    path = files("bioactivity_linker").joinpath("resources/unwanted_ligands.csv")
+    path = files("linktothevast").joinpath("resources/unwanted_ligands.csv")
     with path.open(newline="") as fh:
         reader = csv.DictReader(fh)
         assert reader.fieldnames == EXPECTED_COLUMNS

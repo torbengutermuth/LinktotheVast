@@ -4,7 +4,7 @@ Guidance for Claude Code when working in this repository.
 
 ## What this is
 
-`bioactivity-linker` links **activity entries** (ChEMBL, BindingDB, PDBbind) to
+LinktotheVast (package and CLI `linktothevast`) links **activity entries** (ChEMBL, BindingDB, PDBbind) to
 **structure entries** (PDB, PDBbind). A pair is linked only when their
 molecules are linked (RDKit-based registry: `identical` / `parent` /
 `set_subset` / `stereo_different` / `scaffold`) **and** their targets are linked
@@ -39,20 +39,20 @@ uv run pytest tests/unit/test_http.py::test_name   # single test
 uv run ruff format .                     # format (ruff formatter, line length 100)
 uv run ruff check .                      # lint (E, F, I, UP)
 
-uv run bioactivity-linker download pdb [--limit N] [--part ccd|seqres|ligands]
-uv run bioactivity-linker load pdb [--release R] [--database-url URL | --sqlite]
-uv run bioactivity-linker download chembl [--version N] [--format postgresql|sqlite]
-uv run bioactivity-linker load chembl [--version N] [--runner auto|docker|local] [--replace]
-uv run bioactivity-linker db check
-uv run bioactivity-linker status
-uv run bioactivity-linker build structure [--workers N]   # core.structure_* from pdb_staging
-uv run bioactivity-linker build activity [--version N]    # core.activity_* from chembl_<v>
-uv run bioactivity-linker build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
-uv run bioactivity-linker build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
-uv run bioactivity-linker link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
-uv run bioactivity-linker link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
-uv run bioactivity-linker link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
-uv run bioactivity-linker link entries                    # derived.entry_links + entry_link_details (D4)
+uv run linktothevast download pdb [--limit N] [--part ccd|seqres|ligands]
+uv run linktothevast load pdb [--release R] [--database-url URL | --sqlite]
+uv run linktothevast download chembl [--version N] [--format postgresql|sqlite]
+uv run linktothevast load chembl [--version N] [--runner auto|docker|local] [--replace]
+uv run linktothevast db check
+uv run linktothevast status
+uv run linktothevast build structure [--workers N]   # core.structure_* from pdb_staging
+uv run linktothevast build activity [--version N]    # core.activity_* from chembl_<v>
+uv run linktothevast build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
+uv run linktothevast build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
+uv run linktothevast link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
+uv run linktothevast link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
+uv run linktothevast link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
+uv run linktothevast link entries                    # derived.entry_links + entry_link_details (D4)
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -86,9 +86,9 @@ docs alongside code):
   the project owner; don't silently change them.
 - `docs/architecture.md`: storage layers (raw → staging → core → derived), component boundaries
 - `docs/data-model.md`: proposed PostgreSQL schema for `core`/`derived` (not implemented)
-- `src/bioactivity_linker/ingestion/README.md`: PDB/ChEMBL download and load details, `pdb_staging` table list, chain-ID conventions
-- `src/bioactivity_linker/db/README.md`: database/schema layout, migrations workflow
-- `src/bioactivity_linker/resources/README.md`: unwanted-ligand CSV columns and `status` semantics
+- `src/linktothevast/ingestion/README.md`: PDB/ChEMBL download and load details, `pdb_staging` table list, chain-ID conventions
+- `src/linktothevast/db/README.md`: database/schema layout, migrations workflow
+- `src/linktothevast/resources/README.md`: unwanted-ligand CSV columns and `status` semantics
 - `tests/README.md`: test layout and fixture refresh
 
 ## Architecture (implemented parts)

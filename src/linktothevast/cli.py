@@ -1,0 +1,612 @@
+"""Command-line entry point."""
+
+from __future__ import annotations
+
+import json
+import logging
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from linktothevast.config import get_settings
+
+app = typer.Typer(
+    name="linktothevast",
+    help="Prepare and link bioactivity and structure data.",
+    no_args_is_help=True,
+)
+download_app = typer.Typer(help="Download source data into DATA_DIR.", no_args_is_help=True)
+load_app = typer.Typer(help="Build queryable tables from downloaded data.", no_args_is_help=True)
+db_app = typer.Typer(help="Inspect the PostgreSQL databases.", no_args_is_help=True)
+build_app = typer.Typer(
+    help="Build the structure and activity tables of schema core.", no_args_is_help=True
+)
+app.add_typer(download_app, name="download")
+app.add_typer(load_app, name="load")
+link_app = typer.Typer(
+    help="Link structure and activity data (schema derived).", no_args_is_help=True
+)
+app.add_typer(build_app, name="build")
+app.add_typer(link_app, name="link")
+app.add_typer(db_app, name="db")
+
+
+class PdbPart(StrEnum):
+    ccd = "ccd"
+    seqres = "seqres"
+    ligands = "ligands"
+
+
+DataDir = Annotated[
+    Path | None,
+    typer.Option(help="Data directory (default: DATA_DIR from the environment or .env)."),
+]
+
+
+@app.callback()
+def main(
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
+) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.DEBUG if verbose else logging.WARNING)
+
+
+def _data_dir(value: Path | None) -> Path:
+    return value if value is not None else get_settings().data_dir
+
+
+@download_app.command("pdb")
+def download_pdb_command(
+    data_dir: DataDir = None,
+    release: Annotated[
+        str | None,
+        typer.Option(
+            help="Release label; default resumes the latest incomplete release "
+            "or starts one named after today's UTC date."
+        ),
+    ] = None,
+    part: Annotated[
+        list[PdbPart] | None, typer.Option(help="Download only these parts (repeatable).")
+    ] = None,
+    batch_size: Annotated[int, typer.Option(min=1, help="Entries per GraphQL request.")] = 100,
+    workers: Annotated[int, typer.Option(min=1, help="Parallel GraphQL requests.")] = 4,
+    limit: Annotated[
+        int | None, typer.Option(min=1, help="Only the first N entries (for testing).")
+    ] = None,
+    progress: Annotated[bool, typer.Option(help="Show progress bars.")] = True,
+) -> None:
+    """Download the CCD, all SEQRES sequences, and ligand placements (no coordinate files)."""
+    from linktothevast.ingestion.sources.pdb import PARTS, download_pdb
+
+    parts = [p.value for p in part] if part else list(PARTS)
+    result = download_pdb(
+        _data_dir(data_dir),
+        release=release,
+        parts=parts,
+        batch_size=batch_size,
+        workers=workers,
+        limit=limit,
+        progress=progress,
+    )
+    typer.echo(f"PDB release {result.release} in {result.directory}")
+    for name, status in result.parts.items():
+        typer.echo(f"  {name}: {status}")
+    if result.ligands and result.ligands.failed_ids:
+        typer.echo(f"  {len(result.ligands.failed_ids)} entries failed; re-run to retry them")
+    if any(status not in {"complete", "partial"} for status in result.parts.values()):
+        raise typer.Exit(1)
+
+
+class ChemblFormat(StrEnum):
+    postgresql = "postgresql"
+    sqlite = "sqlite"
+
+
+class RestoreRunner(StrEnum):
+    auto = "auto"
+    docker = "docker"
+    local = "local"
+
+
+DatabaseUrl = Annotated[
+    str | None,
+    typer.Option(help="SQLAlchemy URL (default: DATABASE_URL from the environment or .env)."),
+]
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(message, err=True)
+    return typer.Exit(1)
+
+
+def _database_url(value: str | None) -> str:
+    from linktothevast.db import DatabaseNotConfiguredError, require_url
+
+    try:
+        return require_url(value or get_settings().database_url)
+    except DatabaseNotConfiguredError as exc:
+        raise _fail(str(exc)) from None
+
+
+@download_app.command("chembl")
+def download_chembl_command(
+    data_dir: DataDir = None,
+    version: Annotated[str | None, typer.Option(help="ChEMBL version (default: latest).")] = None,
+    fmt: Annotated[
+        ChemblFormat,
+        typer.Option(
+            "--format", help="postgresql: dump for `load chembl`; sqlite: ready-to-query file."
+        ),
+    ] = ChemblFormat.postgresql,
+    keep_archive: Annotated[bool, typer.Option(help="Keep the .tar.gz after extraction.")] = False,
+    progress: Annotated[bool, typer.Option(help="Show progress bars.")] = True,
+) -> None:
+    """Download a ChEMBL release (PostgreSQL dump or SQLite), checksum-verified."""
+    from linktothevast.ingestion.sources import chembl
+
+    if fmt is ChemblFormat.postgresql:
+        dump = chembl.download_chembl_dump(
+            _data_dir(data_dir), version, keep_archive=keep_archive, progress=progress
+        )
+        typer.echo(f"ChEMBL {dump.version}: {dump.dump}")
+        return
+    release = chembl.download_chembl(
+        _data_dir(data_dir), version, keep_archive=keep_archive, progress=progress
+    )
+    typer.echo(f"ChEMBL {release.version}: {release.database}")
+
+
+@load_app.command("pdb")
+def load_pdb_command(
+    data_dir: DataDir = None,
+    release: Annotated[
+        str | None, typer.Option(help="Release label (default: latest downloaded).")
+    ] = None,
+    database_url: DatabaseUrl = None,
+    sqlite: Annotated[
+        bool, typer.Option("--sqlite", help="Build pdb.sqlite in the release instead.")
+    ] = False,
+) -> None:
+    """Parse a downloaded PDB release into schema pdb_staging (or pdb.sqlite)."""
+    from linktothevast.ingestion.sources.pdb import load_pdb
+
+    if sqlite and database_url:
+        raise _fail("--sqlite and --database-url exclude each other")
+    url = None if sqlite else _database_url(database_url)
+    source_dir = _data_dir(data_dir) / "pdb"
+    if release is None:
+        releases = sorted(p.name for p in source_dir.glob("*") if (p / "manifest.json").exists())
+        if not releases:
+            raise _fail(f"No PDB release found in {source_dir}")
+        release = releases[-1]
+    location, counts = load_pdb(source_dir / release, database_url=url)
+    typer.echo(f"Loaded PDB release {release} into {location}")
+    for table, count in counts.items():
+        typer.echo(f"  {table}: {count}")
+
+
+@load_app.command("chembl")
+def load_chembl_command(
+    data_dir: DataDir = None,
+    version: Annotated[
+        str | None, typer.Option(help="ChEMBL version (default: latest downloaded dump).")
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option(
+            help="Server URL; the database name is replaced by chembl_<version> "
+            "(default: CHEMBL_DATABASE_URL, else DATABASE_URL)."
+        ),
+    ] = None,
+    jobs: Annotated[int, typer.Option(min=1, help="Parallel pg_restore jobs.")] = 4,
+    runner: Annotated[
+        RestoreRunner,
+        typer.Option(help="Where pg_restore runs: in the compose service, or on this host."),
+    ] = RestoreRunner.auto,
+    replace: Annotated[
+        bool, typer.Option(help="Replace an existing chembl_<version> database.")
+    ] = False,
+) -> None:
+    """Restore a downloaded ChEMBL dump into its own database, chembl_<version>."""
+    from linktothevast.ingestion.sources.chembl_postgres import (
+        ChemblRestoreError,
+        restore_chembl,
+    )
+
+    root = _data_dir(data_dir)
+    url = _database_url(database_url or get_settings().chembl_server_url)
+    if version is None:
+        found = [p.parent.name for p in (root / "chembl").glob("*/chembl_*_postgresql.dmp")]
+        if not found:
+            raise _fail(f"No ChEMBL dump in {root / 'chembl'}; run `download chembl` first")
+        version = max(found, key=lambda v: [int(x) for x in v.split(".") if x.isdigit()])
+    try:
+        result = restore_chembl(root, version, url, jobs=jobs, runner=runner.value, replace=replace)
+    except ChemblRestoreError as exc:
+        raise _fail(str(exc)) from None
+    verb = "already restored as" if result.skipped else "restored as"
+    typer.echo(f"ChEMBL {result.version} {verb} database {result.database} on {result.server}")
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+
+
+Sample = Annotated[
+    int | None,
+    typer.Option(
+        min=2,
+        help="Build only 1/N of the molecules (bucket rule, decision D14), for fast "
+        "iteration; use a separate database such as linker_sample.",
+    ),
+]
+
+Workers = Annotated[
+    int | None,
+    typer.Option(min=1, help="Processes for molecule standardization (default: CPUs - 2)."),
+]
+
+MaxTautomers = Annotated[
+    int | None,
+    typer.Option(
+        min=1,
+        help="Limit of the tautomer enumeration behind the canonical tautomer (RDKit "
+        "MaxTautomers and MaxTransforms; default 100). Larger is slower but more "
+        "robust for large molecules; link only sides built with the same limit.",
+    ),
+]
+
+
+#: Defaults of `link sequences` and `link molecules`, duplicated here so `--help`
+#: needs no heavy imports (tests/unit/test_cli.py checks they agree).
+DEFAULT_MIN_SCAFFOLD_ATOMS = 7
+DEFAULT_CHUNK_SIZE = 2_000
+STORE_MIN_IDENTITY = 70.0
+STORE_MIN_COVERAGE = 50.0
+
+
+def _default_threads() -> int:
+    import os
+
+    return max(1, (os.cpu_count() or 2) - 2)
+
+
+def _version_key(version: str) -> list[int]:
+    return [int(x) for x in version.split(".") if x.isdigit()]
+
+
+def _print_build(result: object) -> None:
+    from linktothevast.ingestion.entries import BuildResult
+
+    assert isinstance(result, BuildResult)
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+    typer.echo(
+        f"Molecules merged by InChIKey: {result.duplicate_inchikeys} InChIKeys shared by "
+        f"{result.duplicate_inchikeys + result.merged_molecules} source molecules"
+        + (
+            f" ({result.inchikey_collisions} with different InChIs)"
+            if result.inchikey_collisions
+            else ""
+        )
+    )
+    for inchikey, sources in result.duplicate_examples:
+        typer.echo(f"  {inchikey}: {sources}")
+    if result.duplicate_inchikeys > len(result.duplicate_examples):
+        typer.echo("  ...")
+    typer.echo(f"Not standardized: {result.standardization_failures} source molecules")
+    typer.echo(f"Representations incomplete: {result.representation_failures} parts or molecules")
+    typer.echo(
+        f"Excluded parts: {result.counterion_parts} counter-ions/solvents, "
+        f"{result.unwanted_parts} unwanted ligands; "
+        f"{result.excluded_molecules} source molecules without a linkable part left out"
+    )
+    for name, path in result.reports.items():
+        typer.echo(f"  report {name}: {path}")
+
+
+@build_app.command("structure")
+def build_structure_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    workers: Workers = None,
+    sample: Sample = None,
+    max_tautomers: MaxTautomers = None,
+) -> None:
+    """Rebuild core.structure_* from schema pdb_staging (run `load pdb` first)."""
+    from linktothevast.ingestion.entries import CoreTablesMissingError
+    from linktothevast.ingestion.sources.pdb.entries import build_structure
+
+    url = _database_url(database_url)
+    try:
+        result = build_structure(
+            url,
+            _data_dir(data_dir),
+            workers=workers,
+            sample=sample,
+            max_tautomers=max_tautomers,
+        )
+    except CoreTablesMissingError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo("Built the structure tables:")
+    _print_build(result)
+
+
+@build_app.command("activity")
+def build_activity_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    version: Annotated[
+        str | None, typer.Option(help="ChEMBL version (default: latest restored).")
+    ] = None,
+    chembl_database_url: Annotated[
+        str | None,
+        typer.Option(
+            help="ChEMBL server URL; the database name is replaced by chembl_<version> "
+            "(default: CHEMBL_DATABASE_URL, else DATABASE_URL)."
+        ),
+    ] = None,
+    workers: Workers = None,
+    sample: Sample = None,
+    max_tautomers: MaxTautomers = None,
+) -> None:
+    """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first)."""
+    from linktothevast.db import with_database
+    from linktothevast.ingestion.entries import CoreTablesMissingError
+    from linktothevast.ingestion.sources.chembl import database_name
+    from linktothevast.ingestion.sources.chembl_entries import build_activity
+
+    root = _data_dir(data_dir)
+    url = _database_url(database_url)
+    server = _database_url(chembl_database_url or get_settings().chembl_server_url)
+    if version is None:
+        restored = [
+            path.parent.name
+            for path in (root / "chembl").glob("*/manifest.json")
+            if json.loads(path.read_text(encoding="utf-8"))
+            .get("items", {})
+            .get("postgres", {})
+            .get("status")
+            == "complete"
+        ]
+        if not restored:
+            raise _fail("No restored ChEMBL release found; run `load chembl` first")
+        version = max(restored, key=_version_key)
+    chembl_url = with_database(server, database_name(version))
+    try:
+        result = build_activity(
+            url, chembl_url, root, workers=workers, sample=sample, max_tautomers=max_tautomers
+        )
+    except CoreTablesMissingError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Built the activity tables from ChEMBL {version}:")
+    _print_build(result)
+
+
+@link_app.command("molecules")
+def link_molecules_command(
+    database_url: DatabaseUrl = None,
+    min_scaffold_atoms: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Scaffold links only for Bemis-Murcko scaffolds with at least this many "
+            "heavy atoms, or on resources/scaffold_allow_list.toml (sugar rings); 0 links all.",
+        ),
+    ] = DEFAULT_MIN_SCAFFOLD_ATOMS,
+) -> None:
+    """Rebuild derived.molecule_links (run both builds first)."""
+    from linktothevast.linking.molecule_links import LinkError, link_molecules
+    from linktothevast.molecules.scaffolds import ScaffoldRule
+
+    try:
+        result = link_molecules(
+            _database_url(database_url), scaffold_rule=ScaffoldRule.load(min_scaffold_atoms)
+        )
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    tautomers = f", max {result.max_tautomers} tautomers" if result.max_tautomers else ""
+    typer.echo(f"Linked molecules ({result.sample}{tautomers}):")
+    for name, count in result.counts.items():
+        typer.echo(f"  {name}: {count}")
+    typer.echo(
+        f"Scaffolds on both sides: {result.n_shared_scaffolds}, linked: "
+        f"{result.n_linked_scaffolds} (>= {result.min_scaffold_atoms} heavy atoms or allow-listed)"
+    )
+
+
+@link_app.command("entries")
+def link_entries_command(database_url: DatabaseUrl = None) -> None:
+    """Rebuild derived.entry_links and entry_link_details (run the other link steps first)."""
+    from linktothevast.linking.entry_links import LinkError, link_entries
+
+    try:
+        result = link_entries(_database_url(database_url))
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Linked entries ({result.sample}):")
+    typer.echo(f"  ligand copies with a molecule link: {result.n_instances}")
+    typer.echo(
+        f"  (copy, activity target) with a touched, linked chain: {result.n_sites} "
+        f"({result.n_sites_with_mutation} with a binding-site mutation)"
+    )
+    typer.echo(
+        f"  entry links: {result.n_links} ({result.n_links_with_mutation} with a "
+        "binding-site mutation)"
+    )
+    for name, count in result.by_type.items():
+        typer.echo(f"    {name}: {count}")
+    typer.echo(
+        f"  best links: {result.n_best_links} for {result.n_copies_linked} ligand copies "
+        f"({result.n_copies_with_tie} with several equally good targets)"
+    )
+    for name, seconds in result.seconds.items():
+        typer.echo(f"  {name}: {seconds:.0f} s")
+
+
+@link_app.command("sequences")
+def link_sequences_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    threads: Annotated[
+        int | None, typer.Option(min=1, help="blastp threads (default: CPUs - 2).")
+    ] = None,
+    chunk_size: Annotated[
+        int, typer.Option(min=1, help="Query sequences per blastp call.")
+    ] = DEFAULT_CHUNK_SIZE,
+    evalue: Annotated[
+        float, typer.Option(help="Search E-value; looser than the linking threshold.")
+    ] = 1e-5,
+    max_target_seqs: Annotated[
+        int, typer.Option(min=1, help="Activity sequences kept per structure sequence.")
+    ] = 5000,
+    max_hsps: Annotated[int, typer.Option(min=1, help="Alignments kept per sequence pair.")] = 10,
+    min_identity: Annotated[
+        float, typer.Option(help="Store only hits with at least this percent identity.")
+    ] = STORE_MIN_IDENTITY,
+    min_coverage: Annotated[
+        float,
+        typer.Option(help="Store only hits covering this percent of the shorter sequence."),
+    ] = STORE_MIN_COVERAGE,
+    reload_only: Annotated[
+        bool,
+        typer.Option(
+            "--reload-only",
+            help="Do not run BLAST; load the hit files of the matching run again "
+            "(after a rebuild of core).",
+        ),
+    ] = False,
+) -> None:
+    """BLAST all structure sequences against all activity sequences (D3; needs BLAST+)."""
+    from linktothevast.linking.sides import LinkError
+    from linktothevast.sequences.blast import BlastNotInstalledError, BlastParams
+    from linktothevast.sequences.search import BlastRunError, search_sequences
+
+    params = BlastParams(
+        evalue=evalue,
+        max_target_seqs=max_target_seqs,
+        max_hsps=max_hsps,
+        threads=threads or _default_threads(),
+    )
+    try:
+        result = search_sequences(
+            _database_url(database_url),
+            _data_dir(data_dir),
+            params=params,
+            chunk_size=chunk_size,
+            min_identity=min_identity,
+            min_coverage=min_coverage,
+            reload_only=reload_only,
+        )
+    except (LinkError, BlastNotInstalledError, BlastRunError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        f"Compared {result.n_structure_sequences} structure with "
+        f"{result.n_activity_sequences} activity sequences "
+        f"(BLAST+ {result.blast_version}, {result.sample}):"
+    )
+    typer.echo(f"  run directory: {result.directory}")
+    typer.echo(f"  chunks: {result.n_chunks} ({result.n_chunks_searched} searched now)")
+    typer.echo(f"  hits read: {result.n_hits}")
+    typer.echo(f"  sequence_alignments: {result.n_alignments}")
+    typer.echo(
+        f"  sequence_matches: {result.n_matches} ({result.n_linked_matches} pass the identity rule)"
+    )
+    for step, seconds in result.seconds.items():
+        typer.echo(f"  {step}: {seconds:.0f} s")
+
+
+@link_app.command("targets")
+def link_targets_command(
+    database_url: DatabaseUrl = None,
+    min_identity: Annotated[float, typer.Option(help="Percent identity of the best HSP.")] = 90.0,
+    min_coverage: Annotated[
+        float, typer.Option(help="Percent of the shorter sequence the alignment must cover.")
+    ] = 70.0,
+    max_evalue: Annotated[float, typer.Option(help="Largest E-value that still links.")] = 1e-10,
+) -> None:
+    """Rebuild derived.target_links from the stored alignments (run `link sequences` first)."""
+    from linktothevast.linking.sides import LinkError
+    from linktothevast.linking.target_links import link_targets
+    from linktothevast.sequences.rules import TargetRule
+
+    rule = TargetRule(min_identity=min_identity, min_coverage=min_coverage, max_evalue=max_evalue)
+    try:
+        result = link_targets(_database_url(database_url), rule=rule)
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        f"Linked targets ({result.sample}, identity >= {rule.min_identity} %, coverage >= "
+        f"{rule.min_coverage} % of the shorter sequence, E <= {rule.max_evalue:g}):"
+    )
+    typer.echo(f"  linked sequence pairs: {result.n_linked_sequence_pairs}")
+    typer.echo(f"  target_links: {result.n_target_links}")
+    typer.echo(
+        f"  structure targets linked: {result.n_linked_structure_targets}"
+        f" of {result.n_structure_targets}"
+    )
+    typer.echo(
+        f"  activity targets linked: {result.n_linked_activity_targets}"
+        f" of {result.n_activity_targets}"
+    )
+    for step, seconds in result.seconds.items():
+        typer.echo(f"  {step}: {seconds:.0f} s")
+
+
+@db_app.command("check")
+def db_check_command(database_url: DatabaseUrl = None) -> None:
+    """Connect to the linker database and show its schemas and ChEMBL databases."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    from linktothevast.db import make_engine, redact
+
+    url = _database_url(database_url)
+    engine = make_engine(url)
+    try:
+        with engine.connect() as conn:
+            version = conn.execute(text("SHOW server_version")).scalar_one()
+            schemas = conn.execute(
+                text(
+                    "SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' "
+                    "AND nspname <> 'information_schema' ORDER BY 1"
+                )
+            ).scalars()
+            schemas = list(schemas)
+            chembl = conn.execute(
+                text("SELECT datname FROM pg_database WHERE datname LIKE 'chembl\\_%' ORDER BY 1")
+            ).scalars()
+            chembl = list(chembl)
+            revision = None
+            if conn.execute(text("SELECT to_regclass('public.alembic_version')")).scalar():
+                revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    except OperationalError as exc:
+        raise _fail(
+            f"Cannot connect to {redact(url)}: {exc.orig}\n"
+            "Is the server running? Try `docker compose ps` / `docker compose up -d`."
+        ) from None
+    finally:
+        engine.dispose()
+    typer.echo(f"Connected to {redact(url)} (PostgreSQL {version})")
+    typer.echo(f"  schemas: {', '.join(schemas) or '-'}")
+    typer.echo(f"  migrations: {revision or 'none applied (run `uv run alembic upgrade head`)'}")
+    typer.echo(f"  ChEMBL databases: {', '.join(chembl) or '-'}")
+
+
+@app.command()
+def status(data_dir: DataDir = None) -> None:
+    """Show the state of all downloaded releases."""
+    root = _data_dir(data_dir)
+    manifests = sorted(root.glob("*/*/manifest.json"))
+    if not manifests:
+        typer.echo(f"No downloads in {root}")
+        return
+    for path in manifests:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        state = "complete" if data.get("complete") else "incomplete"
+        typer.echo(f"{data['source']} {data['release']}: {state}")
+        for name, item in sorted(data.get("items", {}).items()):
+            typer.echo(f"  {name}: {item.get('status')}")

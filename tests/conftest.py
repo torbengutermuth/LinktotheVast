@@ -15,9 +15,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from bioactivity_linker.config import Settings
-from bioactivity_linker.ingestion.http import RetryPolicy
-from bioactivity_linker.ingestion.sources.pdb import ccd, ligands, seqres
+from linktothevast.config import Settings
+from linktothevast.ingestion.http import RetryPolicy
+from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -45,7 +45,7 @@ def make_pg_database() -> Iterator[Callable[[], str]]:
     from sqlalchemy import text
     from sqlalchemy.exc import OperationalError
 
-    from bioactivity_linker.db.engine import admin_engine, quote_ident, with_database
+    from linktothevast.db.engine import admin_engine, quote_ident, with_database
 
     if not REAL_DATABASE_URL:
         pytest.skip("DATABASE_URL is not set")

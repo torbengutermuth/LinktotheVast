@@ -2,7 +2,7 @@
 
 import pytest
 
-from bioactivity_linker.ingestion.sources.pdb import seqres
+from linktothevast.ingestion.sources.pdb import seqres
 
 
 def test_iter_seqres_real_records(fixtures_dir):

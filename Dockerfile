@@ -1,4 +1,4 @@
-# The bioactivity-linker CLI in a container, next to the database from compose.yaml.
+# The LinktotheVast CLI (`linktothevast`) in a container, next to the database from compose.yaml.
 #
 #   docker compose build app
 #   docker compose run --rm app status
@@ -62,5 +62,5 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     DATA_DIR=/data \
     HOME=/tmp
 
-ENTRYPOINT ["bioactivity-linker"]
+ENTRYPOINT ["linktothevast"]
 CMD ["--help"]

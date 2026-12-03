@@ -1,7 +1,7 @@
 """Reference keys for excluded parts (D12)."""
 
-from bioactivity_linker.molecules.counterions import counterion_keys, unwanted_keys
-from bioactivity_linker.molecules.standardize import from_smiles
+from linktothevast.molecules.counterions import counterion_keys, unwanted_keys
+from linktothevast.molecules.standardize import from_smiles
 
 
 def _block(smiles: str) -> str:

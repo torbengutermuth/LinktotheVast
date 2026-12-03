@@ -3,13 +3,13 @@
 import pytest
 from rdkit import Chem
 
-from bioactivity_linker.ingestion.entries import standardize_all
-from bioactivity_linker.molecules.representations import (
+from linktothevast.ingestion.entries import standardize_all
+from linktothevast.molecules.representations import (
     DEFAULT_MAX_TAUTOMERS,
     max_tautomers,
     set_max_tautomers,
 )
-from bioactivity_linker.molecules.standardize import SMILES, from_molblock, from_smiles
+from linktothevast.molecules.standardize import SMILES, from_molblock, from_smiles
 
 IBUPROFEN = "CC(C)Cc1ccc([C@H](C)C(=O)O)cc1"
 IBUPROFEN_KEY = "HEFNNWSXXWATRW-JTQLQIEISA-N"

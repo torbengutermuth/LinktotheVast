@@ -92,7 +92,7 @@ How the types combine and are computed:
   `derived.run_info` records the cutoff and the allow-list. The rule is
   applied at link time to the scaffolds on both sides
   (`molecules/scaffolds.py`), so changing it needs no rebuild.
-- **Implementation:** `bioactivity-linker link molecules`
+- **Implementation:** `linktothevast link molecules`
   (`linking/molecule_links.py`) runs one SQL statement per type, most
   specific first, into `derived.molecule_links` with `ON CONFLICT DO NOTHING`.
 
@@ -212,9 +212,9 @@ are linked **and** their targets are linked. Each entry link records:
 ### D5. Unwanted ligands: Accepted [Q4]
 
 Ligand codes on the unwanted list don't create structure entries. The list is
-[`src/bioactivity_linker/resources/unwanted_ligands.csv`](../src/bioactivity_linker/resources/unwanted_ligands.csv),
+[`src/linktothevast/resources/unwanted_ligands.csv`](../src/linktothevast/resources/unwanted_ligands.csv),
 started from the ActivityFinder supporting information. Its
-[README](../src/bioactivity_linker/resources/README.md) gives the source and
+[README](../src/linktothevast/resources/README.md) gives the source and
 explains the status values. Codes with status `review` are **not** excluded
 until they have been decided (Q10).
 
@@ -229,11 +229,11 @@ until they have been decided (Q10).
 PostgreSQL 18 runs locally in Docker (`compose.yaml`). Data is split as follows:
 
 - **`linker` database**: everything that is joined in SQL, in schemas:
-  - `pdb_staging`: built by `bioactivity-linker load pdb`;
+  - `pdb_staging`: built by `linktothevast load pdb`;
   - `core` and `derived`: managed by Alembic (`migrations/`);
   - later staging schemas (e.g. `bindingdb_staging`) follow the same pattern.
 - **`chembl_<version>` databases**: one per ChEMBL release, restored with
-  unchanged data from EBI's PostgreSQL dump by `bioactivity-linker load chembl`, except that
+  unchanged data from EBI's PostgreSQL dump by `linktothevast load chembl`, except that
   B-tree indexes too large for PostgreSQL 12+ (ChEMBL 37: `idx_assays_desc`)
   are rebuilt as hash indexes, and that the tables are moved from `public`
   into topic schemas (`molecule`, `target`, `assay`, `activity`, `drug`,
@@ -322,7 +322,7 @@ H-count details next to the metal.
 
 Every molecule (both sides) gets further representations, computed during
 `build structure|activity` from the same standardized molfile its InChI comes
-from ([`molecules/representations.py`](../src/bioactivity_linker/molecules/representations.py)):
+from ([`molecules/representations.py`](../src/linktothevast/molecules/representations.py)):
 
 - **Mixture annotation:** the molecule is split into its disconnected
   fragments; `is_mixture`, `n_fragments`, `n_parts`, and `n_organic_parts` are
@@ -352,7 +352,7 @@ molecule; they are reported in `DATA_DIR/builds/<side>/representation_failures.c
 ### D12. Counter-ions and unwanted ligands in parts: Accepted (2026-12-01)
 
 Parts that are not the molecule of interest are flagged and excluded from all
-further processing ([`molecules/counterions.py`](../src/bioactivity_linker/molecules/counterions.py),
+further processing ([`molecules/counterions.py`](../src/linktothevast/molecules/counterions.py),
 flags set during the build):
 
 - **`is_counterion`:** the part is on `chembl_structure_pipeline`'s salt or
@@ -376,7 +376,7 @@ flags set during the build):
 ### D13. Representations for molecule linking: Accepted (2026-12-01)
 
 So that every link type of D2 is a string comparison in the database, the
-builds add ([`molecules/representations.py`](../src/bioactivity_linker/molecules/representations.py)):
+builds add ([`molecules/representations.py`](../src/linktothevast/molecules/representations.py)):
 
 - **Canonical tautomer:** all SMILES (molecule, parts, stereo-free, stereoisomers,
   scaffold) are written from RDKit's canonical tautomer, not the tautomer as
@@ -426,7 +426,7 @@ extras, as with different samples.
 
 ### D15. How the BLAST comparison is run: Proposed (2026-12-02)
 
-Implementation of D3 (`sequences/`, `bioactivity-linker link sequences` and
+Implementation of D3 (`sequences/`, `linktothevast link sequences` and
 `link targets`; the run book and the risks are in
 [`next-blast-matching.md`](next-blast-matching.md)). Verified on the 1/10
 sample and run on the full data on 2026-12-03.

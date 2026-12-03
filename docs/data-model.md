@@ -4,13 +4,13 @@ The PostgreSQL schema of the `linker` database. It implements the linking
 model in the [README](../README.md#linking-model) and depends on
 [`decisions.md`](decisions.md). Staging schemas (`pdb_staging`) and the ChEMBL
 databases are described in the
-[ingestion README](../src/bioactivity_linker/ingestion/README.md).
+[ingestion README](../src/linktothevast/ingestion/README.md).
 
 ## `core` (implemented)
 
-Defined in [`db/models.py`](../src/bioactivity_linker/db/models.py), created
+Defined in [`db/models.py`](../src/linktothevast/db/models.py), created
 by Alembic (`migrations/versions/0002_*` to `0006_*`), and filled by
-`bioactivity-linker build structure` and `build activity`. Each command
+`linktothevast build structure` and `build activity`. Each command
 rebuilds its side completely in one transaction, so the generated keys are
 only stable within one build.
 
@@ -50,7 +50,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   / `activity_molecule_id`, `inchi`, `inchikey` (unique). The standard InChI of the standardized structure:
   `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
   CCD component's stereo SMILES, **without** splitting salts or mixtures
-  ([`molecules/standardize.py`](../src/bioactivity_linker/molecules/standardize.py)).
+  ([`molecules/standardize.py`](../src/linktothevast/molecules/standardize.py)).
   Also (D11): `smiles` (canonical CXSMILES with enhanced stereo from the
   molfile's chiral flag), and the mixture annotation `is_mixture`,
   `n_fragments`, `n_parts`, `n_organic_parts`.
@@ -144,7 +144,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 - **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
   rank, most specific first), `name`, `description`: `identical`, `parent`,
   `set_subset`, `stereo_different`, `scaffold` (D2).
-- **`molecule_links`** (implemented, `bioactivity-linker link molecules`):
+- **`molecule_links`** (implemented, `linktothevast link molecules`):
   one row per (`structure_molecule_id`, `activity_molecule_id`) with its most
   specific `molecule_link_type_id`, the matching parts
   (`structure_molecule_part_id`, `activity_molecule_part_id`; NULL for
@@ -153,7 +153,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   allow-list (D2); `derived.run_info` (component `molecule_links`) records
   the cutoff. A build of either side empties it (`TRUNCATE ... CASCADE`),
   because the keys change.
-- **`sequence_alignments`** (implemented, `bioactivity-linker link sequences`;
+- **`sequence_alignments`** (implemented, `linktothevast link sequences`;
   D15): one row per stored BLAST alignment (HSP) between a structure and an
   activity sequence, `hsp_index = 1` being the best by bit score: `identity`,
   `n_identical`, `alignment_length`, `n_mismatches`, `n_gap_opens`, `n_gaps`,
@@ -166,7 +166,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   the alignment over the sequence's length), `evalue`, `bit_score`, `n_hsps`,
   and the flags `is_best_for_structure`, `is_best_for_activity`, `is_linked`
   (set by `link targets` from the thresholds it used).
-- **`target_links`** (implemented, `bioactivity-linker link targets`):
+- **`target_links`** (implemented, `linktothevast link targets`):
   structure target, activity target, the strongest linked sequence pair
   (`best_identity`, `best_coverage`, `best_evalue`, `best_bit_score`,
   `best_structure_sequence_id`, `best_activity_sequence_id`), how many
@@ -174,7 +174,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   sequences each target has. All links that pass the identity rule are kept;
   best-match selection comes later. A link does **not** say that the ligand is
   close to the matched chain -- that is entry linking's job (D4).
-- **`entry_links`** (implemented, `bioactivity-linker link entries`; D4):
+- **`entry_links`** (implemented, `linktothevast link entries`; D4):
   only the links: `entry_link_id`, `structure_entry_id`,
   `structure_ligand_instance_id` (one link per ligand copy),
   `activity_entry_id`. Linked when the molecules are linked and a linked

@@ -2,7 +2,7 @@
 #
 # Databases on this server:
 #   linker         staging schemas (pdb_staging), core, derived  — POSTGRES_DB
-#   chembl_<ver>   one per ChEMBL release, created by `bioactivity-linker load chembl`
+#   chembl_<ver>   one per ChEMBL release, created by `linktothevast load chembl`
 services:
   postgres:
     image: postgres:18
@@ -52,14 +52,14 @@ services:
       timeout: 5s
       retries: 10
 
-  # The bioactivity-linker CLI (Dockerfile). Not started by `docker compose up`
+  # The LinktotheVast CLI (Dockerfile). Not started by `docker compose up`
   # (profile "cli"); run one command at a time:
   #   docker compose run --rm app status
   #   docker compose run --rm app download pdb
   #   docker compose run --rm --entrypoint alembic app upgrade head
   app:
     build: .
-    image: bioactivity-linker:latest
+    image: linktothevast:latest
     profiles: [cli]
     depends_on:
       postgres:

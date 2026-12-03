@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from bioactivity_linker.ingestion.base import Manifest, resolve_release, utc_today
+from linktothevast.ingestion.base import Manifest, resolve_release, utc_today
 
 
 def test_manifest_round_trip(tmp_path):

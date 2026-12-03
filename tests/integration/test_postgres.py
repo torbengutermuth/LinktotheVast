@@ -13,10 +13,10 @@ from alembic.config import Config
 from sqlalchemy import text
 from typer.testing import CliRunner
 
-from bioactivity_linker.cli import app
-from bioactivity_linker.db import make_engine
-from bioactivity_linker.ingestion.http import make_client
-from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
+from linktothevast.cli import app
+from linktothevast.db import make_engine
+from linktothevast.ingestion.http import make_client
+from linktothevast.ingestion.sources.pdb import download_pdb, load_pdb
 
 pytestmark = pytest.mark.postgres
 
@@ -110,7 +110,7 @@ def test_db_check_command(pg_url):
 
 
 def test_chembl_tables_move_into_topic_schemas(pg_url):
-    from bioactivity_linker.ingestion.sources.chembl_postgres import (
+    from linktothevast.ingestion.sources.chembl_postgres import (
         organize_schemas,
         verify_chembl_postgres,
     )
@@ -160,8 +160,8 @@ def test_chembl_tables_move_into_topic_schemas(pg_url):
 
 
 def test_server_identity_is_readable(pg_url):
-    from bioactivity_linker.db import admin_engine
-    from bioactivity_linker.ingestion.sources.chembl_postgres import server_identity
+    from linktothevast.db import admin_engine
+    from linktothevast.ingestion.sources.chembl_postgres import server_identity
 
     admin = admin_engine(pg_url)
     try:

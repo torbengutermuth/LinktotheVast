@@ -2,7 +2,7 @@
 
 import pytest
 
-from bioactivity_linker.sequences.merge import PairMatch, merge_matches
+from linktothevast.sequences.merge import PairMatch, merge_matches
 
 # 1O5M against human farnesyltransferase: chain A (alpha) and chain B (beta).
 ALPHA = PairMatch(1, 10, 93.103, 351, 377, 643.0, 1e-200, 99.683, 377)

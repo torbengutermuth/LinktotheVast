@@ -10,4 +10,4 @@ uv run alembic revision --autogenerate -m "add molecules"
 
 Staging schemas and the ChEMBL databases are rebuilt by the loaders and are
 excluded from autogenerate (see `env.py`). See
-[`../src/bioactivity_linker/db/README.md`](../src/bioactivity_linker/db/README.md).
+[`../src/linktothevast/db/README.md`](../src/linktothevast/db/README.md).

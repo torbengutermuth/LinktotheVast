@@ -4,8 +4,8 @@ import hashlib
 
 import pytest
 
-from bioactivity_linker.ingestion.entries import SampleExtras
-from bioactivity_linker.ingestion.sources.chembl_entries import (
+from linktothevast.ingestion.entries import SampleExtras
+from linktothevast.ingestion.sources.chembl_entries import (
     Component,
     TargetInfo,
     Variant,

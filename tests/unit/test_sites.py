@@ -1,6 +1,6 @@
 """Binding-site comparison through a BLAST alignment (D4, 2026-12-03)."""
 
-from bioactivity_linker.sequences.sites import (
+from linktothevast.sequences.sites import (
     SiteComparison,
     SiteResidue,
     compare_site,

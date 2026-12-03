@@ -15,15 +15,15 @@ from alembic.config import Config
 from rdkit import Chem
 from sqlalchemy import text
 
-from bioactivity_linker.db import make_engine
-from bioactivity_linker.ingestion.entries import SampleExtras, in_sample
-from bioactivity_linker.ingestion.http import make_client
-from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
-from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
-from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
-from bioactivity_linker.linking.entry_links import link_entries
-from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
-from bioactivity_linker.molecules.scaffolds import ScaffoldRule, canonical_scaffold
+from linktothevast.db import make_engine
+from linktothevast.ingestion.entries import SampleExtras, in_sample
+from linktothevast.ingestion.http import make_client
+from linktothevast.ingestion.sources.chembl_entries import build_activity
+from linktothevast.ingestion.sources.pdb import download_pdb, load_pdb
+from linktothevast.ingestion.sources.pdb.entries import build_structure
+from linktothevast.linking.entry_links import link_entries
+from linktothevast.linking.molecule_links import LinkError, link_molecules
+from linktothevast.molecules.scaffolds import ScaffoldRule, canonical_scaffold
 
 pytestmark = pytest.mark.postgres
 

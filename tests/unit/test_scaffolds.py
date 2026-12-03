@@ -2,7 +2,7 @@
 
 import pytest
 
-from bioactivity_linker.molecules.scaffolds import (
+from linktothevast.molecules.scaffolds import (
     DEFAULT_MIN_SCAFFOLD_ATOMS,
     ScaffoldRule,
     canonical_scaffold,

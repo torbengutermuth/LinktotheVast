@@ -3,7 +3,7 @@
 import pytest
 from rdkit import Chem
 
-from bioactivity_linker.molecules.standardize import (
+from linktothevast.molecules.standardize import (
     MOLFILE,
     SMILES,
     StandardizationError,
