@@ -820,14 +820,31 @@ class EntryLinkDetail(Base):
     )
     subset_direction: Mapped[str | None] = mapped_column(Text)
     same_inchi: Mapped[bool | None] = mapped_column(Boolean)
-    # Targets (D3): the best linked sequence pair on a chain the ligand copy touches.
+    # Targets (D3). The compared sequence pairs (one per touched chain with a linked
+    # sequence, distinct pairs counted once) merged as one (sequences/merge.py).
     structure_target_id: Mapped[int] = mapped_column(BigInteger)
     activity_target_id: Mapped[int] = mapped_column(BigInteger)
+    #: The strongest single compared pair (by bit score).
     structure_sequence_id: Mapped[int] = mapped_column(BigInteger)
     activity_sequence_id: Mapped[int] = mapped_column(BigInteger)
+    best_pair_identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    #: Merged: identical residues / alignment length over the distinct compared pairs.
     identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    #: Merged: covered / total residues of the shorter sequence of each pair.
     shorter_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    #: The weakest (largest) E-value of the compared pairs.
     evalue: Mapped[float] = mapped_column(Float)
+    #: Merged: sum of the bit scores of the distinct compared pairs.
+    bit_score: Mapped[float] = mapped_column(Float)
+    #: Completeness of the query: distinct structure sequences used, of all protein
+    #: sequences of the PDB entry (its structure target).
+    n_matched_structure_sequences: Mapped[int] = mapped_column(SmallInteger)
+    n_structure_sequences: Mapped[int] = mapped_column(SmallInteger)
+    #: Completeness of the target: distinct activity sequences used, of the target's.
+    n_matched_activity_sequences: Mapped[int] = mapped_column(SmallInteger)
+    n_activity_sequences: Mapped[int] = mapped_column(SmallInteger)
+    #: Per compared chain ``chain:accession identity``, e.g. ``A:P49354 93.1 B:P49356 96.6``.
+    compared_pairs: Mapped[str] = mapped_column(Text)
     #: Protein chains with a sequence that the ligand copy touches, and those of
     #: them with a sequence linked to the activity target.
     n_contact_chains: Mapped[int] = mapped_column(SmallInteger)
@@ -839,6 +856,10 @@ class EntryLinkDetail(Base):
     n_site_gaps: Mapped[int] = mapped_column(Integer)
     n_site_unaligned: Mapped[int] = mapped_column(Integer)
     n_site_other_chain_residues: Mapped[int] = mapped_column(Integer)
+    #: Share of the binding-site residues on protein chains that were compared
+    #: (identical, substituted, or gap): 1.0 when the target accounts for the
+    #: whole protein part of the site. NULL if the site has no protein residue.
+    site_coverage: Mapped[float | None] = mapped_column(Numeric(4, 3))
     has_site_mutation: Mapped[bool] = mapped_column(Boolean)
     #: Space separated, e.g. ``A:I315T B:I315T``; NULL without mutations.
     site_mutations: Mapped[str | None] = mapped_column(Text)

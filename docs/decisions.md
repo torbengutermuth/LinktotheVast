@@ -159,6 +159,30 @@ are linked **and** their targets are linked. Each entry link records:
   so queries need no joins.
 - **Molecule link types:** all types, including `scaffold` (with the cutoff
   of D2).
+- **Several sequence pairs, merged** (2026-12-03): when the copy touches
+  several chains with linked sequences (a ligand between the subunits of a
+  complex target), the distinct pairs are merged as if the matched sequences
+  were one (`sequences/merge.py`): `identity` = Σ identical residues /
+  Σ alignment length, `bit_score` = Σ bit scores, `shorter_coverage` merged
+  likewise, `evalue` the weakest; homodimer chains with the same pair count
+  once. The strongest single pair stays visible (`best_pair_identity`,
+  `structure_sequence_id`, `activity_sequence_id`), and `compared_pairs` lists
+  every chain's pair (`A:P49354 93.1 B:P49356 96.6`).
+- **Completeness:** of the query (`n_matched_structure_sequences` of the
+  PDB entry's `n_structure_sequences`) and of the target
+  (`n_matched_activity_sequences` of its `n_activity_sequences`), plus
+  `site_coverage`: the share of the binding site's protein residues that were
+  compared (identical, substituted, or gap). Merged identity alone would rank
+  a complex below a single subunit (1O5M: 95.0 % merged for farnesyltransferase
+  vs 99.7 % for geranylgeranyltransferase I, which shares only the α subunit
+  and accounts for 3 of 15 binding-site residues), so coverage is what tells
+  them apart (`docs/cases.md`, case 2).
+- **Planned, later step: choosing the best link.** When one ligand copy links
+  to several targets or assays, prefer, in this order: higher
+  `site_coverage`; no binding-site mutation; more matched sequences
+  (`n_matched_activity_sequences`); higher merged `bit_score`; higher merged
+  `identity`. Not implemented; all links are kept until then ("keep
+  everything, filter later", Q1).
 
 ### D5. Unwanted ligands: Accepted [Q4]
 

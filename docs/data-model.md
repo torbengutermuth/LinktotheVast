@@ -183,12 +183,16 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   denormalized lookup row per link: `pdb_id`, `comp_id`, the ligand's chain
   and residue number, `chembl_activity_id`, both molecule IDs, the molecule
   link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
-  target IDs, the best compared sequence pair (`structure_sequence_id`,
-  `activity_sequence_id`, `identity`, `shorter_coverage`, `evalue`),
+  target IDs, the compared sequence pairs merged as one (`identity`,
+  `shorter_coverage`, `bit_score`, the weakest `evalue`; D4), the strongest
+  single pair (`structure_sequence_id`, `activity_sequence_id`,
+  `best_pair_identity`), `compared_pairs` (`A:P49354 93.1 B:P49356 96.6`),
+  completeness (`n_matched_structure_sequences` / `n_structure_sequences`,
+  `n_matched_activity_sequences` / `n_activity_sequences`),
   `n_contact_chains`, `n_compared_chains`, and the binding-site comparison:
   `n_site_residues`, `n_site_identical`, `n_site_substituted`,
   `n_site_gaps`, `n_site_unaligned`, `n_site_other_chain_residues`,
-  `has_site_mutation`, `site_mutations` (e.g. `A:I315T`).
+  `site_coverage`, `has_site_mutation`, `site_mutations` (e.g. `A:I315T`).
 - **`run_info`** (implemented, `component`, `key`, `value`): what produced the
   current rows of a component -- tool versions (BLAST+), parameters,
   thresholds, row counts -- exactly as `core.build_info` does per side. It

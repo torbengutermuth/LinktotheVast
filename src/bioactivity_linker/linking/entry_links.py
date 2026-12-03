@@ -21,6 +21,13 @@ best linked activity sequence (by bit score) and the best alignment's
 or unaligned. That comparison does not depend on the molecules, so it is
 computed once per (copy, target) and shared by all links through it.
 
+When several chains are compared (a ligand between the subunits of a complex
+target), the distinct sequence pairs are merged into one identity, coverage,
+and bit score (``sequences/merge.py``), and the link records how complete the
+match is on both sides: structure sequences used of the entry's, activity
+sequences used of the target's, and ``site_coverage``, the share of the
+binding site's protein residues the target accounts for (decided 2026-12-03).
+
 Order of the link commands: ``link molecules`` → ``link sequences`` →
 ``link targets`` → ``link entries``. Each of the first three empties the
 entry links, which would otherwise describe stale links.
@@ -39,6 +46,7 @@ from sqlalchemy import Connection, text
 from bioactivity_linker.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
 from bioactivity_linker.ingestion.entries import copy_rows
 from bioactivity_linker.linking.sides import MUST_MATCH, LinkError, require_matching_builds
+from bioactivity_linker.sequences.merge import PairMatch, merge_matches
 from bioactivity_linker.sequences.search import record_run_info
 from bioactivity_linker.sequences.sites import SiteComparison, compare_site, residues_from_arrays
 
@@ -73,15 +81,24 @@ JOIN {S}.ligand_neighbor_residues n ON n.entry_id = i.pdb_id AND n.ligand_asym_i
 GROUP BY 1, 2, 3, 4, 5
 """
 
-#: Per copy: residues in total, and the protein chains with a sequence it touches.
+#: Per copy: residues in total and on protein chains with a sequence (the
+#: denominator of ``site_coverage``), and the protein chains it touches.
 INSTANCE_TOTALS = f"""
 CREATE TEMP TABLE tmp_instance_totals AS
 SELECT i.structure_ligand_instance_id, COALESCE(r.n, 0) AS n_residues,
-       COALESCE(c.n, 0) AS n_contact_chains
+       COALESCE(p.n, 0) AS n_protein_residues, COALESCE(c.n, 0) AS n_contact_chains
 FROM tmp_instances i
 LEFT JOIN (
     SELECT structure_ligand_instance_id, COUNT(*) AS n FROM tmp_site_residues GROUP BY 1
 ) r USING (structure_ligand_instance_id)
+LEFT JOIN (
+    SELECT r.structure_ligand_instance_id, COUNT(*) AS n
+    FROM tmp_site_residues r
+    JOIN tmp_instances i3 USING (structure_ligand_instance_id)
+    JOIN {C}.structure_chains ch ON ch.pdb_id = i3.pdb_id AND ch.asym_id = r.asym_id
+    WHERE ch.structure_sequence_id IS NOT NULL
+    GROUP BY 1
+) p USING (structure_ligand_instance_id)
 LEFT JOIN (
     SELECT i2.structure_ligand_instance_id, COUNT(DISTINCT ch.asym_id) AS n
     FROM tmp_instances i2
@@ -99,7 +116,9 @@ CREATE TEMP TABLE tmp_compared AS
 SELECT DISTINCT ON (i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id)
        i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id, ch.auth_asym_id,
        m.structure_sequence_id, m.activity_sequence_id, m.identity, m.shorter_coverage,
-       m.evalue, m.bit_score, al.btop, al.structure_start, al.activity_start
+       m.evalue, m.bit_score, al.btop, al.structure_start, al.activity_start,
+       al.n_identical, al.alignment_length, LEAST(ss.length, sa.length) AS shorter_length,
+       ats.accession
 FROM tmp_instances i
 JOIN {S}.ligand_chain_contacts lc ON lc.entry_id = i.pdb_id AND lc.ligand_asym_id = i.asym_id
 JOIN {C}.structure_chains ch ON ch.pdb_id = lc.entry_id AND ch.asym_id = lc.target_asym_id
@@ -108,6 +127,8 @@ JOIN {C}.activity_target_sequences ats ON ats.activity_sequence_id = m.activity_
 JOIN {D}.sequence_alignments al
   ON al.structure_sequence_id = m.structure_sequence_id
  AND al.activity_sequence_id = m.activity_sequence_id AND al.hsp_index = 1
+JOIN {C}.structure_sequences ss ON ss.structure_sequence_id = m.structure_sequence_id
+JOIN {C}.activity_sequences sa ON sa.activity_sequence_id = m.activity_sequence_id
 ORDER BY i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id,
          m.bit_score DESC, m.identity DESC, m.activity_sequence_id
 """
@@ -117,6 +138,7 @@ COMPARED_BATCH = """
 SELECT c.structure_ligand_instance_id, c.activity_target_id, c.asym_id, c.auth_asym_id,
        c.structure_sequence_id, c.activity_sequence_id, c.identity, c.shorter_coverage,
        c.evalue, c.bit_score, c.btop, c.structure_start, c.activity_start,
+       c.n_identical, c.alignment_length, c.shorter_length, c.accession,
        r.positions, r.auth_seq_ids, r.comp_ids
 FROM tmp_compared c
 LEFT JOIN (
@@ -137,7 +159,9 @@ SITES_DDL = """
 CREATE TEMP TABLE tmp_sites (
     structure_ligand_instance_id bigint, activity_target_id bigint,
     structure_sequence_id bigint, activity_sequence_id bigint, identity numeric,
-    shorter_coverage numeric, evalue double precision, n_compared_chains smallint,
+    shorter_coverage numeric, evalue double precision, bit_score double precision,
+    best_pair_identity numeric, n_matched_structure_sequences smallint,
+    n_matched_activity_sequences smallint, compared_pairs text, n_compared_chains smallint,
     n_site_residues integer, n_site_identical integer, n_site_substituted integer,
     n_site_gaps integer, n_site_unaligned integer, has_site_mutation boolean,
     site_mutations text,
@@ -152,6 +176,11 @@ SITES_COLUMNS = (
     "identity",
     "shorter_coverage",
     "evalue",
+    "bit_score",
+    "best_pair_identity",
+    "n_matched_structure_sequences",
+    "n_matched_activity_sequences",
+    "compared_pairs",
     "n_compared_chains",
     "n_site_residues",
     "n_site_identical",
@@ -193,21 +222,30 @@ INSERT INTO {D}.entry_link_details
      chembl_activity_id, structure_molecule_id, activity_molecule_id, molecule_link_type_id,
      subset_direction, same_inchi, structure_target_id, activity_target_id,
      structure_sequence_id, activity_sequence_id, identity, shorter_coverage, evalue,
+     bit_score, best_pair_identity, n_matched_structure_sequences, n_structure_sequences,
+     n_matched_activity_sequences, n_activity_sequences, compared_pairs,
      n_contact_chains, n_compared_chains, n_site_residues, n_site_identical,
      n_site_substituted, n_site_gaps, n_site_unaligned, n_site_other_chain_residues,
-     has_site_mutation, site_mutations)
+     site_coverage, has_site_mutation, site_mutations)
 SELECT l.entry_link_id, l.structure_entry_id, l.structure_ligand_instance_id,
        l.activity_entry_id, li.pdb_id, li.comp_id, li.asym_id, li.auth_asym_id,
        li.auth_seq_id, l.chembl_activity_id, l.structure_molecule_id, l.activity_molecule_id,
        l.molecule_link_type_id, l.subset_direction, l.same_inchi, e.structure_target_id,
        l.activity_target_id, s.structure_sequence_id, s.activity_sequence_id, s.identity,
-       s.shorter_coverage, s.evalue, t.n_contact_chains, s.n_compared_chains,
+       s.shorter_coverage, s.evalue, s.bit_score, s.best_pair_identity,
+       s.n_matched_structure_sequences, st.n_sequences, s.n_matched_activity_sequences,
+       at.n_sequences, s.compared_pairs, t.n_contact_chains, s.n_compared_chains,
        s.n_site_residues, s.n_site_identical, s.n_site_substituted, s.n_site_gaps,
-       s.n_site_unaligned, t.n_residues - s.n_site_residues, s.has_site_mutation,
-       s.site_mutations
+       s.n_site_unaligned, t.n_residues - s.n_site_residues,
+       CASE WHEN t.n_protein_residues > 0
+            THEN round((s.n_site_identical + s.n_site_substituted + s.n_site_gaps)::numeric
+                       / t.n_protein_residues, 3) END,
+       s.has_site_mutation, s.site_mutations
 FROM tmp_links l
 JOIN {C}.structure_ligand_instances li USING (structure_ligand_instance_id)
 JOIN {C}.structure_entries e ON e.structure_entry_id = l.structure_entry_id
+JOIN {C}.structure_targets st ON st.structure_target_id = e.structure_target_id
+JOIN {C}.activity_targets at ON at.activity_target_id = l.activity_target_id
 JOIN tmp_sites s
   ON s.structure_ligand_instance_id = l.structure_ligand_instance_id
  AND s.activity_target_id = l.activity_target_id
@@ -232,18 +270,24 @@ def _site_rows(conn: Connection, low: int, high: int) -> Iterator[tuple]:
     """One ``tmp_sites`` row per (ligand copy, activity target) in ``[low, high)``."""
     rows = conn.execute(text(COMPARED_BATCH), {"low": low, "high": high}).all()
     key = None
-    total, best, chains = SiteComparison(), None, 0
+    total, pairs, labels = SiteComparison(), [], []
 
     def finish() -> tuple:
-        assert key is not None and best is not None
+        assert key is not None and pairs
+        merged = merge_matches(pairs)
         return (
             *key,
-            best.structure_sequence_id,
-            best.activity_sequence_id,
-            best.identity,
-            best.shorter_coverage,
-            best.evalue,
-            chains,
+            merged.best.structure_sequence_id,
+            merged.best.activity_sequence_id,
+            merged.identity,
+            merged.shorter_coverage,
+            merged.evalue,
+            merged.bit_score,
+            merged.best.identity,
+            merged.n_structure_sequences,
+            merged.n_activity_sequences,
+            " ".join(labels),
+            len(labels),
             total.n_residues,
             total.n_identical,
             total.n_substituted,
@@ -258,10 +302,22 @@ def _site_rows(conn: Connection, low: int, high: int) -> Iterator[tuple]:
         if row_key != key:
             if key is not None:
                 yield finish()
-            key, total, best, chains = row_key, SiteComparison(), None, 0
-        chains += 1
-        if best is None or row.bit_score > best.bit_score:
-            best = row
+            key, total, pairs, labels = row_key, SiteComparison(), [], []
+        pairs.append(
+            PairMatch(
+                row.structure_sequence_id,
+                row.activity_sequence_id,
+                float(row.identity),
+                row.n_identical,
+                row.alignment_length,
+                row.bit_score,
+                row.evalue,
+                float(row.shorter_coverage),
+                row.shorter_length,
+            )
+        )
+        chain = row.auth_asym_id or row.asym_id
+        labels.append(f"{chain}:{row.accession or row.activity_sequence_id} {row.identity:.1f}")
         residues = residues_from_arrays(row.positions, row.auth_seq_ids, row.comp_ids)
         total.add(
             compare_site(
@@ -269,7 +325,7 @@ def _site_rows(conn: Connection, low: int, high: int) -> Iterator[tuple]:
                 row.structure_start,
                 row.activity_start,
                 residues,
-                chain=row.auth_asym_id or row.asym_id,
+                chain=chain,
             )
         )
     if key is not None:

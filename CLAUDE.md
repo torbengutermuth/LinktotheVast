@@ -75,6 +75,8 @@ The repo already has thorough docs. Read them instead of re-deriving, and
 docs alongside code):
 
 - `README.md`: linking model, CLI usage, roadmap
+- `docs/cases.md`: worked structure/activity cases (3QRJ, 1O5M, 1NSG, ...)
+  with numbers and lookup queries; **append every new case discussed**
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
 - `docs/decisions.md`: accepted/proposed decisions D1–D16 and open questions
@@ -131,6 +133,7 @@ linking/target_links.py   link_targets: D3 rule over derived.sequence_matches ->
 linking/entry_links.py    link_entries: per ligand copy, molecule link AND linked sequence pair on a
                           touched chain -> entry_links; binding-site comparison -> entry_link_details
 sequences/sites.py        compare_site: neighbour residues through btop (identical/substituted/gap/unaligned)
+sequences/merge.py        merge_matches: distinct compared pairs -> merged identity, bit score, coverage
 sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)
 sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, run fingerprint
 sequences/rules.py        storage thresholds and the identity rule of D3

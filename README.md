@@ -126,7 +126,9 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
 9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
 10. ~~Entry links (D4) with binding-site mutations~~ (done, verified on the sample).
-11. Next: the full run, and validation against PDBbind.
+11. Next: the full run; choosing the best link per ligand copy (by binding-site
+    coverage, mutations, matched sequences, bit score, identity; D4); and
+    validation against PDBbind.
 
 ## Local development
 

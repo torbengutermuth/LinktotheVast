@@ -697,6 +697,18 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     assert by_key[("G", 1006)][-2:] == (True, "A:T315I")
     assert by_key[("J", 1006)][-2:] == (True, "B:T315I")
     assert (result.n_links, result.n_links_with_mutation) == (10, 4)
+    # One chain sequence, one ABL1 sequence: complete on both sides, the whole site compared.
+    [metrics] = _rows(
+        linker,
+        """SELECT identity, best_pair_identity, bit_score, n_matched_structure_sequences,
+                  n_structure_sequences, n_matched_activity_sequences, n_activity_sequences,
+                  site_coverage, compared_pairs
+           FROM derived.entry_link_details
+           WHERE ligand_asym_id = 'G' AND chembl_activity_id = 1006""",
+    )
+    assert float(metrics[0]) == float(metrics[1]) < 100.0  # one pair: merged = best
+    assert tuple(metrics[2:8]) == (500.0, 1, 1, 1, 1, 1)
+    assert metrics[8].startswith("A:P00519 99.")
     assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(10,)]
 
     # A copy that touches no chain with a linked sequence gets no links.
