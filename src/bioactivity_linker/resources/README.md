@@ -52,3 +52,11 @@ PDB entries) and `chembl_targets` (every activity on these ChEMBL targets,
 variant assays included, with their molecules). For cases that should be
 checked by hand on every iteration; currently 3QRJ and CHEMBL1862. Both sides
 must be rebuilt after a change, because `link` compares the recorded extras.
+
+## `scaffold_allow_list.toml`
+
+Bemis–Murcko scaffolds that get scaffold links although they are smaller than
+the cutoff of `link molecules --min-scaffold-atoms` (default 7 heavy atoms,
+decision D2): `C1CCOCC1` (pyranoses) and `C1CCOC1` (furanoses). Entries are
+canonicalized with RDKit before comparison, so any valid SMILES of the ring
+works. A change takes effect at the next `link molecules`; no rebuild needed.

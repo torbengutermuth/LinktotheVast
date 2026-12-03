@@ -44,7 +44,7 @@ Details:
 - **Experimental methods** *(Proposed)*: structures from all methods are ingested, with method and
   resolution recorded for filtering (see Q11).
 
-### D2. Molecule link types: Accepted (revised 2026-12-01)
+### D2. Molecule link types: Accepted (revised 2026-12-01, scaffold cutoff 2026-12-03)
 
 The link types are `identical`, `parent`, `set_subset`, `stereo_different`,
 and `scaffold` (table `derived.molecule_link_types`). Every rule is a string
@@ -57,7 +57,7 @@ structure molecule and an activity molecule:
 | `parent` | A pair of linkable parts (mixtures split, isotopes removed, neutralized; D11, D12) has the same CXSMILES and InChI. |
 | `set_subset` | Linkable parts with the same stereo-free SMILES, where the enumerated stereoisomers of one are a subset of the other's. Both directions count; `subset_direction` says which (`structure_in_activity`, `activity_in_structure`, or `equal`). |
 | `stereo_different` | Linkable parts with the same stereo-free SMILES and any other stereo relation (enantiomers, diastereomers, E/Z isomers, partly overlapping stereo sets). |
-| `scaffold` | Linkable parts with the same Bemis–Murcko scaffold SMILES [Q7]. |
+| `scaffold` | Linkable parts with the same Bemis–Murcko scaffold SMILES, if the scaffold has at least 7 heavy atoms or is allow-listed (sugar rings) [Q7]. |
 
 How the types combine and are computed:
 
@@ -74,11 +74,24 @@ How the types combine and are computed:
   tautomers by itself; `same_inchi` on each link records whether the compared
   structures share their InChI.
 - **Scaffolds [Q7]:** the Bemis–Murcko scaffold (RDKit `MurckoScaffold`, atom
-  types and bond orders kept, no stereo) is always the full ring system with
-  linkers, so no scaffolds are excluded as trivial, and **all scaffold links
-  are stored** (2026-12-01: about 93 million on the full data, 84 million of
-  them through benzene; to be optimized later). Parts without rings have no
-  scaffold and get no scaffold links.
+  types and bond orders kept, no stereo) is the full ring system with linkers.
+  Parts without rings have no scaffold and get no scaffold links.
+- **Scaffold cutoff (decided by the owner, 2026-12-03):** a scaffold gets
+  scaffold links only if it has **at least 7 heavy atoms**, or is on the
+  allow-list `resources/scaffold_allow_list.toml`: `C1CCOCC1` (pyranoses) and
+  `C1CCOC1` (furanoses), because Bemis–Murcko reduces every monosaccharide to
+  a bare ring below the cutoff. `C1=COCCC1` (dihydropyran: DANA, zanamivir)
+  was considered and deliberately left off. Until then all scaffold links were
+  stored: 93.3 million on the full data, 84.5 million through benzene. The
+  cutoff removes single small rings (benzene, pyridine, cyclohexane, ...) and
+  leaves about 6.6 million scaffold links (7 %), while keeping all but 125 of
+  the ~14,200 scaffolds that occur on both sides. The scaffold cannot tell a
+  sugar from any other ring of the same atoms, so non-sugar molecules with a
+  bare tetrahydropyran or tetrahydrofuran scaffold are linked too.
+  `link molecules --min-scaffold-atoms N` changes the cutoff (0 links all);
+  `derived.run_info` records the cutoff and the allow-list. The rule is
+  applied at link time to the scaffolds on both sides
+  (`molecules/scaffolds.py`), so changing it needs no rebuild.
 - **Implementation:** `bioactivity-linker link molecules`
   (`linking/molecule_links.py`) runs one SQL statement per type, most
   specific first, into `derived.molecule_links` with `ON CONFLICT DO NOTHING`.

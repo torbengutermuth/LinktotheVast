@@ -47,7 +47,7 @@ uv run bioactivity-linker build structure [--workers N]   # core.structure_* fro
 uv run bioactivity-linker build activity [--version N]    # core.activity_* from chembl_<v>
 uv run bioactivity-linker build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
 uv run bioactivity-linker build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
-uv run bioactivity-linker link molecules                  # derived.molecule_links (D2, D13)
+uv run bioactivity-linker link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
 uv run bioactivity-linker link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
 uv run bioactivity-linker link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
 
@@ -122,6 +122,8 @@ ingestion/sources/chembl_entries.py build_activity: define_targets (one variant 
                           chembl_<v> into session temp tables, SQL → core.activity_*
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links
+molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms or the
+                          allow-list resources/scaffold_allow_list.toml (sugar rings)
 linking/sides.py          require_matching_builds: both sides from comparable builds (D13, D14)
 linking/target_links.py   link_targets: D3 rule over derived.sequence_matches -> target_links
 sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)

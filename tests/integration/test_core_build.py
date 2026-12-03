@@ -22,6 +22,7 @@ from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
 from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
 from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
 from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
+from bioactivity_linker.molecules.scaffolds import ScaffoldRule, canonical_scaffold
 
 pytestmark = pytest.mark.postgres
 
@@ -512,6 +513,18 @@ def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_poli
         "stereo_different": 1,
         "scaffold": 1,
     }
+    # The carbazole scaffold (13 heavy atoms) passes the default cutoff of 7.
+    assert (result.min_scaffold_atoms, result.n_linked_scaffolds) == (7, result.n_shared_scaffolds)
+    run_info = dict(
+        _rows(linker, "SELECT key, value FROM derived.run_info WHERE component = 'molecule_links'")
+    )
+    assert run_info["min_scaffold_atoms"] == "7" and "C1CCOCC1" in run_info["scaffold_allow_list"]
+
+    # Above the cutoff only allow-listed scaffolds get scaffold links.
+    carbazole = canonical_scaffold("c1ccc2c(c1)[nH]c1ccccc12")
+    assert link_molecules(linker, scaffold_rule=ScaffoldRule(100)).counts["scaffold"] == 0
+    allowed = ScaffoldRule(100, frozenset({carbazole}))
+    assert link_molecules(linker, scaffold_rule=allowed).counts["scaffold"] == 1
     # A new build empties the links (their keys are stale).
     build_structure(linker, tmp_path, workers=1)
     assert _rows(linker, "SELECT COUNT(*) FROM derived.molecule_links") == [(0,)]

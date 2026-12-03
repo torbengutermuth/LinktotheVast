@@ -1,0 +1,16 @@
+# Bemis-Murcko scaffolds that get scaffold links although they have fewer heavy
+# atoms than `link molecules --min-scaffold-atoms` (default 7; decision D2).
+#
+# The cutoff removes single small rings (benzene, pyridine, cyclohexane, ...),
+# which say little about similarity: on the full data benzene alone gave 84.5
+# of 93.3 million scaffold links. Sugars are worth keeping, but Bemis-Murcko
+# removes their hydroxyl groups, so every monosaccharide is a bare ring below
+# the cutoff. The entries are compared after RDKit canonicalization (no stereo),
+# so any valid SMILES of the ring works. Note that a scaffold cannot tell a
+# sugar from any other ring with the same atoms: non-sugar molecules with a
+# bare tetrahydropyran or tetrahydrofuran scaffold are linked too.
+
+scaffolds = [
+    "C1CCOCC1",  # pyranoses (GLC, BGC, MAN, GAL, FUC, XYP, NAG, SIA, ...)
+    "C1CCOC1",   # furanoses (RIB, FRU, deoxyribose, ...)
+]

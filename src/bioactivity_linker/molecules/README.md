@@ -68,4 +68,8 @@ search is limited to 100 tautomers and transformations by default
 in their pool initializer. The links
 themselves are computed in SQL by `linking/molecule_links.py`.
 
+[`scaffolds.py`](scaffolds.py) decides which scaffolds get scaffold links (D2):
+at least 7 heavy atoms, or on `resources/scaffold_allow_list.toml` (pyranose
+and furanose rings). It is applied at link time, so it needs no rebuild.
+
 `registry.py` is still a placeholder.

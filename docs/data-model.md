@@ -144,9 +144,11 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   one row per (`structure_molecule_id`, `activity_molecule_id`) with its most
   specific `molecule_link_type_id`, the matching parts
   (`structure_molecule_part_id`, `activity_molecule_part_id`; NULL for
-  `identical`), `subset_direction` for `set_subset`, and `same_inchi`. A
-  build of either side empties it (`TRUNCATE ... CASCADE`), because the keys
-  change.
+  `identical`), `subset_direction` for `set_subset`, and `same_inchi`.
+  Scaffold links only for scaffolds with ≥ 7 heavy atoms or on the sugar
+  allow-list (D2); `derived.run_info` (component `molecule_links`) records
+  the cutoff. A build of either side empties it (`TRUNCATE ... CASCADE`),
+  because the keys change.
 - **`sequence_alignments`** (implemented, `bioactivity-linker link sequences`;
   D15): one row per stored BLAST alignment (HSP) between a structure and an
   activity sequence, `hsp_index = 1` being the best by bit score: `identity`,

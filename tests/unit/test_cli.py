@@ -172,3 +172,15 @@ def test_data_dir_defaults_to_environment(tmp_path, monkeypatch):
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 0
     assert "chembl 37: complete" in result.output
+
+
+def test_cli_defaults_match_the_modules():
+    """The CLI duplicates some defaults so that `--help` needs no heavy imports."""
+    from bioactivity_linker import cli
+    from bioactivity_linker.molecules.scaffolds import DEFAULT_MIN_SCAFFOLD_ATOMS
+    from bioactivity_linker.sequences import rules, search
+
+    assert cli.DEFAULT_MIN_SCAFFOLD_ATOMS == DEFAULT_MIN_SCAFFOLD_ATOMS
+    assert cli.DEFAULT_CHUNK_SIZE == search.DEFAULT_CHUNK_SIZE
+    assert cli.STORE_MIN_IDENTITY == rules.STORE_MIN_IDENTITY
+    assert cli.STORE_MIN_COVERAGE == rules.STORE_MIN_COVERAGE

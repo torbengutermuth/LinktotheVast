@@ -124,8 +124,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 8. BLAST between the two sequence tables and target links (D3, D15): verified
    on the 1/10 sample (2026-12-03), full run pending -- see
    [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
-9. Next: entry links (D4), binding-site differences from the PDB contact data,
-   and fewer trivial scaffold links.
+9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
+10. Next: entry links (D4) and binding-site differences from the PDB contact data.
 
 ## Local development
 
@@ -270,7 +270,10 @@ share an InChIKey and which could not be standardized. See
 types `identical`, `parent`, `set_subset`, `stereo_different`, and `scaffold`
 (decision D2), all as string comparisons of precomputed SMILES (canonical
 tautomer, stereo-free, enumerated stereoisomers, scaffold; D13). Run it again
-after every build. The search for the canonical tautomer is limited to 100
+after every build. Scaffold links are only made for Bemis–Murcko scaffolds with
+at least 7 heavy atoms (`--min-scaffold-atoms`), plus the sugar rings in
+[`resources/scaffold_allow_list.toml`](src/bioactivity_linker/resources/scaffold_allow_list.toml);
+single small rings such as benzene would otherwise give over 90 % of all links. The search for the canonical tautomer is limited to 100
 tautomers by default; `build ... --max-tautomers N` raises it (slower, more
 robust for large molecules). Both sides must be built with the same limit.
 

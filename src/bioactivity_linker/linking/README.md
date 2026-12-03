@@ -20,7 +20,9 @@ molecule with their most specific link type (D2): `identical` (same CXSMILES
 and InChI of the whole molecule), `parent` (same CXSMILES and InChI of a
 linkable part), `set_subset` (same stereo-free SMILES, one part's enumerated
 stereoisomers within the other's, either direction), `stereo_different`
-(same stereo-free SMILES), `scaffold` (same Bemis–Murcko scaffold). Each type
+(same stereo-free SMILES), `scaffold` (same Bemis–Murcko scaffold with at
+least 7 heavy atoms, or a sugar ring on the allow-list; `--min-scaffold-atoms`,
+`../molecules/scaffolds.py`). Each type
 is one SQL statement over the representations of D13, run most specific
 first with `ON CONFLICT DO NOTHING`. The links refer to the current builds'
 keys: both sides must come from the same sample (D14), and every build

@@ -16,7 +16,9 @@ skips pairs that are already linked:
    (``stereo_capped``) never get this type.
 4. ``stereo_different``: linkable parts with the same stereo-free SMILES and
    any other stereo relation.
-5. ``scaffold``: linkable parts with the same Bemis–Murcko scaffold SMILES.
+5. ``scaffold``: linkable parts with the same Bemis–Murcko scaffold SMILES,
+   if the scaffold has at least ``min_scaffold_atoms`` heavy atoms (default 7)
+   or is on the allow-list (sugar rings; ``molecules/scaffolds.py``).
 
 Only linkable parts are compared (D12); a molecule pair is linked if any of
 their part pairs is, and the matching parts are stored. ``same_inchi`` records
@@ -29,18 +31,22 @@ the same kind of build (full or the same sample, and the same tautomer limit,
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from bioactivity_linker.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
+from bioactivity_linker.ingestion.entries import copy_rows
 from bioactivity_linker.linking.sides import (
     MUST_MATCH,
     LinkError,
     require_matching_builds,
 )
+from bioactivity_linker.molecules.scaffolds import ScaffoldRule
+from bioactivity_linker.sequences.search import record_run_info
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +55,8 @@ __all__ = ["LinkError", "LinkResult", "link_molecules"]
 
 C, D = CORE_SCHEMA, DERIVED_SCHEMA
 WORK_MEM = "512MB"
+#: Component name in ``derived.run_info``.
+COMPONENT = "molecule_links"
 
 #: (molecule_link_type_id, name), as seeded by migration 0007.
 LINK_TYPES = {
@@ -163,30 +171,65 @@ STATEMENTS = [
                ps.structure_molecule_part_id, pa.activity_molecule_part_id, NULL,
                ps.inchi = pa.inchi
         {PART_PAIRS.format(join="pa.scaffold_smiles = ps.scaffold_smiles")}
+          AND ps.scaffold_smiles IN (SELECT scaffold_smiles FROM tmp_linked_scaffolds)
         {PER_PAIR}
         ON CONFLICT DO NOTHING
         """,
     ),
 ]
 
+#: Scaffolds of linkable parts on both sides, the candidates for scaffold links.
+SHARED_SCAFFOLDS = f"""
+SELECT DISTINCT ps.scaffold_smiles
+FROM {C}.structure_molecule_parts ps
+WHERE ps.is_linkable AND ps.scaffold_smiles IS NOT NULL
+  AND EXISTS (SELECT 1 FROM {C}.activity_molecule_parts pa
+              WHERE pa.is_linkable AND pa.scaffold_smiles = ps.scaffold_smiles)
+ORDER BY 1
+"""
+
 
 @dataclass
 class LinkResult:
     sample: str
     max_tautomers: str | None = None
+    min_scaffold_atoms: int = 0
+    n_shared_scaffolds: int = 0
+    n_linked_scaffolds: int = 0
     counts: dict[str, int] = field(default_factory=dict)
     seconds: dict[str, float] = field(default_factory=dict)
 
 
-def link_molecules(database_url: str) -> LinkResult:
-    """Rebuild ``derived.molecule_links`` from the current core tables."""
+def _linked_scaffolds(conn: Connection, rule: ScaffoldRule, result: LinkResult) -> None:
+    """Fill ``tmp_linked_scaffolds`` with the shared scaffolds that ``rule`` links."""
+    shared = conn.execute(text(SHARED_SCAFFOLDS)).scalars().all()
+    linked = rule.linked(shared)
+    conn.execute(text("CREATE TEMP TABLE tmp_linked_scaffolds (scaffold_smiles text PRIMARY KEY)"))
+    copy_rows(conn, "tmp_linked_scaffolds", ("scaffold_smiles",), ((s,) for s in linked))
+    conn.execute(text("ANALYZE tmp_linked_scaffolds"))
+    result.n_shared_scaffolds, result.n_linked_scaffolds = len(shared), len(linked)
+    logger.info("%d of %d shared scaffolds are linked", len(linked), len(shared))
+
+
+def link_molecules(database_url: str, *, scaffold_rule: ScaffoldRule | None = None) -> LinkResult:
+    """Rebuild ``derived.molecule_links`` from the current core tables.
+
+    ``scaffold_rule`` decides which scaffolds get scaffold links (default: at
+    least 7 heavy atoms, or on the packaged allow-list).
+    """
+    rule = scaffold_rule or ScaffoldRule.load()
     engine = make_engine(database_url)
     try:
         with engine.connect() as conn:
             structure = require_matching_builds(conn, MUST_MATCH)
-            result = LinkResult(structure["sample"], max_tautomers=structure.get("max_tautomers"))
+            result = LinkResult(
+                structure["sample"],
+                max_tautomers=structure.get("max_tautomers"),
+                min_scaffold_atoms=rule.min_atoms,
+            )
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
             conn.execute(text(f"TRUNCATE {D}.molecule_links"))
+            _linked_scaffolds(conn, rule, result)
             for name, statement in STATEMENTS:
                 started = time.monotonic()
                 conn.execute(text(statement))
@@ -207,6 +250,19 @@ def link_molecules(database_url: str) -> LinkResult:
                 ).all()
             )
             result.counts = counts
+            record_run_info(
+                conn,
+                COMPONENT,
+                {
+                    "sample": structure["sample"],
+                    "max_tautomers": structure.get("max_tautomers"),
+                    "min_scaffold_atoms": rule.min_atoms,
+                    "scaffold_allow_list": json.dumps(sorted(rule.allowed)),
+                    "n_shared_scaffolds": result.n_shared_scaffolds,
+                    "n_linked_scaffolds": result.n_linked_scaffolds,
+                    **{f"n_{name}": n for name, n in counts.items()},
+                },
+            )
             conn.commit()
             conn.execute(text(f"ANALYZE {D}.molecule_links"))
             conn.commit()

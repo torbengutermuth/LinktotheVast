@@ -260,7 +260,9 @@ MaxTautomers = Annotated[
 ]
 
 
-#: Defaults of `link sequences`, duplicated here so `--help` needs no heavy imports.
+#: Defaults of `link sequences` and `link molecules`, duplicated here so `--help`
+#: needs no heavy imports (tests/unit/test_cli.py checks they agree).
+DEFAULT_MIN_SCAFFOLD_ATOMS = 7
 DEFAULT_CHUNK_SIZE = 2_000
 STORE_MIN_IDENTITY = 70.0
 STORE_MIN_COVERAGE = 50.0
@@ -385,18 +387,35 @@ def build_activity_command(
 
 
 @link_app.command("molecules")
-def link_molecules_command(database_url: DatabaseUrl = None) -> None:
+def link_molecules_command(
+    database_url: DatabaseUrl = None,
+    min_scaffold_atoms: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Scaffold links only for Bemis-Murcko scaffolds with at least this many "
+            "heavy atoms, or on resources/scaffold_allow_list.toml (sugar rings); 0 links all.",
+        ),
+    ] = DEFAULT_MIN_SCAFFOLD_ATOMS,
+) -> None:
     """Rebuild derived.molecule_links (run both builds first)."""
     from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
+    from bioactivity_linker.molecules.scaffolds import ScaffoldRule
 
     try:
-        result = link_molecules(_database_url(database_url))
+        result = link_molecules(
+            _database_url(database_url), scaffold_rule=ScaffoldRule.load(min_scaffold_atoms)
+        )
     except LinkError as exc:
         raise _fail(str(exc)) from None
     tautomers = f", max {result.max_tautomers} tautomers" if result.max_tautomers else ""
     typer.echo(f"Linked molecules ({result.sample}{tautomers}):")
     for name, count in result.counts.items():
         typer.echo(f"  {name}: {count}")
+    typer.echo(
+        f"Scaffolds on both sides: {result.n_shared_scaffolds}, linked: "
+        f"{result.n_linked_scaffolds} (>= {result.min_scaffold_atoms} heavy atoms or allow-listed)"
+    )
 
 
 @link_app.command("sequences")
