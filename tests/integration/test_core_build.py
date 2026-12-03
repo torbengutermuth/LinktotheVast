@@ -21,6 +21,7 @@ from bioactivity_linker.ingestion.http import make_client
 from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
 from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
 from bioactivity_linker.ingestion.sources.pdb.entries import build_structure
+from bioactivity_linker.linking.entry_links import link_entries
 from bioactivity_linker.linking.molecule_links import LinkError, link_molecules
 from bioactivity_linker.molecules.scaffolds import ScaffoldRule, canonical_scaffold
 
@@ -608,3 +609,110 @@ def test_sample_extras_add_whole_entries_and_targets(
     build_structure(linker, tmp_path, workers=1, sample=sample, extras=SampleExtras())
     with pytest.raises(LinkError, match="different sample_extras"):
         link_molecules(linker)
+
+
+def _fake_alignments(url: str) -> None:
+    """Pretend BLAST ran: 1IEP's sequence matches ABL1 exactly, and its T315I variant
+    with one substitution at SEQRES position 93 (Thr315)."""
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        structure_id, sequence = conn.execute(
+            text(
+                "SELECT s.structure_sequence_id, s.sequence FROM core.structure_chains ch "
+                "JOIN core.structure_sequences s USING (structure_sequence_id) "
+                "WHERE ch.pdb_id = '1IEP' AND ch.asym_id = 'A'"
+            )
+        ).one()
+        assert sequence[92] == "T"  # Thr315
+        n = len(sequence)
+        activity = dict(
+            conn.execute(
+                text("SELECT sequence, activity_sequence_id FROM core.activity_sequences")
+            ).all()
+        )
+        for activity_id, n_identical, btop in (
+            (activity["MKINASE"], n, str(n)),
+            (activity["MKINASE-T315I"], n - 1, f"92TI{n - 93}"),
+        ):
+            identity = round(100 * n_identical / n, 3)
+            values = {
+                "s": structure_id, "a": activity_id, "i": identity, "k": n_identical, "n": n,
+                "b": btop,
+            }  # fmt: skip
+            conn.execute(
+                text(
+                    "INSERT INTO derived.sequence_alignments VALUES "
+                    "(:s, :a, 1, :i, :k, :n, 0, 0, 0, 1, :n, 1, :n, 0, 500, 1000, :b)"
+                ),
+                values,
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO derived.sequence_matches (structure_sequence_id, "
+                    "activity_sequence_id, identity, alignment_length, n_mismatches, n_gaps, "
+                    "structure_coverage, activity_coverage, shorter_coverage, evalue, bit_score, "
+                    "n_hsps, is_linked) "
+                    "VALUES (:s, :a, :i, :n, 0, 0, 100, 100, 100, 0, 500, 1, true)"
+                ),
+                values,
+            )
+    engine.dispose()
+
+
+ENTRY_LINKS_QUERY = """
+SELECT d.ligand_asym_id, d.chembl_activity_id, t.name, d.n_contact_chains, d.n_compared_chains,
+       d.n_site_residues, d.n_site_identical, d.n_site_unaligned, d.n_site_other_chain_residues,
+       d.has_site_mutation, d.site_mutations
+FROM derived.entry_link_details d
+JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+ORDER BY 1, 2
+"""
+
+
+def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    linker, _ = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    link_molecules(linker)
+    _fake_alignments(linker)
+    result = link_entries(linker)
+
+    rows = [tuple(r) for r in _rows(linker, ENTRY_LINKS_QUERY)]
+    # Both imatinib copies of 1IEP (label chains G on A, J on B), each linked to every
+    # imatinib activity on ABL1. The carazolols are on ABL1 too, but 2RH1's sequence has
+    # no match, so CAU gets no entry links.
+    assert [(r[0], r[1], r[2]) for r in rows] == [
+        (copy, activity, kind)
+        for copy in ("G", "J")
+        for activity, kind in (
+            (1001, "identical"),
+            (1002, "identical"),  # CHEMBL_DUP, merged with CHEMBL941
+            (1006, "identical"),  # T315I variant
+            (1008, "parent"),  # TFA salt
+            (1011, "identical"),  # T315I variant (variant 101, same sequence)
+        )
+    ]
+    by_key = {(r[0], r[1]): r[3:] for r in rows}
+    # Wild type: every binding-site residue identical, one touched and compared chain.
+    assert by_key[("G", 1001)] == (1, 1, 23, 23, 0, 0, False, None)
+    # T315I: Thr315 sits in both binding sites.
+    assert by_key[("G", 1006)][-2:] == (True, "A:T315I")
+    assert by_key[("J", 1006)][-2:] == (True, "B:T315I")
+    assert (result.n_links, result.n_links_with_mutation) == (10, 4)
+    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(10,)]
+
+    # A copy that touches no chain with a linked sequence gets no links.
+    engine = make_engine(linker)
+    with engine.begin() as conn:
+        for table in ("ligand_neighbor_residues", "ligand_chain_contacts"):
+            conn.execute(
+                text(
+                    f"DELETE FROM pdb_staging.{table} "
+                    "WHERE entry_id = '1IEP' AND ligand_asym_id = 'J'"
+                )
+            )
+    engine.dispose()
+    link_entries(linker)
+    assert {r[0] for r in _rows(linker, ENTRY_LINKS_QUERY)} == {"G"}
+
+    # Relinking molecules empties the entry links, which would be stale.
+    link_molecules(linker)
+    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(0,)]

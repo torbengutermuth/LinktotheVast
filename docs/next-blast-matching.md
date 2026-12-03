@@ -340,10 +340,11 @@ every sample build. Reproduced on `linker_sample` with ChEMBL 37:
   chain B in the publication) needs coordinate files, which are not
   downloaded (D1).
 
-The binding-site differences were computed with an ad-hoc script
-(neighbour residues → `core.structure_chains` → the best HSP's `btop` →
-`sequences/btop.py`), not yet by the pipeline; this is what the binding-site
-step of §4 should produce for every entry link.
+The binding-site differences were first computed with an ad-hoc script;
+since `link entries` (D4) the pipeline produces them for every entry link:
+in `derived.entry_link_details` for 3QRJ, the 8 T315I activities have
+`has_site_mutation = false` (22 of 22 site residues identical per copy), the
+13 others `site_mutations = 'A:I315T'` (copy C) or `'B:I315T'` (copy D).
 
 ## 5. Problems to expect
 

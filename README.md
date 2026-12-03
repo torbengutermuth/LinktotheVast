@@ -13,8 +13,8 @@ implemented and tested (see [Database setup](#database-setup) and
 [Downloading and loading data](#downloading-and-loading-data)). Sequence
 comparison and target links are implemented and verified on the 1/10 sample,
 not yet run on the full data
-([`docs/next-blast-matching.md`](docs/next-blast-matching.md)); entry links are
-not implemented. Decisions and open questions are tracked in
+([`docs/next-blast-matching.md`](docs/next-blast-matching.md)). Entry links with
+binding-site mutations are implemented and verified on the sample. Decisions and open questions are tracked in
 [`docs/decisions.md`](docs/decisions.md).
 
 ## Linking model
@@ -125,7 +125,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    on the 1/10 sample (2026-12-03), full run pending -- see
    [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
 9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
-10. Next: entry links (D4) and binding-site differences from the PDB contact data.
+10. ~~Entry links (D4) with binding-site mutations~~ (done, verified on the sample).
+11. Next: the full run, and validation against PDBbind.
 
 ## Local development
 
@@ -288,6 +289,14 @@ The hits are cached per content under `DATA_DIR/blast/`, so a rebuild of
 be changed by running `link targets` again. On the 1/10 sample the search
 takes under two minutes; the run book, the sample results, and the pitfalls
 are in [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+
+`link entries` (run last) links each ligand copy of a structure entry to the
+activity entries whose molecule is linked to it, if a sequence pair that
+passes the identity rule joins a chain the copy touches to the activity's
+target (D4). It also compares the binding site: every residue within ~5 Å of
+the copy is looked up in the alignment, and substitutions and gaps are listed
+as binding-site mutations (`A:I315T`). `derived.entry_links` holds the
+links, `derived.entry_link_details` everything about them in one row.
 
 #### A sample for fast iteration
 

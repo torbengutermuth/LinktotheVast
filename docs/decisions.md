@@ -120,7 +120,7 @@ How the types combine and are computed:
   - structure sequences are the PDB entity sequences (SEQRES);
   - for ChEMBL activities on variants, the variant sequence is used.
 
-### D4. Entry links: Accepted
+### D4. Entry links: Accepted (implemented 2026-12-03)
 
 A structure entry and an activity entry are linked only if their molecules
 are linked **and** their targets are linked. Each entry link records:
@@ -128,6 +128,37 @@ are linked **and** their targets are linked. Each entry link records:
 - the molecule link type;
 - the target link (best identity, number of linked sequences);
 - whether the matching structure chains are close to the ligand (D1).
+
+**Implementation, decided by the owner on 2026-12-03** (`link entries`,
+`linking/entry_links.py`):
+
+- **Per ligand copy:** every copy of the ligand in the PDB entry
+  (`core.structure_ligand_instances`) gets its own links, because the
+  residues around two copies, and so the binding-site mutations, can differ.
+- **The ligand must touch a matched chain:** a link needs a sequence pair
+  that passes the identity rule (`sequence_matches.is_linked`) between a
+  protein chain the copy touches (`pdb_staging.ligand_chain_contacts`, RCSB's
+  ~5 Å neighbours) and a sequence of the activity's target. Target links only
+  through other chains (a nanobody, a fusion partner) are discarded; on the
+  1/10 sample that removes 44 % of the (copy, activity target) pairs.
+- **Binding-site mutations:** the copy's neighbour residues
+  (`ligand_neighbor_residues`) on each touched chain with a linked sequence
+  are looked up in the best alignment (`btop`) with that chain's best linked
+  activity sequence of the target. A residue is `identical`, `substituted`
+  (another residue; an `X` on either side counts as a substitution), `gap`
+  (no residue in the activity sequence), or `unaligned` (outside the
+  alignment or without a position). Substitutions and gaps are binding-site
+  mutations, listed as `chain:<structure residue><PDB number><activity
+  residue>` (`-` for a gap). Unaligned residues are counted separately.
+  Residues on touched chains without a linked sequence are not compared, only
+  counted.
+- **Two tables:** `derived.entry_links` holds only the links (structure
+  entry, ligand copy, activity entry); `derived.entry_link_details` is a 1:1
+  lookup table with everything about a link (identifiers, molecule link,
+  identity of the compared sequence pair, binding-site counts and mutations),
+  so queries need no joins.
+- **Molecule link types:** all types, including `scaffold` (with the cutoff
+  of D2).
 
 ### D5. Unwanted ligands: Accepted [Q4]
 

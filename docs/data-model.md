@@ -105,6 +105,10 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 
 ### Entries
 
+- **`structure_ligand_instances`** (D4, 2026-12-03): every copy of a
+  structure entry's ligand: `pdb_id`, `asym_id` (label chain ID, as in the
+  contact tables), `auth_asym_id`, `auth_seq_id`, `comp_id`, flags, and
+  `n_neighbor_residues`. Entry links are made per copy.
 - **`structure_entries`**: one per (PDB ID, molecule), with the entry's
   target. `n_instances` counts the ligand copies;
   `is_subject_of_investigation` (RCSB ligand of interest) and `is_covalent`
@@ -135,7 +139,7 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ChEMBL version), build time, code, RDKit, and `chembl_structure_pipeline`
   versions, row counts, and duplicate and failure counts.
 
-## `derived` (molecule links, alignments, and target links implemented)
+## `derived` (molecule, target, and entry links implemented)
 
 - **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
   rank, most specific first), `name`, `description`: `identical`, `parent`,
@@ -170,9 +174,21 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   sequences each target has. All links that pass the identity rule are kept;
   best-match selection comes later. A link does **not** say that the ligand is
   close to the matched chain -- that is entry linking's job (D4).
-- **`entry_links`** (planned): structure entry, activity entry, molecule link
-  type, target link (identity, number of linked sequences), whether the linked
-  structure chains are close to the ligand. Rebuilt per run (D6).
+- **`entry_links`** (implemented, `bioactivity-linker link entries`; D4):
+  only the links: `entry_link_id`, `structure_entry_id`,
+  `structure_ligand_instance_id` (one link per ligand copy),
+  `activity_entry_id`. Linked when the molecules are linked and a linked
+  sequence pair joins a chain the ligand copy touches to the activity target.
+- **`entry_link_details`** (implemented; 1:1 with `entry_links`): a
+  denormalized lookup row per link: `pdb_id`, `comp_id`, the ligand's chain
+  and residue number, `chembl_activity_id`, both molecule IDs, the molecule
+  link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
+  target IDs, the best compared sequence pair (`structure_sequence_id`,
+  `activity_sequence_id`, `identity`, `shorter_coverage`, `evalue`),
+  `n_contact_chains`, `n_compared_chains`, and the binding-site comparison:
+  `n_site_residues`, `n_site_identical`, `n_site_substituted`,
+  `n_site_gaps`, `n_site_unaligned`, `n_site_other_chain_residues`,
+  `has_site_mutation`, `site_mutations` (e.g. `A:I315T`).
 - **`run_info`** (implemented, `component`, `key`, `value`): what produced the
   current rows of a component -- tool versions (BLAST+), parameters,
   thresholds, row counts -- exactly as `core.build_info` does per side. It

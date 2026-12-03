@@ -45,14 +45,20 @@ with a T4-lysozyme fusion also links to a lysozyme activity target. Entry
 linking has to check the contacts, through `core.structure_chains` and
 `pdb_staging.ligand_chain_contacts`.
 
-## Planned approach (entry links)
+## Implemented: entry links
 
-1. Join structure entries to molecule links, then to activity entries that
-   share a linked molecule.
-2. Keep only pairs whose targets have a target link.
-3. Store each entry link with its molecule link type, target link evidence
-   (best identity, number of linked sequences), and whether the linked
-   structure chains are close to the ligand.
+[`entry_links.py`](entry_links.py) (`bioactivity-linker link entries`, D4)
+links each ligand copy of a structure entry to the activity entries whose
+molecule is linked to the ligand's, if a linked sequence pair joins a chain
+the copy touches to a sequence of the activity's target. Per (copy, activity
+target) it compares the binding site with the target's sequence
+(`../sequences/sites.py`): every neighbour residue on a compared chain is
+identical, substituted, gap, or unaligned in the best alignment's `btop`.
+`derived.entry_links` holds the links; `derived.entry_link_details` one
+lookup row per link with all identifiers, the molecule link, the identity,
+and the binding-site mutations (`A:I315T`). Run it last:
+`link molecules` → `link sequences` → `link targets` → `link entries`; each
+earlier step empties the entry links.
 
 ## Validation
 
@@ -60,7 +66,6 @@ PDBbind pairs serve as ground truth. Each run reports how many PDBbind pairs
 are recovered, broken down by molecule link type and target identity, so the
 effect of threshold changes can be compared.
 
-`service.py` is a placeholder and does not generate entry links yet.
 [`sides.py`](sides.py) holds the check that both sides come from comparable
 builds (the same sample, D14, and the same tautomer limit, D13), shared by
-`link molecules`, `link sequences`, and `link targets`.
+all four link commands.

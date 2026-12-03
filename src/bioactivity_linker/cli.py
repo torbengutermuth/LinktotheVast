@@ -418,6 +418,31 @@ def link_molecules_command(
     )
 
 
+@link_app.command("entries")
+def link_entries_command(database_url: DatabaseUrl = None) -> None:
+    """Rebuild derived.entry_links and entry_link_details (run the other link steps first)."""
+    from bioactivity_linker.linking.entry_links import LinkError, link_entries
+
+    try:
+        result = link_entries(_database_url(database_url))
+    except LinkError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Linked entries ({result.sample}):")
+    typer.echo(f"  ligand copies with a molecule link: {result.n_instances}")
+    typer.echo(
+        f"  (copy, activity target) with a touched, linked chain: {result.n_sites} "
+        f"({result.n_sites_with_mutation} with a binding-site mutation)"
+    )
+    typer.echo(
+        f"  entry links: {result.n_links} ({result.n_links_with_mutation} with a "
+        "binding-site mutation)"
+    )
+    for name, count in result.by_type.items():
+        typer.echo(f"    {name}: {count}")
+    for name, seconds in result.seconds.items():
+        typer.echo(f"  {name}: {seconds:.0f} s")
+
+
 @link_app.command("sequences")
 def link_sequences_command(
     data_dir: DataDir = None,

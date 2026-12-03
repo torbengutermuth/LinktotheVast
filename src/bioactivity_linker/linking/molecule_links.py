@@ -228,7 +228,10 @@ def link_molecules(database_url: str, *, scaffold_rule: ScaffoldRule | None = No
                 min_scaffold_atoms=rule.min_atoms,
             )
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
-            conn.execute(text(f"TRUNCATE {D}.molecule_links"))
+            # The entry links are built on the molecule links: stale from here on.
+            conn.execute(
+                text(f"TRUNCATE {D}.entry_link_details, {D}.entry_links, {D}.molecule_links")
+            )
             _linked_scaffolds(conn, rule, result)
             for name, statement in STATEMENTS:
                 started = time.monotonic()

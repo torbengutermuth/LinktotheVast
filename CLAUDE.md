@@ -21,8 +21,9 @@ implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
 links (`linking/target_links.py`, `link targets`, D3/D15) are implemented and
 verified on the 1/10 sample (2026-12-03, results in
 `docs/next-blast-matching.md` §2a), not yet run on the full data. Activity
-targets have one variant target per variant sequence (D16). Entry linking (`linking/service.py`),
-`derived.entry_links`, and the BindingDB and PDBbind adapters are placeholders.
+targets have one variant target per variant sequence (D16). Entry links with
+binding-site mutations (`linking/entry_links.py`, `link entries`, D4) are
+implemented and verified on the sample. The BindingDB and PDBbind adapters are placeholders.
 Their READMEs describe the *planned* design. Don't treat them as existing
 behaviour.
 
@@ -50,6 +51,7 @@ uv run bioactivity-linker build structure|activity --max-tautomers 1000   # taut
 uv run bioactivity-linker link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
 uv run bioactivity-linker link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
 uv run bioactivity-linker link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
+uv run bioactivity-linker link entries                    # derived.entry_links + entry_link_details (D4)
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -126,6 +128,9 @@ molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms
                           allow-list resources/scaffold_allow_list.toml (sugar rings)
 linking/sides.py          require_matching_builds: both sides from comparable builds (D13, D14)
 linking/target_links.py   link_targets: D3 rule over derived.sequence_matches -> target_links
+linking/entry_links.py    link_entries: per ligand copy, molecule link AND linked sequence pair on a
+                          touched chain -> entry_links; binding-site comparison -> entry_link_details
+sequences/sites.py        compare_site: neighbour residues through btop (identical/substituted/gap/unaligned)
 sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)
 sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, run fingerprint
 sequences/rules.py        storage thresholds and the identity rule of D3
@@ -168,9 +173,10 @@ Key invariants to preserve when touching ingestion:
   Molecules without a linkable part (D12) are not stored, so they give no
   entries; downstream code must use only parts with `is_linkable`.
   Builds `TRUNCATE ... CASCADE`, which also empties `derived.molecule_links`,
-  `sequence_alignments`, `sequence_matches`, and `target_links` (stale keys):
-  after building, run `link molecules`, then `link sequences --reload-only`
-  (the hit files survive) and `link targets`. `core.structure_chains`
+  `sequence_alignments`, `sequence_matches`, `target_links`, and the entry
+  links (stale keys): after building, run `link molecules`, then
+  `link sequences --reload-only` (the hit files survive), `link targets`, and
+  `link entries`. Each link step also empties the entry links, which depend on it. `core.structure_chains`
   (pdb_id, asym_id -> structure_sequence_id) is the only join from a ligand
   contact to a sequence; keep it filled by the structure build. Iterate on the 1/10
   sample in the `linker_sample` database (D14); the bucket rule must stay

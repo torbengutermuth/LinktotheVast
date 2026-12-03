@@ -305,6 +305,31 @@ class StructureEntry(Base):
     is_covalent: Mapped[bool] = mapped_column(Boolean)
 
 
+class StructureLigandInstance(Base):
+    """One copy of an entry's ligand (``pdb_staging.ligand_instances``).
+
+    Entry links are made per instance (D4, 2026-12-03), because the residues
+    around two copies of a ligand can differ, and with them the binding-site
+    mutations. ``asym_id`` is the *label* chain ID of the ligand, which the
+    contact tables use (``ligand_chain_contacts.ligand_asym_id``).
+    """
+
+    __tablename__ = "structure_ligand_instances"
+    __table_args__ = (UniqueConstraint("pdb_id", "asym_id"), SCHEMA)
+
+    structure_ligand_instance_id: Mapped[int] = _key()
+    structure_entry_id: Mapped[int] = _fk("structure_entries")
+    pdb_id: Mapped[str] = mapped_column(String(12))
+    asym_id: Mapped[str] = mapped_column(Text)
+    auth_asym_id: Mapped[str | None] = mapped_column(Text)
+    auth_seq_id: Mapped[str | None] = mapped_column(Text)
+    comp_id: Mapped[str] = mapped_column(String(5))
+    is_subject_of_investigation: Mapped[bool | None] = mapped_column(Boolean)
+    is_covalent: Mapped[bool | None] = mapped_column(Boolean)
+    #: Residues RCSB lists within ~5 A of this copy.
+    n_neighbor_residues: Mapped[int | None] = mapped_column(Integer)
+
+
 # --- Activity side (ChEMBL) --------------------------------------------------
 
 
@@ -720,3 +745,100 @@ class TargetLink(Base):
     #: Sequences the targets have in total (``*_targets.n_sequences``).
     n_structure_sequences: Mapped[int] = mapped_column(Integer)
     n_activity_sequences: Mapped[int] = mapped_column(Integer)
+
+
+class EntryLink(Base):
+    """A structure entry (one ligand copy) linked to an activity entry (D4).
+
+    Linked when the molecules are linked (``molecule_links``) and a sequence
+    pair that passes the identity rule (``sequence_matches.is_linked``) joins a
+    chain the ligand copy touches to a sequence of the activity's target.
+    Nothing but the link; everything about it is in ``entry_link_details``.
+    Rebuilt by ``bioactivity-linker link entries``.
+    """
+
+    __tablename__ = "entry_links"
+    __table_args__ = (
+        UniqueConstraint("structure_ligand_instance_id", "activity_entry_id"),
+        Index("ix_derived_entry_links_structure_entry_id", "structure_entry_id"),
+        Index("ix_derived_entry_links_activity_entry_id", "activity_entry_id"),
+        DERIVED,
+    )
+
+    entry_link_id: Mapped[int] = _key()
+    structure_entry_id: Mapped[int] = _core_fk("structure_entries")
+    structure_ligand_instance_id: Mapped[int] = _core_fk("structure_ligand_instances")
+    activity_entry_id: Mapped[int] = _core_fk("activity_entries")
+
+
+class EntryLinkDetail(Base):
+    """Everything about an entry link in one row, for lookups without joins (1:1).
+
+    Denormalized on purpose: the identifiers people filter by, the molecule
+    link, the target identity of the best compared sequence pair, and the
+    binding-site comparison of the ligand copy against the activity's target.
+
+    Binding site: the residues RCSB lists within ~5 A of the ligand copy, on
+    the chains that carry a sequence linked to the activity target ("compared
+    chains"; per chain its best linked activity sequence). Each residue is
+    looked up in the best alignment (``btop``): ``identical``, ``substituted``
+    (another residue, ``X`` included), ``gap`` (no residue in the activity
+    sequence), or ``unaligned`` (outside the alignment, or without a position).
+    Substitutions and gaps are binding-site mutations (``site_mutations``,
+    ``chain:<structure residue><PDB number><activity residue>``, ``-`` for a
+    gap). Residues on contacted chains without a linked sequence are only
+    counted (``n_site_other_chain_residues``).
+    """
+
+    __tablename__ = "entry_link_details"
+    __table_args__ = (
+        Index("ix_derived_entry_link_details_pdb_id", "pdb_id"),
+        Index("ix_derived_entry_link_details_chembl_activity_id", "chembl_activity_id"),
+        Index("ix_derived_entry_link_details_activity_entry_id", "activity_entry_id"),
+        Index("ix_derived_entry_link_details_structure_entry_id", "structure_entry_id"),
+        DERIVED,
+    )
+
+    entry_link_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey(f"{DERIVED_SCHEMA}.entry_links.entry_link_id"), primary_key=True
+    )
+    structure_entry_id: Mapped[int] = mapped_column(BigInteger)
+    structure_ligand_instance_id: Mapped[int] = mapped_column(BigInteger)
+    activity_entry_id: Mapped[int] = mapped_column(BigInteger)
+    # Identifiers.
+    pdb_id: Mapped[str] = mapped_column(String(12))
+    comp_id: Mapped[str] = mapped_column(String(5))
+    ligand_asym_id: Mapped[str] = mapped_column(Text)
+    ligand_auth_asym_id: Mapped[str | None] = mapped_column(Text)
+    ligand_auth_seq_id: Mapped[str | None] = mapped_column(Text)
+    chembl_activity_id: Mapped[int] = mapped_column(BigInteger)
+    # Molecules (D2).
+    structure_molecule_id: Mapped[int] = mapped_column(BigInteger)
+    activity_molecule_id: Mapped[int] = mapped_column(BigInteger)
+    molecule_link_type_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey(f"{DERIVED_SCHEMA}.molecule_link_types.molecule_link_type_id")
+    )
+    subset_direction: Mapped[str | None] = mapped_column(Text)
+    same_inchi: Mapped[bool | None] = mapped_column(Boolean)
+    # Targets (D3): the best linked sequence pair on a chain the ligand copy touches.
+    structure_target_id: Mapped[int] = mapped_column(BigInteger)
+    activity_target_id: Mapped[int] = mapped_column(BigInteger)
+    structure_sequence_id: Mapped[int] = mapped_column(BigInteger)
+    activity_sequence_id: Mapped[int] = mapped_column(BigInteger)
+    identity: Mapped[float] = mapped_column(Numeric(6, 3))
+    shorter_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
+    evalue: Mapped[float] = mapped_column(Float)
+    #: Protein chains with a sequence that the ligand copy touches, and those of
+    #: them with a sequence linked to the activity target.
+    n_contact_chains: Mapped[int] = mapped_column(SmallInteger)
+    n_compared_chains: Mapped[int] = mapped_column(SmallInteger)
+    # Binding site.
+    n_site_residues: Mapped[int] = mapped_column(Integer)
+    n_site_identical: Mapped[int] = mapped_column(Integer)
+    n_site_substituted: Mapped[int] = mapped_column(Integer)
+    n_site_gaps: Mapped[int] = mapped_column(Integer)
+    n_site_unaligned: Mapped[int] = mapped_column(Integer)
+    n_site_other_chain_residues: Mapped[int] = mapped_column(Integer)
+    has_site_mutation: Mapped[bool] = mapped_column(Boolean)
+    #: Space separated, e.g. ``A:I315T B:I315T``; NULL without mutations.
+    site_mutations: Mapped[str | None] = mapped_column(Text)

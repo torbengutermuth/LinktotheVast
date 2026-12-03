@@ -139,7 +139,10 @@ def link_targets(database_url: str, *, rule: TargetRule | None = None) -> Target
             logger.info("%d sequence pairs pass the identity rule", result.n_linked_sequence_pairs)
 
             started = time.monotonic()
-            conn.execute(text(f"TRUNCATE {D}.target_links"))
+            # is_linked may have changed, so the entry links are stale.
+            conn.execute(
+                text(f"TRUNCATE {D}.entry_link_details, {D}.entry_links, {D}.target_links")
+            )
             conn.execute(text(PAIRS))
             conn.execute(text("ANALYZE tmp_pairs"))
             conn.execute(text(COUNTS))

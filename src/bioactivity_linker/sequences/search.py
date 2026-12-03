@@ -77,7 +77,14 @@ WORK_MEM = "512MB"
 #: Bytes per read when streaming a hit file into ``COPY``.
 BLOCK = 1 << 20
 
-TABLES = ("sequence_alignments", "sequence_matches", "target_links")
+#: Emptied by a load: these, and the tables built on them (target and entry links).
+TABLES = (
+    "sequence_alignments",
+    "sequence_matches",
+    "target_links",
+    "entry_link_details",
+    "entry_links",
+)
 
 
 class BlastRunError(RuntimeError):

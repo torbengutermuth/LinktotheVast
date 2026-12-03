@@ -69,6 +69,7 @@ TABLES = (
     "structure_targets",
     "structure_target_sequences",
     "structure_entries",
+    "structure_ligand_instances",
 )
 
 S = PDB_STAGING_SCHEMA
@@ -77,7 +78,8 @@ C = CORE_SCHEMA
 #: Ligand instances that can form entries: not excluded, in an entry with a protein chain.
 INSTANCES = f"""
 CREATE TEMP TABLE tmp_instances AS
-SELECT l.entry_id, l.comp_id, l.is_subject_of_investigation, l.is_covalent_to_polymer
+SELECT l.entry_id, l.comp_id, l.is_subject_of_investigation, l.is_covalent_to_polymer,
+       l.asym_id, l.auth_asym_id, l.auth_seq_id, l.n_neighbor_residues
 FROM {S}.ligand_instances l
 LEFT JOIN {S}.unwanted_ligands u ON u.het_code = l.comp_id
 WHERE (u.status IS NULL OR u.status <> 'exclude')
@@ -186,6 +188,19 @@ FILL = [
     JOIN tmp_entry_targets et ON et.entry_id = i.entry_id
     JOIN {C}.structure_targets t ON t.sequence_set_md5 = et.sequence_set_md5
     GROUP BY i.entry_id, src.structure_molecule_id, t.structure_target_id
+    """,
+    # Every copy of the ligand, for entry links per instance (D4).
+    f"""
+    INSERT INTO {C}.structure_ligand_instances
+        (structure_ligand_instance_id, structure_entry_id, pdb_id, asym_id, auth_asym_id,
+         auth_seq_id, comp_id, is_subject_of_investigation, is_covalent, n_neighbor_residues)
+    SELECT row_number() OVER (ORDER BY i.entry_id, i.asym_id), e.structure_entry_id,
+           i.entry_id, i.asym_id, i.auth_asym_id, i.auth_seq_id, i.comp_id,
+           i.is_subject_of_investigation, i.is_covalent_to_polymer, i.n_neighbor_residues
+    FROM tmp_instances i
+    JOIN {C}.structure_molecule_sources src ON src.comp_id = i.comp_id
+    JOIN {C}.structure_entries e
+      ON e.pdb_id = i.entry_id AND e.structure_molecule_id = src.structure_molecule_id
     """,
 ]
 

@@ -85,9 +85,10 @@ sets), so a rebuild of `core` only has to map them onto the new keys
 
 ### 4. Entry linking
 
-`src/bioactivity_linker/linking/` joins structure entries and activity
-entries through molecule links **and** target links, and records the
-evidence from both (D4).
+`src/bioactivity_linker/linking/entry_links.py` (`link entries`) joins each
+ligand copy of a structure entry to activity entries through molecule links
+**and** a linked sequence pair on a chain the copy touches, and records the
+evidence from both plus the binding-site mutations (D4).
 
 ## Data flow
 
