@@ -238,7 +238,8 @@ INSERT_DETAILS = f"""
 INSERT INTO {D}.entry_link_details
     (entry_link_id, structure_entry_id, structure_ligand_instance_id, activity_entry_id,
      pdb_id, comp_id, ligand_asym_id, ligand_auth_asym_id, ligand_auth_seq_id,
-     chembl_activity_id, structure_molecule_id, activity_molecule_id, molecule_link_type_id,
+     is_subject_of_investigation, is_covalent, chembl_activity_id, structure_molecule_id,
+     activity_molecule_id, molecule_link_type_id,
      subset_direction, same_inchi, structure_target_id, activity_target_id, target_type,
      structure_sequence_id, activity_sequence_id, identity, shorter_coverage, evalue,
      bit_score, best_pair_identity, n_matched_structure_sequences, n_structure_sequences,
@@ -248,7 +249,8 @@ INSERT INTO {D}.entry_link_details
      site_coverage, has_site_mutation, site_mutations)
 SELECT l.entry_link_id, l.structure_entry_id, l.structure_ligand_instance_id,
        l.activity_entry_id, li.pdb_id, li.comp_id, li.asym_id, li.auth_asym_id,
-       li.auth_seq_id, l.chembl_activity_id, l.structure_molecule_id, l.activity_molecule_id,
+       li.auth_seq_id, li.is_subject_of_investigation, li.is_covalent, l.chembl_activity_id,
+       l.structure_molecule_id, l.activity_molecule_id,
        l.molecule_link_type_id, l.subset_direction, l.same_inchi, e.structure_target_id,
        l.activity_target_id, at.target_type, s.structure_sequence_id, s.activity_sequence_id,
        s.identity,

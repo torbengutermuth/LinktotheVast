@@ -194,6 +194,11 @@ are linked **and** their targets are linked. Each entry link records:
      (`n_best_targets` > 1); in the sample these are the same protein under
      two ChEMBL targets with identical sequences. `is_best_link` marks every
      link (activity entry) of a best target at the best molecule level.
+
+  The ligand copy's RCSB "ligand of interest" flag and covalent binding are
+  copied into `entry_link_details` for filtering, but deliberately do not
+  take part in the selection (2026-12-03): the flag is incomplete, and a
+  cofactor can be the subject of a study.
 - **Several sequences only where they belong together:** for PROTEIN
   COMPLEX, PROTEIN COMPLEX GROUP, PROTEIN-PROTEIN INTERACTION, CHIMERIC
   PROTEIN, and PROTEIN NUCLEIC-ACID COMPLEX, each touched chain is compared

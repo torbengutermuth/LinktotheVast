@@ -759,6 +759,11 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
         (1012, "PROTEIN FAMILY", 2, False, 1),
     ]
     assert (result.n_copies_linked, result.n_copies_with_tie, result.n_best_links) == (2, 0, 4)
+    # The copy's flags, for filtering: imatinib in 1IEP is the ligand of interest, not covalent.
+    assert _rows(
+        linker,
+        "SELECT DISTINCT is_subject_of_investigation, is_covalent FROM derived.entry_link_details",
+    ) == [(True, False)]
 
     # A copy that touches no chain with a linked sequence gets no links.
     engine = make_engine(linker)

@@ -181,7 +181,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   sequence pair joins a chain the ligand copy touches to the activity target.
 - **`entry_link_details`** (implemented; 1:1 with `entry_links`): a
   denormalized lookup row per link: `pdb_id`, `comp_id`, the ligand's chain
-  and residue number, `chembl_activity_id`, both molecule IDs, the molecule
+  and residue number, the copy's `is_subject_of_investigation` (RCSB ligand
+  of interest) and `is_covalent` flags (recorded for filtering; they do not
+  affect linking or selection), `chembl_activity_id`, both molecule IDs, the molecule
   link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
   target IDs, the compared sequence pairs merged as one (`identity`,
   `shorter_coverage`, `bit_score`, the weakest `evalue`; D4), the strongest

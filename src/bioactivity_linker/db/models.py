@@ -816,6 +816,12 @@ class EntryLinkDetail(Base):
     ligand_asym_id: Mapped[str] = mapped_column(Text)
     ligand_auth_asym_id: Mapped[str | None] = mapped_column(Text)
     ligand_auth_seq_id: Mapped[str | None] = mapped_column(Text)
+    #: Of the ligand copy (structure_ligand_instances), for filtering without a join:
+    #: RCSB's "ligand of interest" flag (NULL if RCSB gives none), and whether the
+    #: copy is covalently bound to a polymer chain. Recorded only; they do not
+    #: affect linking or the best-link selection (decided 2026-12-03).
+    is_subject_of_investigation: Mapped[bool | None] = mapped_column(Boolean)
+    is_covalent: Mapped[bool | None] = mapped_column(Boolean)
     chembl_activity_id: Mapped[int] = mapped_column(BigInteger)
     # Molecules (D2).
     structure_molecule_id: Mapped[int] = mapped_column(BigInteger)
