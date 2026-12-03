@@ -5,9 +5,10 @@ D3 and D15 in [`../../../docs/decisions.md`](../../../docs/decisions.md), and
 the run book and risk list in
 [`../../../docs/next-blast-matching.md`](../../../docs/next-blast-matching.md).
 
-**Status (2026-12-02): written, not yet run on real data.** BLAST+ is an
-external program and must be installed separately (system package, bioconda, or
-a container).
+**Status (2026-12-03): verified on the 1/10 sample** (BLAST+ 2.16.0, results
+in `next-blast-matching.md` §2a); the full run is pending. BLAST+ is an
+external program and must be installed separately (`apt install ncbi-blast+`,
+bioconda, or a container).
 
 ## Modules
 

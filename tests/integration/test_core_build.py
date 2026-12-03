@@ -16,7 +16,7 @@ from rdkit import Chem
 from sqlalchemy import text
 
 from bioactivity_linker.db import make_engine
-from bioactivity_linker.ingestion.entries import in_sample
+from bioactivity_linker.ingestion.entries import SampleExtras, in_sample
 from bioactivity_linker.ingestion.http import make_client
 from bioactivity_linker.ingestion.sources.chembl_entries import build_activity
 from bioactivity_linker.ingestion.sources.pdb import download_pdb, load_pdb
@@ -151,7 +151,8 @@ INSERT INTO component_sequences VALUES
     (10, 'P00519', 'MKINASE', 'PROTEIN'), (30, 'P11111', 'MALPHA', 'PROTEIN'),
     (31, 'P22222', 'MBETA', 'PROTEIN');
 INSERT INTO target_components VALUES (1, 10), (3, 30), (3, 31);
-INSERT INTO variant_sequences VALUES (100, 'T315I', 'P00519', 'MKINASE-T315I');
+INSERT INTO variant_sequences VALUES (100, 'T315I', 'P00519', 'MKINASE-T315I'),
+    (101, 'T315I', 'Q99999', 'MKINASE-T315I');
 INSERT INTO assay_type VALUES ('B', 'Binding');
 INSERT INTO bioassay_ontology VALUES ('BAO_0000357', 'single protein format');
 INSERT INTO confidence_score_lookup VALUES (9, 'Direct single protein target assigned');
@@ -165,7 +166,8 @@ INSERT INTO assays (assay_id, chembl_id, doc_id, tid, variant_id, description, a
     (1, 'CHEMBL_A1', 500, 1, NULL, 'Inhibition of ABL1', 'B', 'BAO_0000357', 9, 'D', 1),
     (2, 'CHEMBL_A2', 500, 2, NULL, 'K562 proliferation', 'F', NULL, 1, 'N', 1),
     (3, 'CHEMBL_A3', 500, 1, 100, 'Inhibition of ABL1 T315I', 'B', NULL, 9, 'D', 1),
-    (4, 'CHEMBL_A4', 500, 3, NULL, 'Complex binding', 'B', NULL, 7, 'D', 1);
+    (4, 'CHEMBL_A4', 500, 3, NULL, 'Complex binding', 'B', NULL, 7, 'D', 1),
+    (5, 'CHEMBL_A5', 500, 1, 101, 'Inhibition of ABL1 T315I again', 'B', NULL, 9, 'D', 1);
 INSERT INTO molecule_dictionary VALUES
     (1, 'CHEMBL941'), (2, 'CHEMBL_DUP'), (3, 'CHEMBL_NOSTRUCT'), (4, 'CHEMBL_BROKEN'),
     (5, 'CHEMBL_SALT'), (6, 'CHEMBL_TFA_SALT'), (7, 'CHEMBL_GLYCEROL'), (8, 'CHEMBL_TFA');
@@ -181,7 +183,8 @@ INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type,
     (1007, 4, 500, 5, 'Ki', '=', 5, 'uM', 5.3, NULL),
     (1008, 1, 500, 6, 'IC50', '=', 20, 'nM', 7.7, NULL),
     (1009, 1, 500, 7, 'IC50', '>', 100000, 'nM', NULL, NULL),
-    (1010, 1, 500, 8, 'IC50', '>', 100000, 'nM', NULL, NULL);
+    (1010, 1, 500, 8, 'IC50', '>', 100000, 'nM', NULL, NULL),
+    (1011, 5, 500, 1, 'IC50', '>', 10000, 'nM', NULL, NULL);
 """
 
 
@@ -261,9 +264,11 @@ def test_build_activity(tmp_path, make_pg_database):
         (1008, "CHEMBL_TFA_SALT", 1, None, 1),
         # 1009 is glycerol, an unwanted ligand (review codes like STI are not excluded).
         (1010, "CHEMBL_TFA", 1, None, 1),
+        # Variant 101 has variant 100's sequence: the same variant target (D16).
+        (1011, "CHEMBL941", 1, 100, 1),
     ]
     assert entries[1][8] == "Values outside range" and float(entries[0][7]) == 7.6
-    assert {r[9] for r in entries} == {"CHEMBL_A1", "CHEMBL_A3", "CHEMBL_A4"}
+    assert {r[9] for r in entries} == {"CHEMBL_A1", "CHEMBL_A3", "CHEMBL_A4", "CHEMBL_A5"}
     columns = _rows(
         linker,
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'core' "
@@ -275,16 +280,29 @@ def test_build_activity(tmp_path, make_pg_database):
         "activity_molecule_id",
         "activity_target_id",
     ]
-    assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 6
+    assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 7
 
     variant = _rows(
         linker,
-        """SELECT s.sequence, ts.is_variant, t.mutation FROM core.activity_targets t
+        """SELECT s.sequence, ts.is_variant, t.mutation, t.name, t.variant_number, t.pref_name
+           FROM core.activity_targets t
            JOIN core.activity_target_sequences ts USING (activity_target_id)
            JOIN core.activity_sequences s USING (activity_sequence_id)
-           WHERE t.chembl_variant_id = 100""",
+           WHERE t.chembl_variant_id IS NOT NULL""",
     )
-    assert variant == [("MKINASE-T315I", True, "T315I")]
+    assert variant == [("MKINASE-T315I", True, "T315I", "ABL1_variant1", 1, "ABL1")]
+    # Variant assays link to the variant target only (D16); the original keeps its name.
+    assay_targets = _rows(
+        linker,
+        """SELECT a.chembl_id, t.name FROM core.activity_assays a
+           JOIN core.activity_targets t USING (activity_target_id) ORDER BY 1""",
+    )
+    assert [tuple(r) for r in assay_targets] == [
+        ("CHEMBL_A1", "ABL1"),
+        ("CHEMBL_A3", "ABL1_variant1"),
+        ("CHEMBL_A4", "Complex"),
+        ("CHEMBL_A5", "ABL1_variant1"),
+    ]
     [assay] = _rows(
         linker,
         "SELECT description, assay_type_description, bao_format_label, confidence_description, "
@@ -447,7 +465,9 @@ def _add_link_compounds(url: str) -> None:
     engine.dispose()
 
 
-def _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=None):
+def _both_sides(
+    tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=None, extras=None
+):
     linker, chembl = make_pg_database(), make_pg_database()
     with make_client(transport=pdb_transport) as client:
         download_pdb(tmp_path, release="r1", client=client, policy=no_sleep_policy)
@@ -455,8 +475,8 @@ def _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy, samp
     _migrate(linker)
     _fake_chembl(chembl)
     _add_link_compounds(chembl)
-    build_structure(linker, tmp_path, workers=1, sample=sample)
-    build_activity(linker, chembl, tmp_path, workers=1, sample=sample)
+    build_structure(linker, tmp_path, workers=1, sample=sample, extras=extras)
+    build_activity(linker, chembl, tmp_path, workers=1, sample=sample, extras=extras)
     return linker, chembl
 
 
@@ -505,8 +525,9 @@ def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_poli
 def test_sample_keeps_related_molecules_together(
     tmp_path, make_pg_database, pdb_transport, no_sleep_policy
 ):
+    # The fake ChEMBL has CHEMBL1862, so the packaged extras would add its activities.
     linker, chembl = _both_sides(
-        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=2
+        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=2, extras=SampleExtras()
     )
     info = dict(_rows(linker, "SELECT side || ':' || key, value FROM core.build_info"))
     assert info["structure:sample"] == info["activity:sample"] == "1/2"
@@ -535,4 +556,42 @@ def test_sample_keeps_related_molecules_together(
     link_molecules(linker)  # same sample on both sides: fine
     build_structure(linker, tmp_path, workers=1)  # now full vs. 1/2
     with pytest.raises(LinkError, match="different sample"):
+        link_molecules(linker)
+
+
+def test_sample_extras_add_whole_entries_and_targets(
+    tmp_path, make_pg_database, pdb_transport, no_sleep_policy
+):
+    """The extras (``sample_extras.toml``) come on top of the bucket rule, on both sides."""
+    keys = [
+        "KTUFNOKKBVMGRW-UHFFFAOYSA-N",  # imatinib (STI, CHEMBL941)
+        Chem.MolToInchiKey(Chem.MolFromSmiles(CARAZOLOL_S)),
+    ]
+    # A sample so sparse that the bucket alone keeps none of the test's molecules.
+    sample = next(n for n in range(1000, 2000) if not any(in_sample(k, n) for k in keys))
+    extras = SampleExtras(pdb_ids=("1IEP",), chembl_targets=("CHEMBL1862",))
+    linker, _ = _both_sides(
+        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=sample, extras=extras
+    )
+
+    entries = _rows(linker, "SELECT pdb_id FROM core.structure_entries ORDER BY 1")
+    assert entries == [("1IEP",)]  # not 2RH1 (CAU)
+    assays = _rows(
+        linker,
+        """SELECT DISTINCT a.chembl_id, t.chembl_id FROM core.activity_entry_details x
+           JOIN core.activity_assays a USING (activity_assay_id)
+           JOIN core.activity_targets t USING (activity_target_id) ORDER BY 1""",
+    )
+    # All ABL1 assays, the variant assays included; not the complex (CHEMBL2095).
+    assert [tuple(r) for r in assays] == [
+        ("CHEMBL_A1", "CHEMBL1862"),
+        ("CHEMBL_A3", "CHEMBL1862"),
+        ("CHEMBL_A5", "CHEMBL1862"),
+    ]
+    info = dict(_rows(linker, "SELECT side || ':' || key, value FROM core.build_info"))
+    assert info["structure:sample_extras"] == info["activity:sample_extras"] == extras.label()
+    link_molecules(linker)
+
+    build_structure(linker, tmp_path, workers=1, sample=sample, extras=SampleExtras())
+    with pytest.raises(LinkError, match="different sample_extras"):
         link_molecules(linker)

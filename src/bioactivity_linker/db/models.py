@@ -366,7 +366,7 @@ class ActivitySequence(Base):
 
 
 class ActivityTarget(Base):
-    """A ChEMBL target, or a target with a variant (one target per variant sequence)."""
+    """A ChEMBL target, or a variant target: one per (ChEMBL target, variant sequence) (D16)."""
 
     __tablename__ = "activity_targets"
     __table_args__ = (
@@ -377,9 +377,16 @@ class ActivityTarget(Base):
     activity_target_id: Mapped[int] = _key()
     chembl_tid: Mapped[int] = mapped_column(BigInteger)
     chembl_id: Mapped[str | None] = mapped_column(Text)
-    #: NULL for the target as defined in ChEMBL; set for a variant target.
+    #: NULL for the target as defined in ChEMBL; for a variant target the smallest ChEMBL
+    #: variant_id with its sequence (several only if ChEMBL repeats a sequence).
     chembl_variant_id: Mapped[int | None] = mapped_column(BigInteger)
+    #: ChEMBL's mutation names of the variant(s), comma separated.
     mutation: Mapped[str | None] = mapped_column(Text)
+    #: ChEMBL's pref_name, or ``<pref_name>_variant<n>`` for a variant target (D16).
+    name: Mapped[str | None] = mapped_column(Text)
+    #: n of ``_variant<n>``: 1, 2, ... per ChEMBL target in variant_id order.
+    variant_number: Mapped[int | None] = mapped_column(SmallInteger)
+    #: ChEMBL's pref_name of the original target (unchanged for variant targets).
     pref_name: Mapped[str | None] = mapped_column(Text)
     target_type: Mapped[str | None] = mapped_column(Text)
     organism: Mapped[str | None] = mapped_column(Text)

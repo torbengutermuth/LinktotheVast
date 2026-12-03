@@ -2,6 +2,9 @@
 
 import hashlib
 
+import pytest
+
+from bioactivity_linker.ingestion.entries import SampleExtras
 from bioactivity_linker.ingestion.sources.chembl_entries import (
     Component,
     TargetInfo,
@@ -65,9 +68,61 @@ def test_define_targets():
     assert [s.sequence for s in definitions[2].sequences] == ["MALPHA", "MBETA"]
     assert definitions[1].mutation == "T315I"
     assert [s.sequence for s in definitions[1].sequences] == ["MKINASE-T315I"]
+    assert [d.name for d in definitions] == [
+        "target 1",
+        "target 1_variant1",
+        "target 2",
+        "target 3_variant1",
+    ]
+    assert definitions[1].variant_ids == (6,) and definitions[0].variant_number is None
+
+
+def test_variant_targets_are_numbered_per_target_in_variant_order():
+    variants = [
+        Variant(1, 9, "Y253F", "P00519", "MKINASE-Y253F"),
+        Variant(1, 6, "T315I", "P00519", "MKINASE-T315I"),
+        Variant(2, 7, "A2V", "P22222", "MBETA-V"),
+    ]
+    definitions = define_targets(TARGETS, [KINASE, ALPHA, BETA], variants)
+    named = [(d.variant_id, d.variant_number, d.name) for d in definitions if d.variant_id]
+    assert named == [
+        (6, 1, "target 1_variant1"),
+        (9, 2, "target 1_variant2"),
+        (7, 1, "target 2_variant1"),
+    ]
+
+
+def test_variants_with_the_same_sequence_share_one_variant_target():
+    # ChEMBL 37 has this: S94A recorded under two accessions with one sequence.
+    variants = [
+        Variant(1, 1463, "S94A", "M9TGV3", "MKINASE-S94A"),
+        Variant(1, 551, "S94A", "P00519", "MKINASE-S94A"),
+        Variant(1, 600, "T315I", "P00519", "MKINASE-T315I"),
+    ]
+    definitions = define_targets(TARGETS, [KINASE], variants)
+    merged, other = (d for d in definitions if d.variant_id)
+    assert (merged.variant_id, merged.variant_ids, merged.mutation) == (551, (551, 1463), "S94A")
+    assert merged.name == "target 1_variant1" and other.name == "target 1_variant2"
+    assert [s.sequence for s in merged.sequences] == ["MKINASE-S94A"]
 
 
 def test_identical_component_sequences_are_listed_once():
     twin = Component(2, 22, "P33333", "MALPHA")
     [definition] = define_targets(TARGETS, [ALPHA, twin], [])
     assert [s.component_id for s in definition.sequences] == [20]
+
+
+def test_packaged_sample_extras_hold_the_3qrj_case():
+    extras = SampleExtras.load()
+    assert "3QRJ" in extras.pdb_ids and "CHEMBL1862" in extras.chembl_targets
+
+
+def test_sample_extras_are_normalized_and_validated(tmp_path):
+    path = tmp_path / "extras.toml"
+    path.write_text('pdb_ids = ["3qrj", "1IEP", "3QRJ"]\nchembl_targets = []\n')
+    extras = SampleExtras.load(path)
+    assert extras.pdb_ids == ("1IEP", "3QRJ") and extras.chembl_targets == ()
+    assert SampleExtras.sql_list(extras.chembl_targets) == "NULL"
+    assert SampleExtras.sql_list(extras.pdb_ids) == "'1IEP', '3QRJ'"
+    with pytest.raises(ValueError):
+        SampleExtras(pdb_ids=("1IEP'; DROP TABLE x; --",))

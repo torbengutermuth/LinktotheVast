@@ -212,7 +212,7 @@ side instead of one shared registry: `structure_molecules` /
   which (`DATA_DIR/builds/<side>/molecule_duplicates.csv`), and which source
   molecules could not be standardized.
 - **Activity targets:** one per ChEMBL target, plus one per variant sequence
-  (D3).
+  (D3, D16).
 - **Activity measurements:** the ChEMBL activity ID, with all measurement,
   curation, assay, and document fields copied (ChEMBL is in another database,
   so later filters need them in `linker`).
@@ -322,12 +322,21 @@ and every link up to `stereo_different` survives; scaffold links shrink to
 about 1/N². `build_info` records the sample, and `link molecules` refuses
 sides from different samples.
 
+**Extras** (2026-12-03): on top of the bucket, every sample build includes the
+cases listed in `resources/sample_extras.toml`: all ligands of its PDB entries
+(structure side), and all activities on its ChEMBL targets, variant assays
+included, with their molecules (activity side). It starts with 3QRJ and
+CHEMBL1862, the T315I case from the BioChemGraph publication (see
+`next-blast-matching.md` §4a). The extras are recorded in `build_info`
+(`sample_extras`), and the link commands refuse sides built with different
+extras, as with different samples.
+
 ### D15. How the BLAST comparison is run: Proposed (2026-12-02)
 
 Implementation of D3 (`sequences/`, `bioactivity-linker link sequences` and
 `link targets`; the run book and the risks are in
-[`next-blast-matching.md`](next-blast-matching.md)). Written but **not yet run
-on real data**.
+[`next-blast-matching.md`](next-blast-matching.md)). Verified on the 1/10
+sample on 2026-12-03; the full run is pending.
 
 - **Cross-side only:** every structure sequence is compared with every activity
   sequence. Comparisons within a side are not run; entry linking does not need
@@ -366,6 +375,40 @@ on real data**.
   (`pdb_staging.ligand_chain_contacts`, by label chain ID) to a
   `structure_sequences` row, which both the "close to the ligand" part of D4
   and the binding-site comparison need.
+
+### D16. Variant targets: Accepted (2026-12-03)
+
+Decided by the project owner. ChEMBL records assays on mutated proteins with a
+`variant_id` (`variant_sequences`: mutation, accession, full variant
+sequence). On the activity side:
+
+- **One variant target per variant sequence:** for every ChEMBL target and
+  every distinct variant sequence used by one of its assays, `activity_targets`
+  has a variant target. Its sequences are the original target's with the
+  variant sequence in place of the mutated component (same UniProt accession,
+  else the only component; added to a complex if neither applies), so the
+  variant sequence is in `activity_sequences` and is compared by BLAST.
+- **Name:** `<pref_name of the original target>_variant<n>` in
+  `activity_targets.name`, with `n` = `variant_number` counting 1, 2, ... per
+  ChEMBL target in `variant_id` order. Original targets have ChEMBL's
+  `pref_name` as `name`; `pref_name` itself stays ChEMBL's for every target.
+  The numbers depend on the ChEMBL release (they are counted over all assays,
+  so a sample build gets the same numbers as a full one).
+- **Assays move to the variant target:** every assay whose variant has that
+  sequence is linked to the variant target only, never to the original target.
+  The original target exists only if some assay without a variant uses it.
+- **Same sequence, several ChEMBL variants:** they share one variant target
+  (`chembl_variant_id` is the smallest of them, `mutation` lists their names).
+  In ChEMBL 37 this happens three times: S94A under two accessions for one
+  enoyl-ACP reductase, and M75L/M95L and M75A/M95A for ClpP1P2.
+
+- **Variants without a sequence are ignored** (decided 2026-12-03): ChEMBL 37
+  has one, `UNDEFINED MUTATION` (`variant_id` -1, 2,499 assays; the protein
+  was mutated, but ChEMBL does not say how). Its assays are treated as if they
+  had no variant and stay linked to the original target;
+  `activity_assays.chembl_variant_id = -1` still identifies them for filtering.
+
+ChEMBL 37: 2,965 (target, variant) pairs with a sequence, about 20,000 assays.
 
 ## Open questions
 

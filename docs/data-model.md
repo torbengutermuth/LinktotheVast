@@ -91,10 +91,14 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   of their distinct SEQRES sequences. Entries with the same set share a target
   (`sequence_set_md5` unique, `n_sequences`).
 - **`activity_targets`**: one per ChEMBL target with protein components, and
-  one per (target, variant) used by an assay (`chembl_tid`,
-  `chembl_variant_id`, `mutation`, name, type, organism). In a variant target
-  the variant sequence replaces the component with the same accession (or the
-  only component), or is added to a complex.
+  one variant target per (target, distinct variant sequence) used by an assay
+  (D16): `chembl_tid`, `chembl_variant_id` (smallest ChEMBL variant with that
+  sequence), `mutation`, `name` (ChEMBL's `pref_name`, or
+  `<pref_name>_variant<n>`), `variant_number` (n), `pref_name` (ChEMBL's),
+  type, organism. In a variant target the variant sequence replaces the
+  component with the same accession (or the only component), or is added to a
+  complex. Assays on a variant are linked to the variant target only; a
+  variant without a sequence (`UNDEFINED MUTATION`) is ignored.
 - **`structure_target_sequences`**, **`activity_target_sequences`**: target ↔
   sequence (n:m); on the activity side with the ChEMBL component, accession,
   and `is_variant`.

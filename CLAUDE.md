@@ -18,10 +18,10 @@ parts, targets as protein sequences, entries; decisions D10, D11,
 standardization lives in `molecules/standardize.py`. Molecule links
 (`derived.molecule_links`, D2/D13, `linking/molecule_links.py`) are
 implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
-links (`linking/target_links.py`, `link targets`, D3/D15) are **written but
-never run** (2026-12-02, on a machine without the data): expect to debug their
-SQL and the hand-written migration 0008 on first use, and read
-`docs/next-blast-matching.md` first. Entry linking (`linking/service.py`),
+links (`linking/target_links.py`, `link targets`, D3/D15) are implemented and
+verified on the 1/10 sample (2026-12-03, results in
+`docs/next-blast-matching.md` §2a), not yet run on the full data. Activity
+targets have one variant target per variant sequence (D16). Entry linking (`linking/service.py`),
 `derived.entry_links`, and the BindingDB and PDBbind adapters are placeholders.
 Their READMEs describe the *planned* design. Don't treat them as existing
 behaviour.
@@ -75,7 +75,7 @@ docs alongside code):
 - `README.md`: linking model, CLI usage, roadmap
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
-- `docs/decisions.md`: accepted/proposed decisions D1–D15 and open questions
+- `docs/decisions.md`: accepted/proposed decisions D1–D16 and open questions
   (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods). Check
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
@@ -117,7 +117,8 @@ molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwan
 ingestion/entries.py      shared build steps: spawn pool standardization, COPY helpers,
                           InChIKey dedup + reports (DATA_DIR/builds/<side>/), core.build_info
 ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
-ingestion/sources/chembl_entries.py build_activity: define_targets (variants), COPY from
+ingestion/sources/chembl_entries.py build_activity: define_targets (one variant target per
+                          variant sequence, <name>_variant<n>, D16), COPY from
                           chembl_<v> into session temp tables, SQL → core.activity_*
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links
@@ -171,7 +172,10 @@ Key invariants to preserve when touching ingestion:
   (pdb_id, asym_id -> structure_sequence_id) is the only join from a ligand
   contact to a sequence; keep it filled by the structure build. Iterate on the 1/10
   sample in the `linker_sample` database (D14); the bucket rule must stay
-  identical on both sides (`entries.sample_condition`, `in_sample`).
+  identical on both sides (`entries.sample_condition`, `in_sample`). Sample
+  builds also include `resources/sample_extras.toml` (whole PDB entries and
+  ChEMBL targets, `entries.SampleExtras`); tests that check the bucket alone
+  pass `extras=SampleExtras()`, because the fake ChEMBL contains CHEMBL1862.
   Key columns are `<table singular>_id` and foreign keys reuse that name
   (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
   bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;

@@ -21,12 +21,16 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import logging
 import multiprocessing
 import os
+import re
+import tomllib
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version as package_version
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +100,61 @@ def in_sample(inchikey: str, sample: int) -> bool:
 
 def sample_label(sample: int | None) -> str:
     return f"1/{sample}" if sample else "full"
+
+
+_PDB_ID = re.compile(r"^[0-9A-Za-z_]{4,12}$")
+_CHEMBL_ID = re.compile(r"^CHEMBL[0-9]+$")
+
+
+@dataclass(frozen=True)
+class SampleExtras:
+    """What every sample build includes on top of the bucket rule (D14).
+
+    Read from ``resources/sample_extras.toml``: all ligands of ``pdb_ids`` and
+    all activities on ``chembl_targets`` (with their variant assays). The IDs
+    end up in SQL as literals, so they are checked against strict patterns.
+    """
+
+    pdb_ids: tuple[str, ...] = ()
+    chembl_targets: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for value, pattern in (
+            *((v, _PDB_ID) for v in self.pdb_ids),
+            *((v, _CHEMBL_ID) for v in self.chembl_targets),
+        ):
+            if not pattern.match(value):
+                raise ValueError(f"Not a valid ID for the sample extras: {value!r}")
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> SampleExtras:
+        """The extras from ``path``, by default the packaged ``sample_extras.toml``."""
+        if path is None:
+            data = tomllib.loads(
+                files("bioactivity_linker.resources").joinpath(SAMPLE_EXTRAS).read_text("utf-8")
+            )
+        else:
+            data = tomllib.loads(path.read_text("utf-8"))
+        return cls(
+            tuple(sorted({v.upper() for v in data.get("pdb_ids", [])})),
+            tuple(sorted({v.upper() for v in data.get("chembl_targets", [])})),
+        )
+
+    @staticmethod
+    def sql_list(values: Iterable[str]) -> str:
+        """A SQL ``IN`` list of the (validated) values; ``NULL`` if empty, matching nothing."""
+        return ", ".join(f"'{v}'" for v in values) or "NULL"
+
+    def label(self) -> str:
+        """For ``build_info``: equal on both sides iff the extras are equal."""
+        return json.dumps(
+            {"pdb_ids": list(self.pdb_ids), "chembl_targets": list(self.chembl_targets)},
+            sort_keys=True,
+        )
+
+
+#: Resource file with the sample extras.
+SAMPLE_EXTRAS = "sample_extras.toml"
 
 
 def default_workers() -> int:

@@ -37,7 +37,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-bioactivity_linker = ["resources/*.csv"]
+bioactivity_linker = ["resources/*.csv", "resources/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

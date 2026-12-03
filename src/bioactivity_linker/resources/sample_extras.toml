@@ -1,0 +1,17 @@
+# Always part of sample builds (`build structure|activity --sample N`, decision D14),
+# on top of the bucket rule: cases worth checking by hand that the bucket would
+# otherwise drop.
+#
+# - pdb_ids: every ligand instance of these PDB entries (structure side).
+# - chembl_targets: every activity on these ChEMBL targets, including the
+#   assays on their variants, with the activities' molecules (activity side).
+#
+# Both sides of a link must be built with the same list (`link` checks
+# build_info); after editing it, rebuild both sides of the sample.
+
+# 3QRJ: ABL1 kinase domain with the engineered T315I mutation, ligand 919
+# (rebastinib, CHEMBL1738757). Only the T315I variant assays (variant 801,
+# e.g. CHEMBL5108948) match its sequence exactly; the other ABL1 assays carry
+# the wild-type T315 in the binding site.
+pdb_ids = ["3QRJ"]
+chembl_targets = ["CHEMBL1862"]

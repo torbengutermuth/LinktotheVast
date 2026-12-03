@@ -228,7 +228,8 @@ Rules (decisions D1, D3, D5, D10; tables in
   the target is the set of the entry's protein SEQRES sequences.
 - **Activity side:** activities whose compound has a molfile and whose
   assay's target has a protein sequence (component or variant). One target per
-  ChEMBL target, plus one per (target, variant).
+  ChEMBL target, plus one variant target `<name>_variant<n>` per (target,
+  variant sequence); variant assays link only to it (D16).
 - **Molecules:** standardized, one per InChIKey. Each build writes
   `DATA_DIR/builds/<side>/molecule_duplicates.csv` (InChIKeys shared by
   several source molecules, flagging different InChIs) and

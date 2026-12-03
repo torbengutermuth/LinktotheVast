@@ -1,7 +1,8 @@
 # BLAST matching: what is implemented, how to run it, what to watch out for
 
-Written on 2026-12-02 on a machine without the data, so **none of this code has
-been run**. It is the next step after molecule links: compare every structure
+Written on 2026-12-02 on a machine without the data; **run and verified on the
+1/10 sample on 2026-12-03** without code changes (§2a). The full run is still
+pending. It is the next step after molecule links: compare every structure
 sequence with every activity sequence, store the alignments, and link targets
 (decision D3). It also prepares the step after that, recording how a ligand's
 binding site differs between the PDB structure and the protein the activity was
@@ -122,10 +123,52 @@ threads, a few GB of hit files, and 10⁶–10⁷ stored alignments. If the hit 
 are much larger than that, raise `--min-identity`; if `blastp` is much slower,
 lower `--max-target-seqs` (see the pitfalls).
 
-Because nothing here has been run, expect to fix small things: the SQL in
-`search.py` and `target_links.py` has never touched a server, and the
-hand-written migration has never been compared with the models
-(`test_migrations_match_the_models` runs `alembic check` and will say so).
+The sample run (§2a) worked on the first attempt, and migration 0008 passes
+`alembic check`. There are still no automated tests for the SQL in `search.py`
+and `target_links.py`; the sample run is their only check so far.
+
+## 2a. Sample run, 2026-12-03
+
+On `linker_sample` (1/10, D14), BLAST+ 2.16.0 from Ubuntu's `ncbi-blast+`,
+10 threads, default parameters. A sample built before 2026-12-01 has no
+recorded tautomer limit, so `link molecules` refuses it until the side is
+rebuilt (expected).
+
+| Step | Time | Result |
+| --- | --- | --- |
+| `build structure --sample 10` | 17 s | 98,205 `structure_chains`, 16,535 sequences (355 < 30 residues) |
+| `link sequences --threads 10` | 1:43 (blastp 95 s, 9 chunks of ~12 s) | 16,180 × 7,759 sequences, 443,748 hits (250 MB of hit files), 22,303 alignments, 20,328 sequence pairs, 12,917 linked |
+| `link targets` | 1 s | 22,502 target links; 3,835 of 8,576 structure targets and 3,471 of 8,261 activity targets linked |
+
+Extrapolated to the full data (about 10x the structure sequences, 2x the
+activity sequences): roughly half an hour of `blastp` and a few GB of hit
+files, far less than the guess above.
+
+Checks of §3:
+
+- (b) all 449 sequences present verbatim on both sides have a linked 100 %
+  match: nothing is lost to `-max_target_seqs` or the E-value.
+- (c) identity bands from 90 to 100 % all populated; 7,445 links at exactly 100 %.
+- (d) 1IEP is not in the sample; other ABL structures (3MS9, 3HMI) link to
+  ABL1, Bcr/Abl, ABL2, and the T315I variant target (99.65 %, the one
+  mismatch).
+- (e) the largest fan-outs (up to 186 activity targets for one structure
+  target) are recent cereblon ternary complexes (9XZG, 9SAI, 9OTY), which link
+  to every ChEMBL complex containing cereblon or the partner protein: pitfall 8,
+  for entry linking to resolve through the contacts.
+- (f) 9,507 of 15.7 million neighbour residues have no position.
+- (g) 199,929 of 200,000 sampled residues agree with the letter at that
+  position of the stored SEQRES sequence, 2 disagree: the binding-site mapping
+  can be built on `target_seq_id`.
+- (h) every protein contact of the sample's entries has a chain row with a
+  sequence; glycan (branched) contacts have none, as expected. Four nucleic
+  acid chains carry a "protein" sequence (poly-G or all `X`, labelled
+  `mol:protein` in `pdb_seqres.txt`); none can match anything.
+
+Caching: a second `link sequences` searches no chunk; after
+`build structure` (new keys, derived tables emptied) `link sequences
+--reload-only` and `link targets` reproduce the same counts and the same
+checksum over all matches; `link targets --min-identity 95` relinks in 1 s.
 
 ## 3. Checks to run before trusting the result
 
@@ -268,6 +311,39 @@ link: how many binding-site residues differ, and which. Points to settle first:
   for an unmutated ChEMBL component sequence; the position in the structure
   sequence is the SEQRES index, not the author numbering shown in the PDB.
   Store `target_auth_seq_id` as well, or nobody will recognize the residue.
+
+## 4a. Validation case: 3QRJ (reproduced 2026-12-03)
+
+The BioChemGraph publication uses PDB 3QRJ as its example: ABL1 kinase domain
+with the engineered mutation T315I in the binding site, ligand 919
+(rebastinib, CHEMBL1738757), target CHEMBL1862. Only assay CHEMBL5108948,
+which has ChEMBL's T315I variant sequence, matches the structure at 100 %; the
+assays a UniProt mapping assigns otherwise carry the wild-type T315 in the
+binding site. 3QRJ and CHEMBL1862 are sample extras (D14), so the case is in
+every sample build. Reproduced on `linker_sample` with ChEMBL 37:
+
+- `919` ↔ `CHEMBL1738757`: molecule link `identical`.
+- Binding site of 919 (RCSB neighbour residues, both chains): 23 residues,
+  among them Ile315 (SEQRES position 93) at 3.7 Å.
+- Target links of 3QRJ: `Tyrosine-protein kinase ABL1_variant8` (T315I)
+  100.000 % identity over 271 residues (97.8 % of the 277-residue SEQRES), no
+  mismatch. The wild-type target and the 21 other ABL1 variant targets reach
+  99.26–99.63 % and are linked as well (≥ 90 %), each with I315T, and some
+  with a second binding-site difference (F317L/V/I, V299L, F359V, V379I).
+- Rebastinib on ABL1 in ChEMBL 37: 21 activities (the publication, on an older
+  release, had 5 assays). The 8 on variant 801 (T315I; CHEMBL5108948,
+  CHEMBL5680952, ...) have no binding-site difference, IC50 4–6.6 nM. The 12
+  on the wild-type target and the one on H396P differ at Ile315: IC50
+  0.75–2 nM, and a Kd of 317 nM (CHEMBL3991603), so values on either side of
+  the T315I measurements, as the publication notes.
+- Not reproducible here: the identity against the ATOM sequence (98.10 % for
+  chain B in the publication) needs coordinate files, which are not
+  downloaded (D1).
+
+The binding-site differences were computed with an ad-hoc script
+(neighbour residues → `core.structure_chains` → the best HSP's `btop` →
+`sequences/btop.py`), not yet by the pipeline; this is what the binding-site
+step of §4 should produce for every entry link.
 
 ## 5. Problems to expect
 

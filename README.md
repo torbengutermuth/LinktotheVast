@@ -11,7 +11,8 @@ The project is at an **early stage**: downloading PDB and ChEMBL data, loading
 it into PostgreSQL, the `core` tables of both sides, and molecule links are
 implemented and tested (see [Database setup](#database-setup) and
 [Downloading and loading data](#downloading-and-loading-data)). Sequence
-comparison and target links are written but have not been run on real data yet
+comparison and target links are implemented and verified on the 1/10 sample,
+not yet run on the full data
 ([`docs/next-blast-matching.md`](docs/next-blast-matching.md)); entry links are
 not implemented. Decisions and open questions are tracked in
 [`docs/decisions.md`](docs/decisions.md).
@@ -120,8 +121,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 6. ~~Structure and activity entries in `core`~~ (done).
 7. ~~Molecule links (D2)~~ (done).
-8. BLAST between the two sequence tables and target links (D3, D15): written,
-   not yet run on real data -- see
+8. BLAST between the two sequence tables and target links (D3, D15): verified
+   on the 1/10 sample (2026-12-03), full run pending -- see
    [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
 9. Next: entry links (D4), binding-site differences from the PDB contact data,
    and fewer trivial scaffold links.
@@ -281,9 +282,9 @@ sequence using BLAST+ and stores the alignments in
 ≥ 70 % of the shorter sequence, E ≤ 1e-10) and fills `derived.target_links`.
 The hits are cached per content under `DATA_DIR/blast/`, so a rebuild of
 `core` only needs `link sequences --reload-only`, and the link thresholds can
-be changed by running `link targets` again. Both commands are written but have
-not been run on real data yet; the run book and the pitfalls are in
-[`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+be changed by running `link targets` again. On the 1/10 sample the search
+takes under two minutes; the run book, the sample results, and the pitfalls
+are in [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
 
 #### A sample for fast iteration
 
@@ -306,7 +307,10 @@ uv run bioactivity-linker link targets
 
 `CHEMBL_DATABASE_URL` keeps ChEMBL on the shared `chembl_<version>` database.
 `build_info` records the sample, and `link molecules` refuses to link sides
-built from different samples.
+built from different samples. Every sample also contains the PDB entries and
+ChEMBL targets listed in
+[`resources/sample_extras.toml`](src/bioactivity_linker/resources/sample_extras.toml)
+(currently 3QRJ and CHEMBL1862, D14); after editing it, rebuild both sides.
 
 Run `uv run bioactivity-linker --help` for all options.
 

@@ -20,10 +20,10 @@ SIDES = ("structure", "activity")
 #: ``build_info`` keys that must be equal on both sides for molecule linking:
 #: the same sample (D14), and the same canonical-tautomer search (D13), or
 #: equal molecules could get different SMILES.
-MUST_MATCH = ("sample", "max_tautomers")
-#: For sequence comparison, only the sample matters: sequences are copied from
-#: the source, not computed from a tautomer.
-MUST_MATCH_SEQUENCES = ("sample",)
+MUST_MATCH = ("sample", "sample_extras", "max_tautomers")
+#: For sequence comparison, only the sample (and its extras) matters: sequences
+#: are copied from the source, not computed from a tautomer.
+MUST_MATCH_SEQUENCES = ("sample", "sample_extras")
 
 
 class LinkError(RuntimeError):

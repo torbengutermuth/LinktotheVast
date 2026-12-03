@@ -40,6 +40,7 @@ from sqlalchemy import text
 from bioactivity_linker.db.engine import CORE_SCHEMA, PDB_STAGING_SCHEMA, make_engine
 from bioactivity_linker.ingestion.entries import (
     BuildResult,
+    SampleExtras,
     analyze,
     default_workers,
     insert_molecules,
@@ -88,10 +89,12 @@ WHERE (u.status IS NULL OR u.status <> 'exclude')
   /*SAMPLE*/
 """
 
-#: With ``--sample``: only CCD components whose InChIKey falls into the sample bucket.
+#: With ``--sample``: only CCD components whose InChIKey falls into the sample bucket,
+#: plus every ligand of the extra PDB entries (``resources/sample_extras.toml``).
 SAMPLE_FILTER = f"""
-  AND l.comp_id IN (
-      SELECT comp_id FROM {S}.ccd_components WHERE inchikey IS NOT NULL AND {{condition}})
+  AND (l.comp_id IN (
+          SELECT comp_id FROM {S}.ccd_components WHERE inchikey IS NOT NULL AND {{condition}})
+       OR l.entry_id IN ({{pdb_ids}}))
 """
 
 #: Components missing from the CCD get no SMILES and show up as standardization failures.
@@ -194,8 +197,12 @@ def build_structure(
     workers: int | None = None,
     sample: int | None = None,
     max_tautomers: int | None = None,
+    extras: SampleExtras | None = None,
 ) -> BuildResult:
     """Rebuild the structure tables of ``core`` from ``pdb_staging``; see the module docstring.
+
+    With ``sample``, the PDB entries of ``extras`` (default: the packaged
+    ``sample_extras.toml``) are included as well.
 
     ``sample`` keeps only the ligands in one of ``sample`` buckets (decision D14);
     ``max_tautomers`` limits the canonical-tautomer search (D13; default
@@ -203,6 +210,9 @@ def build_structure(
     """
     workers = workers or default_workers()
     max_tautomers = max_tautomers or DEFAULT_MAX_TAUTOMERS
+    if sample and extras is None:
+        extras = SampleExtras.load()
+    extras = extras or SampleExtras()
     result = BuildResult(SIDE)
     engine = make_engine(database_url)
     try:
@@ -213,7 +223,10 @@ def build_structure(
             ).scalar()
 
             sample_filter = (
-                SAMPLE_FILTER.format(condition=sample_condition("inchikey", sample))
+                SAMPLE_FILTER.format(
+                    condition=sample_condition("inchikey", sample),
+                    pdb_ids=SampleExtras.sql_list(extras.pdb_ids),
+                )
                 if sample
                 else ""
             )
@@ -249,6 +262,7 @@ def build_structure(
                     "pdb_release": release,
                     "sample": sample_label(sample),
                     "max_tautomers": max_tautomers,
+                    **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,

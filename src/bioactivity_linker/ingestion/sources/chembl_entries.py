@@ -16,12 +16,17 @@ Activities without a molecule, or on targets without protein sequences (cell
 lines, organisms, ...), are left out. Nothing else is filtered: endpoint,
 assay type, confidence, and validity comments are copied for later filtering.
 
-Targets (:func:`define_targets`): one per ChEMBL target with protein
-components, and one more per (target, variant) used by an assay (decision D3:
-"for ChEMBL activities on variants, the variant sequence is used"). In a
-variant target the variant sequence replaces the component with the same
-UniProt accession; if none matches it replaces the only component, or is
-added when there are several.
+Targets (:func:`define_targets`, decision D16): one per ChEMBL target with
+protein components, and one more per (target, distinct variant sequence) used
+by an assay (D3: "for ChEMBL activities on variants, the variant sequence is
+used"). In a variant target the variant sequence replaces the component with
+the same UniProt accession; if none matches it replaces the only component,
+or is added when there are several. A variant target is named
+``<pref_name>_variant<n>``, numbered per ChEMBL target in ``variant_id``
+order; ChEMBL variants of one target with the same sequence share one variant
+target. An assay on a variant with a sequence is linked to its variant target
+only, never to the original target; variants without a sequence (ChEMBL's
+``UNDEFINED MUTATION``) are ignored, so their assays keep the original target.
 
 ChEMBL lives in another database, so rows are streamed with ``COPY ... TO
 STDOUT`` into temporary tables of the ``linker`` session and joined there
@@ -43,6 +48,7 @@ from sqlalchemy import Connection, text
 from bioactivity_linker.db.engine import CORE_SCHEMA, make_engine
 from bioactivity_linker.ingestion.entries import (
     BuildResult,
+    SampleExtras,
     analyze,
     copy_rows,
     default_workers,
@@ -126,9 +132,21 @@ class TargetSequence:
 class TargetDefinition:
     activity_target_id: int
     info: TargetInfo
+    #: The smallest ChEMBL ``variant_id`` of a variant target; None for the original target.
     variant_id: int | None
     mutation: str | None
     sequences: tuple[TargetSequence, ...] = field(default_factory=tuple)
+    #: All ChEMBL variants with this target and variant sequence (D16).
+    variant_ids: tuple[int, ...] = ()
+    #: 1, 2, ... per ChEMBL target, in ``variant_id`` order; None for the original target.
+    variant_number: int | None = None
+
+    @property
+    def name(self) -> str | None:
+        """ChEMBL's name, or ``<pref_name>_variant<n>`` for a variant target (D16)."""
+        if self.variant_number is None:
+            return self.info.pref_name
+        return f"{self.info.pref_name or self.info.chembl_id}_variant{self.variant_number}"
 
 
 def sequence_md5(sequence: str) -> str:
@@ -166,33 +184,70 @@ def variant_sequences(components: list[Component], variant: Variant) -> tuple[Ta
     )
 
 
+def group_variants(variants: Iterable[Variant]) -> dict[int, list[list[Variant]]]:
+    """Per ChEMBL target, its variants grouped by variant sequence, in ``variant_id`` order.
+
+    One group becomes one variant target (D16): ChEMBL occasionally records the
+    same sequence under two variants of one target (the same mutation under two
+    accessions, or two mutation names), and those are one variant sequence.
+    """
+    groups: dict[tuple[int, str], list[Variant]] = {}
+    for v in sorted(variants, key=lambda v: (v.tid, v.variant_id)):
+        groups.setdefault((v.tid, sequence_md5(v.sequence)), []).append(v)
+    by_tid: dict[int, list[list[Variant]]] = defaultdict(list)
+    for (tid, _md5), group in groups.items():
+        by_tid[tid].append(group)
+    for groups_of_tid in by_tid.values():
+        groups_of_tid.sort(key=lambda g: g[0].variant_id)
+    return by_tid
+
+
+def _mutations(group: list[Variant]) -> str | None:
+    names = list(dict.fromkeys(v.mutation for v in group if v.mutation))
+    return ", ".join(names) if names else None
+
+
 def define_targets(
     targets: dict[int, TargetInfo], components: Iterable[Component], variants: Iterable[Variant]
 ) -> list[TargetDefinition]:
-    """All targets with at least one protein sequence, numbered by (tid, variant)."""
+    """All targets with at least one protein sequence, numbered by (tid, smallest variant)."""
     by_tid: dict[int, list[Component]] = defaultdict(list)
     for c in sorted(components, key=lambda c: (c.tid, c.component_id)):
         by_tid[c.tid].append(c)
-    keyed: list[tuple[tuple[int, int], TargetInfo, int | None, str | None, tuple]] = []
+    keyed: list[tuple[tuple[int, int], dict]] = []
     for tid, comps in by_tid.items():
         sequences = _unique(
             TargetSequence(c.sequence, c.component_id, c.accession, False) for c in comps
         )
-        keyed.append(((tid, 0), targets[tid], None, None, sequences))
-    for v in variants:
-        keyed.append(
-            (
-                (v.tid, v.variant_id),
-                targets[v.tid],
-                v.variant_id,
-                v.mutation,
-                variant_sequences(by_tid.get(v.tid, []), v),
+        keyed.append(((tid, 0), {"info": targets[tid], "sequences": sequences}))
+    for tid, groups in group_variants(variants).items():
+        for number, group in enumerate(groups, start=1):
+            first = group[0]
+            keyed.append(
+                (
+                    (tid, first.variant_id),
+                    {
+                        "info": targets[tid],
+                        "variant_id": first.variant_id,
+                        "mutation": _mutations(group),
+                        "sequences": variant_sequences(by_tid.get(tid, []), first),
+                        "variant_ids": tuple(v.variant_id for v in group),
+                        "variant_number": number,
+                    },
+                )
             )
-        )
     keyed.sort(key=lambda item: item[0])
     return [
-        TargetDefinition(i, info, variant_id, mutation, sequences)
-        for i, (_key, info, variant_id, mutation, sequences) in enumerate(keyed, start=1)
+        TargetDefinition(
+            activity_target_id=i,
+            info=fields["info"],
+            variant_id=fields.get("variant_id"),
+            mutation=fields.get("mutation"),
+            sequences=fields["sequences"],
+            variant_ids=fields.get("variant_ids", ()),
+            variant_number=fields.get("variant_number"),
+        )
+        for i, (_key, fields) in enumerate(keyed, start=1)
     ]
 
 
@@ -225,7 +280,11 @@ TARGETS_DDL = """
 CREATE TEMP TABLE tmp_targets (
     activity_target_id bigint PRIMARY KEY, tid bigint, variant_id bigint, chembl_id text,
     mutation text,
-    pref_name text, target_type text, organism text, tax_id bigint, n_sequences integer
+    pref_name text, target_type text, organism text, tax_id bigint, n_sequences integer,
+    name text, variant_number smallint
+);
+CREATE TEMP TABLE tmp_target_variants (
+    tid bigint, variant_id bigint, activity_target_id bigint, PRIMARY KEY (tid, variant_id)
 );
 CREATE TEMP TABLE tmp_target_sequences (
     activity_target_id bigint, sequence_md5 text, sequence text, component_id bigint,
@@ -240,8 +299,15 @@ def _target_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
         i = d.info
         yield (
             d.activity_target_id, i.tid, d.variant_id, i.chembl_id, d.mutation, i.pref_name,
-            i.target_type, i.organism, i.tax_id, len(d.sequences),
+            i.target_type, i.organism, i.tax_id, len(d.sequences), d.name, d.variant_number,
         )  # fmt: skip
+
+
+def _target_variant_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
+    """``(tid, variant_id, activity_target_id)`` for every ChEMBL variant with a sequence."""
+    for d in definitions:
+        for variant_id in d.variant_ids:
+            yield d.info.tid, variant_id, d.activity_target_id
 
 
 def _target_sequence_rows(definitions: list[TargetDefinition]) -> Iterator[tuple]:
@@ -296,15 +362,25 @@ WHERE a.assay_id IN ({LINKABLE_ASSAYS})
 """
 
 #: With ``--sample``: compounds whose ChEMBL *parent* (salt-stripped) InChIKey falls
-#: into the sample bucket, so salts and free bases stay together (decision D14).
+#: into the sample bucket, so salts and free bases stay together (decision D14),
+#: plus ``{extra}``: the activities on the extra targets (``sample_extras.toml``).
 SAMPLE_FILTER = """
-  AND {column} IN (
-      SELECT cs.molregno FROM compound_structures cs
-      LEFT JOIN molecule_hierarchy h ON h.molregno = cs.molregno
-      LEFT JOIN compound_structures pcs ON pcs.molregno = h.parent_molregno
-      WHERE COALESCE(pcs.standard_inchi_key, cs.standard_inchi_key) IS NOT NULL
-        AND {condition})
+  AND ({column} IN (
+          SELECT cs.molregno FROM compound_structures cs
+          LEFT JOIN molecule_hierarchy h ON h.molregno = cs.molregno
+          LEFT JOIN compound_structures pcs ON pcs.molregno = h.parent_molregno
+          WHERE COALESCE(pcs.standard_inchi_key, cs.standard_inchi_key) IS NOT NULL
+            AND {condition})
+       OR {extra})
 """
+#: Assays on the extra targets, variants included (their tid is the target's).
+EXTRA_ASSAYS = """
+SELECT xs.assay_id FROM assays xs JOIN target_dictionary xt ON xt.tid = xs.tid
+WHERE xt.chembl_id IN ({targets})
+"""
+#: The sample's extra activities, and the molecules they need.
+EXTRA_ACTIVITIES = "a.assay_id IN ({assays})"
+EXTRA_MOLECULES = "cs.molregno IN (SELECT molregno FROM activities WHERE assay_id IN ({assays}))"
 
 ASSAYS_DDL = """
 CREATE TEMP TABLE tmp_assays (
@@ -361,12 +437,15 @@ WHERE cs.molfile IS NOT NULL
 
 # --- Final SQL (in the linker database) ----------------------------------------
 
-#: Each linkable assay's target: its variant target if there is one, else the plain target.
+#: Each linkable assay's target (D16): the variant target of its variant's sequence if
+#: it has one (never also the original target), else the original target. Variants
+#: without a sequence (ChEMBL's "UNDEFINED MUTATION") are ignored: their assays keep
+#: the original target.
 ASSAY_TARGETS = """
 CREATE TEMP TABLE tmp_assay_targets AS
 SELECT s.assay_id, COALESCE(v.activity_target_id, b.activity_target_id) AS activity_target_id
 FROM tmp_assays s
-LEFT JOIN tmp_targets v ON v.tid = s.tid AND v.variant_id = s.variant_id
+LEFT JOIN tmp_target_variants v ON v.tid = s.tid AND v.variant_id = s.variant_id
 LEFT JOIN tmp_targets b ON b.tid = s.tid AND b.variant_id IS NULL
 """
 
@@ -390,10 +469,10 @@ FILL = [
     "ANALYZE tmp_kept",
     f"""
     INSERT INTO {C}.activity_targets
-        (activity_target_id, chembl_tid, chembl_id, chembl_variant_id, mutation, pref_name,
-         target_type, organism, tax_id, n_sequences)
-    SELECT activity_target_id, tid, chembl_id, variant_id, mutation, pref_name, target_type,
-           organism, tax_id, n_sequences
+        (activity_target_id, chembl_tid, chembl_id, chembl_variant_id, mutation, name,
+         variant_number, pref_name, target_type, organism, tax_id, n_sequences)
+    SELECT activity_target_id, tid, chembl_id, variant_id, mutation, name, variant_number,
+           pref_name, target_type, organism, tax_id, n_sequences
     FROM tmp_targets
     WHERE activity_target_id IN (SELECT DISTINCT activity_target_id FROM tmp_kept)
     """,
@@ -484,15 +563,24 @@ FILL = [
 ]
 
 
-def _sample_filter(column: str, sample: int | None) -> str:
+def _sample_filter(column: str, sample: int | None, extra: str, extras: SampleExtras) -> str:
     if not sample:
         return ""
     condition = sample_condition("COALESCE(pcs.standard_inchi_key, cs.standard_inchi_key)", sample)
-    return SAMPLE_FILTER.format(column=column, condition=condition)
+    assays = EXTRA_ASSAYS.format(targets=SampleExtras.sql_list(extras.chembl_targets))
+    return SAMPLE_FILTER.format(
+        column=column, condition=condition, extra=extra.format(assays=assays)
+    )
 
 
 def _stage(
-    chembl: Connection, conn: Connection, *, workers: int, sample: int | None, max_tautomers: int
+    chembl: Connection,
+    conn: Connection,
+    *,
+    workers: int,
+    sample: int | None,
+    max_tautomers: int,
+    extras: SampleExtras,
 ) -> None:
     """Copy everything the build needs from ChEMBL into temporary tables of ``conn``."""
     definitions = read_targets(chembl)
@@ -504,9 +592,15 @@ def _stage(
         "tmp_targets",
         ("activity_target_id", "tid", "variant_id", "chembl_id", "mutation", "pref_name",
          "target_type",
-         "organism", "tax_id", "n_sequences"),
+         "organism", "tax_id", "n_sequences", "name", "variant_number"),
         _target_rows(definitions),
     )  # fmt: skip
+    copy_rows(
+        conn,
+        "tmp_target_variants",
+        ("tid", "variant_id", "activity_target_id"),
+        _target_variant_rows(definitions),
+    )
     copy_rows(
         conn,
         "tmp_target_sequences",
@@ -527,7 +621,9 @@ def _stage(
         (DOCUMENTS_DDL, DOCUMENTS_QUERY, "tmp_documents"),
         (
             ACTIVITIES_DDL,
-            ACTIVITIES_QUERY.replace("/*SAMPLE*/", _sample_filter("a.molregno", sample)),
+            ACTIVITIES_QUERY.replace(
+                "/*SAMPLE*/", _sample_filter("a.molregno", sample, EXTRA_ACTIVITIES, extras)
+            ),
             "tmp_activities",
         ),
     ):
@@ -543,7 +639,11 @@ def _stage(
 
     logger.info("Standardizing ChEMBL compounds (%d workers)", workers)
     rows = chembl.execution_options(stream_results=True, yield_per=5_000).execute(
-        text(MOLECULES_QUERY.replace("/*SAMPLE*/", _sample_filter("cs.molregno", sample)))
+        text(
+            MOLECULES_QUERY.replace(
+                "/*SAMPLE*/", _sample_filter("cs.molregno", sample, EXTRA_MOLECULES, extras)
+            )
+        )
     )
     standardize_into_temp(
         conn,
@@ -561,8 +661,12 @@ def build_activity(
     workers: int | None = None,
     sample: int | None = None,
     max_tautomers: int | None = None,
+    extras: SampleExtras | None = None,
 ) -> BuildResult:
     """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``.
+
+    With ``sample``, the activities on the targets of ``extras`` (default: the
+    packaged ``sample_extras.toml``) are included as well.
 
     ``sample`` keeps only the compounds in one of ``sample`` buckets (decision D14);
     ``max_tautomers`` limits the canonical-tautomer search (D13; default
@@ -570,6 +674,9 @@ def build_activity(
     """
     workers = workers or default_workers()
     max_tautomers = max_tautomers or DEFAULT_MAX_TAUTOMERS
+    if sample and extras is None:
+        extras = SampleExtras.load()
+    extras = extras or SampleExtras()
     result = BuildResult(SIDE)
     engine = make_engine(database_url)
     chembl_engine = make_engine(chembl_url)
@@ -580,7 +687,16 @@ def build_activity(
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
             # The version table also lists BAO, RDKit, ... versions; pick the release row.
             version = chembl.execute(text(VERSION_QUERY)).scalars().first()
-            _stage(chembl, conn, workers=workers, sample=sample, max_tautomers=max_tautomers)
+            # The sample filter's OR of two IN subqueries needs hashed subplans, i.e. memory.
+            chembl.execute(text(f"SET work_mem = '{WORK_MEM}'"))
+            _stage(
+                chembl,
+                conn,
+                workers=workers,
+                sample=sample,
+                max_tautomers=max_tautomers,
+                extras=extras,
+            )
             chembl.rollback()  # read-only; end its snapshot before the long final step
 
             conn.execute(text(ASSAY_TARGETS))
@@ -612,6 +728,7 @@ def build_activity(
                     "chembl_version": version,
                     "sample": sample_label(sample),
                     "max_tautomers": max_tautomers,
+                    **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
                     "duplicate_inchikeys": result.duplicate_inchikeys,
                     "merged_molecules": result.merged_molecules,

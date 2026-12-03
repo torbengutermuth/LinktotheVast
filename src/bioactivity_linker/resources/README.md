@@ -43,3 +43,12 @@ belong to several categories. This file has one row per code.
 
 To refresh the CCD columns, query `https://data.rcsb.org/graphql` with
 `chem_comps(comp_ids: [...]) { chem_comp { id name type } }`.
+
+## `sample_extras.toml`
+
+What every sample build (`build structure|activity --sample N`, decision D14)
+includes on top of the bucket rule: `pdb_ids` (every ligand instance of these
+PDB entries) and `chembl_targets` (every activity on these ChEMBL targets,
+variant assays included, with their molecules). For cases that should be
+checked by hand on every iteration; currently 3QRJ and CHEMBL1862. Both sides
+must be rebuilt after a change, because `link` compares the recorded extras.
