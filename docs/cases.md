@@ -250,3 +250,196 @@ JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
 WHERE d.pdb_id IN ('1TVK', '2CCU') AND d.target_rank IS NOT NULL
 ORDER BY 1, 2, 3;
 ```
+
+---
+
+## 6. HIV-1 reverse transcriptase: K103R from ChEMBL's reference sequence
+
+*Added 2026-12-03, `linker_sample`, ChEMBL 37. Found in the link report.*
+
+**Question.** Why is `K>R` by far the most frequent binding-site mutation
+among the best links (2,290 of them)?
+
+**Result.** 2,266 come from HIV-1 reverse transcriptase (target CHEMBL247),
+always `A:K103R`, in many NNRTI structures (1FK9, 1IKW, 4B3O, 6BSG, 6BSH, …).
+ChEMBL's sequence for the wild-type RT (component Q72547, 566 residues) has
+**Arg** at position 103 (`AGLKKRKSVTV`, 98–108), while the structures, like
+most laboratory strains, have Lys (`AGLKKKKSVTV`). K103 lines the NNRTI
+pocket, so every wild-type RT structure is flagged with a binding-site
+mutation against every wild-type RT activity. The flag is technically
+right (the sequences differ there), but most of these assays were measured
+on a K103 strain: the difference is in ChEMBL's reference sequence, not in
+the measured protein. Worth keeping in mind when filtering by
+`has_site_mutation` for viral targets, whose reference sequences are often
+one strain among many.
+
+**Look it up.**
+
+```sql
+SELECT d.pdb_id, d.ligand_asym_id, d.site_mutations, count(*) AS links
+FROM derived.entry_link_details d
+JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
+WHERE t.chembl_id = 'CHEMBL247' AND d.is_best_link
+GROUP BY 1, 2, 3 ORDER BY links DESC LIMIT 20;
+```
+
+---
+
+## 7. Tetrahydrobiopterin in nitric oxide synthase: a cofactor dominates
+
+*Added 2026-12-03, `linker_sample`, ChEMBL 37. Found in the link report.*
+
+**Question.** Why is nitric oxide synthase 1 the best target for far more
+ligand copies (925) than any other target?
+
+**Result.** 911 of them are the cofactor `H4B` (5,6,7,8-tetrahydrobiopterin),
+which sits in every NOS structure, linked `identical` to ChEMBL's H4B
+measurements on human NOS1. RCSB flags only 653 of these copies as "ligand
+of interest" (`is_subject_of_investigation`), the other 265 not. Over all
+best links, 373 copies are not ligands of interest, mostly cofactors like
+this. The links are correct (the molecule and the protein match), but such
+cofactors are rarely what a user looks for; `structure_ligand_instances.
+is_subject_of_investigation` can filter them.
+
+**Look it up.**
+
+```sql
+SELECT d.comp_id, i.is_subject_of_investigation,
+       count(DISTINCT d.structure_ligand_instance_id) AS copies
+FROM derived.entry_link_details d
+JOIN core.structure_ligand_instances i USING (structure_ligand_instance_id)
+JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
+WHERE d.is_best_link AND t.name = 'Nitric oxide synthase 1'
+GROUP BY 1, 2 ORDER BY copies DESC;
+```
+
+---
+
+## 8. Link report: all links and best links on the sample
+
+*Added 2026-12-03, `linker_sample` (1/10 bucket sample plus the extras 3QRJ
+and CHEMBL1862), ChEMBL 37, after `link entries` with the best-link
+selection (D4). The full run on `linker` is pending: scaffold links shrink to
+about 1/100 in the sample, the stricter levels to 1/10, so the shares are
+indicative only. Cases 6 and 7 came out of this report.*
+
+"Best" links: per ligand copy, the links at its most specific molecule link
+type to its rank-1 target(s), i.e. every activity on that target
+(`is_best_link`).
+
+### At a glance
+
+| | All links | Best links |
+| --- | --- | --- |
+| Entry links | 57,235 | 31,851 |
+| Ligand copies | 5,166 | 5,166 |
+| Structure entries / PDB IDs | 2,829 / 2,798 | 2,829 / 2,798 |
+| Distinct ligands (CCD codes) | 1,601 | 1,601 |
+| Activity entries | 16,348 | 9,644 |
+| Activity molecules | 3,471 | 1,988 |
+| Activity targets | 1,180 | 771 |
+| Assays / documents | 10,664 / 4,604 | 7,537 / 3,575 |
+
+5,166 of 87,720 ligand copies (5.9 %) are linked, in 2,798 of 14,142 PDB
+entries (20 %); 16,348 of 1.1 million activity entries (1.5 %). The selection
+halves the links; every linked copy keeps at least one best link.
+
+### Molecule level
+
+| Type | All links | Best links | Copies whose best link has this type |
+| --- | --- | --- | --- |
+| identical | 26,881 | 19,084 | 3,022 (58 %) |
+| parent | 655 | 148 | 67 (1 %) |
+| set_subset | 12,521 | 7,908 | 1,482 (29 %) |
+| stereo_different | 2,874 | 1,239 | 112 (2 %) |
+| scaffold | 14,304 | 3,472 | 483 (9 %) |
+
+### Targets
+
+| Target type | All links | Best links | Best links with several sequences |
+| --- | --- | --- | --- |
+| SINGLE PROTEIN | 52,403 | 31,428 | 0 |
+| PROTEIN COMPLEX | 1,470 | 196 | 41 |
+| PROTEIN FAMILY | 1,862 | 118 | 0 |
+| PROTEIN NUCLEIC-ACID COMPLEX | 58 | 58 | 5 |
+| PROTEIN-PROTEIN INTERACTION | 215 | 30 | 6 |
+| PROTEIN COMPLEX GROUP | 948 | 20 | 12 |
+| SELECTIVITY GROUP | 224 | 0 | 0 |
+| CHIMERIC PROTEIN / ORGANISM | 43 / 12 | 1 / 0 | 0 |
+
+1,321 copies (26 %) reach more than one target (up to 12); 59 copies have
+several tied best targets (case 4). Most frequent best targets, by ligand
+copies:
+
+| Target | Copies | PDB entries | Best links |
+| --- | --- | --- | --- |
+| Nitric oxide synthase 1 (human) | 925 | 436 | 1,838 |
+| SARS-CoV-2 replicase polyprotein 1ab | 133 | 86 | 1,005 |
+| Carbonic anhydrase 2 | 85 | 68 | 1,141 |
+| ITPR3 | 78 | 20 | 78 |
+| Beta-secretase 1 | 70 | 41 | 247 |
+| HIV-1 reverse transcriptase | 68 | 60 | 3,009 |
+
+### Sequence identity (merged)
+
+| Identity | All links | Best links |
+| --- | --- | --- |
+| 100 % | 36.3 % | 43.7 % |
+| 99 – <100 % | 28.9 % | 30.3 % |
+| 95 – <99 % | 28.5 % | 23.2 % |
+| 90 – <95 % | 6.4 % | 2.8 % |
+
+### Binding site
+
+| | All links | Best links |
+| --- | --- | --- |
+| With a binding-site mutation | 17.1 % | 13.5 % |
+| With residues outside the alignment | 3.5 % | 0.6 % |
+| `site_coverage` < 1 | 6.0 % | 2.0 % |
+| Binding-site residues per copy (mean) | 13.7 | 13.7 |
+
+Mutations per best link: 0 (27,547), 1 (3,989), 2 (222), 3 or more (93).
+318 copies (6 %) keep a mutation in their best link because no mutation-free
+target with activities exists. Most frequent substitutions in best links
+(structure → activity): `K>R` 2,290 (2,266 of them K103R in HIV-1 RT,
+case 6), `A>C` 284, `N>R` 219, `M>T` 214, `A>V` 161.
+
+### Activity data
+
+| | All links | Best links |
+| --- | --- | --- |
+| With pChEMBL value | 55.7 % | 56.5 % |
+| Binding (B) / functional (F) assays | 88.5 % / 9.6 % | 88.3 % / 9.3 % |
+| Confidence score 9 | 69.8 % | 77.1 % |
+| Confidence score ≥ 8 | 91.6 % | 98.7 % |
+| With a data validity comment | 2.1 % | 2.4 % |
+
+The selection raises the assay confidence without using it as a criterion.
+Measurement types of the best links: IC50 (34 %), Ki, "Activity",
+"Inhibition", EC50, Kd. 4,466 of 5,166 copies (86 %) have a best link with a
+pChEMBL value. Best links per copy: 1 (1,522 copies), 2–5 (2,621), 6–20
+(717), 21–100 (265), more than 100 (41).
+
+### Findings
+
+- K103R in HIV-1 RT is ChEMBL's reference sequence, not the measured
+  protein (case 6).
+- Cofactors take a large share: H4B makes up 911 of the 925 best copies on
+  NOS1, and 373 best copies are not RCSB "ligands of interest" (case 7).
+- Ties are harmless: always the same protein under two ChEMBL targets
+  (case 4).
+
+**Look it up.** The numbers come from `derived.entry_link_details`, joined
+with `core.activity_entry_details`, `core.activity_assays`, and
+`core.activity_targets`; for example the molecule level:
+
+```sql
+SELECT t.name, count(*) AS all_links,
+       count(*) FILTER (WHERE d.is_best_link) AS best_links,
+       count(DISTINCT d.structure_ligand_instance_id) FILTER (WHERE d.is_best_link)
+           AS best_copies
+FROM derived.entry_link_details d
+JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+GROUP BY t.molecule_link_type_id, t.name ORDER BY t.molecule_link_type_id;
+```
+
