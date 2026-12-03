@@ -21,6 +21,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
 
 PDB_STAGING_SCHEMA = "pdb_staging"
+PDBBIND_STAGING_SCHEMA = "pdbbind_staging"
 CORE_SCHEMA = "core"
 DERIVED_SCHEMA = "derived"
 

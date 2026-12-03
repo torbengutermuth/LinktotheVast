@@ -1,0 +1,8 @@
+# ==============================================================================
+# List of the protein-ligand complexes in the PDBbind refined set v.2020
+# Test excerpt in the format of the real file.
+# NOT REAL PDBBIND DATA: written by hand, every value is made up. PDBbind may
+# not be redistributed, so never paste real index lines into this file.
+# PDB code, resolution, release year, -logKd/Ki, Kd/Ki, reference, ligand name
+# ==============================================================================
+1iep  2.10  2002   8.00  Kd=10nM       // 1iep.pdf (STI) 

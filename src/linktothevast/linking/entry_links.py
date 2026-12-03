@@ -31,7 +31,8 @@ Only complex-like target types may use several activity sequences; for the
 others (single proteins, families, selectivity groups) the comparison uses
 the single best-fitting sequence (``sequences/target_match.py``).
 
-Finally, every ligand copy gets its best link (``linking/selection.py``): the
+Finally, every ligand copy gets its best link per activity source
+(``linking/selection.py``; ChEMBL and PDBbind are ranked separately, D17): the
 most specific molecule link type first, then the best target by site
 coverage, mutations, matched sequences, bit score, identity, and target type.
 ``entry_link_details.target_rank`` ranks the targets at the best molecule
@@ -217,7 +218,8 @@ SELECT row_number() OVER (ORDER BY i.structure_ligand_instance_id, ae.activity_e
            AS entry_link_id,
        i.structure_entry_id, i.structure_ligand_instance_id, ae.activity_entry_id,
        ml.structure_molecule_id, ml.activity_molecule_id, ml.molecule_link_type_id,
-       ml.subset_direction, ml.same_inchi, ae.activity_target_id, ae.chembl_activity_id
+       ml.subset_direction, ml.same_inchi, ae.activity_target_id, ae.source,
+       ae.chembl_activity_id, ae.pdbbind_pdb_id
 FROM tmp_instances i
 JOIN {C}.structure_entries e USING (structure_entry_id)
 JOIN {D}.molecule_links ml ON ml.structure_molecule_id = e.structure_molecule_id
@@ -238,7 +240,8 @@ INSERT_DETAILS = f"""
 INSERT INTO {D}.entry_link_details
     (entry_link_id, structure_entry_id, structure_ligand_instance_id, activity_entry_id,
      pdb_id, comp_id, ligand_asym_id, ligand_auth_asym_id, ligand_auth_seq_id,
-     is_subject_of_investigation, is_covalent, chembl_activity_id, structure_molecule_id,
+     is_subject_of_investigation, is_covalent, activity_source, chembl_activity_id,
+     pdbbind_pdb_id, structure_molecule_id,
      activity_molecule_id, molecule_link_type_id,
      subset_direction, same_inchi, structure_target_id, activity_target_id, target_type,
      structure_sequence_id, activity_sequence_id, identity, shorter_coverage, evalue,
@@ -249,7 +252,8 @@ INSERT INTO {D}.entry_link_details
      site_coverage, has_site_mutation, site_mutations)
 SELECT l.entry_link_id, l.structure_entry_id, l.structure_ligand_instance_id,
        l.activity_entry_id, li.pdb_id, li.comp_id, li.asym_id, li.auth_asym_id,
-       li.auth_seq_id, li.is_subject_of_investigation, li.is_covalent, l.chembl_activity_id,
+       li.auth_seq_id, li.is_subject_of_investigation, li.is_covalent, l.source,
+       l.chembl_activity_id, l.pdbbind_pdb_id,
        l.structure_molecule_id, l.activity_molecule_id,
        l.molecule_link_type_id, l.subset_direction, l.same_inchi, e.structure_target_id,
        l.activity_target_id, at.target_type, s.structure_sequence_id, s.activity_sequence_id,
@@ -275,33 +279,45 @@ JOIN tmp_instance_totals t ON t.structure_ligand_instance_id = l.structure_ligan
 """
 
 
-#: The best link of every ligand copy (``linking/selection.py``): at the copy's
-#: most specific molecule link type, its targets ranked by the selection order;
-#: equal targets share a rank, and all links of rank-1 targets are best.
+#: Clears an earlier selection (``link entries --selection-only`` re-ranks existing links).
+RESET_SELECTION = f"""
+UPDATE {D}.entry_link_details
+SET target_rank = NULL, is_best_link = false, n_best_targets = NULL
+WHERE target_rank IS NOT NULL OR is_best_link OR n_best_targets IS NOT NULL
+"""
+
+#: The best link of every ligand copy **per activity source** (``linking/selection.py``,
+#: decided 2026-12-03 with D17): at the copy's most specific molecule link type within
+#: the source, its targets of that source ranked by the selection order; equal targets
+#: share a rank, and all links of rank-1 targets are best. ChEMBL's best links are
+#: therefore the same with or without PDBbind.
 SELECTION = f"""
 WITH best_level AS (
-    SELECT structure_ligand_instance_id, min(molecule_link_type_id) AS molecule_link_type_id
-    FROM {D}.entry_link_details GROUP BY 1
+    SELECT structure_ligand_instance_id, activity_source,
+           min(molecule_link_type_id) AS molecule_link_type_id
+    FROM {D}.entry_link_details GROUP BY 1, 2
 ),
 candidates AS (
-    SELECT DISTINCT d.structure_ligand_instance_id, d.activity_target_id,
+    SELECT DISTINCT d.structure_ligand_instance_id, d.activity_source, d.activity_target_id,
            d.molecule_link_type_id, d.site_coverage, d.has_site_mutation,
            d.n_matched_activity_sequences, d.bit_score, d.identity,
            COALESCE(r.type_rank, {OTHER_TYPE_RANK}) AS type_rank
     FROM {D}.entry_link_details d
-    JOIN best_level b USING (structure_ligand_instance_id, molecule_link_type_id)
+    JOIN best_level b USING (structure_ligand_instance_id, activity_source, molecule_link_type_id)
     LEFT JOIN (VALUES {target_type_ranks_sql()}) AS r (target_type, type_rank)
            ON r.target_type = d.target_type
 ),
 ranked AS (
-    SELECT structure_ligand_instance_id, activity_target_id, molecule_link_type_id,
-           dense_rank() OVER (PARTITION BY structure_ligand_instance_id
+    SELECT structure_ligand_instance_id, activity_source, activity_target_id,
+           molecule_link_type_id,
+           dense_rank() OVER (PARTITION BY structure_ligand_instance_id, activity_source
                               ORDER BY {TARGET_ORDER_SQL}) AS target_rank
     FROM candidates
 ),
 counted AS (
     SELECT *, COUNT(*) FILTER (WHERE target_rank = 1)
-                  OVER (PARTITION BY structure_ligand_instance_id) AS n_best_targets
+                  OVER (PARTITION BY structure_ligand_instance_id, activity_source)
+                  AS n_best_targets
     FROM ranked
 )
 UPDATE {D}.entry_link_details d
@@ -324,11 +340,13 @@ class EntryLinkResult:
     n_sites_with_mutation: int = 0
     n_links: int = 0
     n_links_with_mutation: int = 0
-    #: Ligand copies with a best link, those whose best rank is shared by
-    #: several targets, and the links marked best.
+    #: Ligand copies with a best link, those whose best rank (in some source) is
+    #: shared by several targets, and the links marked best.
     n_copies_linked: int = 0
     n_copies_with_tie: int = 0
     n_best_links: int = 0
+    #: Activity source -> (best links, ligand copies with a best link of that source).
+    best_by_source: dict[str, tuple[int, int]] = field(default_factory=dict)
     by_type: dict[str, int] = field(default_factory=dict)
     seconds: dict[str, float] = field(default_factory=dict)
 
@@ -402,6 +420,85 @@ def _run_info(conn: Connection, component: str) -> dict[str, str]:
     return dict(rows)
 
 
+SELECTION_COUNTS = f"""
+SELECT COUNT(DISTINCT structure_ligand_instance_id),
+       COUNT(DISTINCT structure_ligand_instance_id)
+           FILTER (WHERE is_best_link AND n_best_targets > 1),
+       COUNT(*) FILTER (WHERE is_best_link)
+FROM {D}.entry_link_details
+"""
+BEST_BY_SOURCE = f"""
+SELECT activity_source, COUNT(*), COUNT(DISTINCT structure_ligand_instance_id)
+FROM {D}.entry_link_details WHERE is_best_link GROUP BY 1 ORDER BY 1
+"""
+#: run_info keys of the selection (rewritten by ``--selection-only``).
+SELECTION_KEYS = (
+    "best_link_scope", "n_copies_linked", "n_copies_with_tied_best_targets", "n_best_links",
+)  # fmt: skip
+BEST_LINK_SCOPE = "per activity source"
+
+
+def _select_best_links(conn: Connection, result: EntryLinkResult, *, reset: bool) -> None:
+    """Mark every copy's best links per activity source and count them into ``result``."""
+    if reset:
+        conn.execute(text(RESET_SELECTION))
+    conn.execute(text(SELECTION))
+    result.n_copies_linked, result.n_copies_with_tie, result.n_best_links = conn.execute(
+        text(SELECTION_COUNTS)
+    ).one()
+    result.best_by_source = {
+        source: (n_links, n_copies)
+        for source, n_links, n_copies in conn.execute(text(BEST_BY_SOURCE))
+    }
+
+
+def _selection_info(result: EntryLinkResult) -> dict[str, object]:
+    return {
+        "best_link_scope": BEST_LINK_SCOPE,
+        "n_copies_linked": result.n_copies_linked,
+        "n_copies_with_tied_best_targets": result.n_copies_with_tie,
+        "n_best_links": result.n_best_links,
+        **{f"n_best_links_{s}": n for s, (n, _copies) in result.best_by_source.items()},
+    }
+
+
+def reselect_best_links(database_url: str) -> EntryLinkResult:
+    """Re-rank the existing entry links (``link entries --selection-only``).
+
+    For a change of the selection rules only: the links, binding sites, and
+    metrics stay as they are, which saves the full ``link entries`` run.
+    """
+    engine = make_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            structure = require_matching_builds(conn, MUST_MATCH)
+            if not conn.execute(
+                text(f"SELECT EXISTS (SELECT 1 FROM {D}.entry_link_details)")
+            ).scalar():
+                raise LinkError(f"{D}.entry_link_details is empty; run `link entries` first")
+            result = EntryLinkResult(structure["sample"])
+            conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
+            started = time.monotonic()
+            _select_best_links(conn, result, reset=True)
+            _timed(result, "best links", started)
+            info = _selection_info(result)
+            conn.execute(
+                text(
+                    f"DELETE FROM {D}.run_info WHERE component = :c "
+                    "AND (key = ANY(:keys) OR key LIKE 'n\\_best\\_links\\_%')"
+                ),
+                {"c": COMPONENT, "keys": list(SELECTION_KEYS)},
+            )
+            conn.execute(
+                text(f"INSERT INTO {D}.run_info (component, key, value) VALUES (:c, :k, :v)"),
+                [{"c": COMPONENT, "k": k, "v": str(v)} for k, v in info.items()],
+            )
+            conn.commit()
+    finally:
+        engine.dispose()
+    return result
+
+
 def link_entries(database_url: str) -> EntryLinkResult:
     """Rebuild ``derived.entry_links`` and ``entry_link_details``; see the module docstring."""
     engine = make_engine(database_url)
@@ -461,15 +558,7 @@ def link_entries(database_url: str) -> EntryLinkResult:
             _timed(result, "entry links", started)
 
             started = time.monotonic()
-            conn.execute(text(SELECTION))
-            result.n_copies_linked, result.n_copies_with_tie, result.n_best_links = conn.execute(
-                text(
-                    f"SELECT COUNT(DISTINCT structure_ligand_instance_id), "
-                    f"COUNT(DISTINCT structure_ligand_instance_id) "
-                    f"FILTER (WHERE is_best_link AND n_best_targets > 1), "
-                    f"COUNT(*) FILTER (WHERE is_best_link) FROM {D}.entry_link_details"
-                )
-            ).one()
+            _select_best_links(conn, result, reset=False)
             _timed(result, "best links", started)
 
             result.by_type = dict(
@@ -505,9 +594,7 @@ def link_entries(database_url: str) -> EntryLinkResult:
                     "n_sites_with_mutation": result.n_sites_with_mutation,
                     "n_entry_links": result.n_links,
                     "n_entry_links_with_mutation": result.n_links_with_mutation,
-                    "n_copies_linked": result.n_copies_linked,
-                    "n_copies_with_tied_best_targets": result.n_copies_with_tie,
-                    "n_best_links": result.n_best_links,
+                    **_selection_info(result),
                     **{f"n_{name}": n for name, n in result.by_type.items()},
                 },
             )

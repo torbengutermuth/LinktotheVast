@@ -1,7 +1,8 @@
 """Which entry link fits a ligand copy best (decision D4, selection decided 2026-12-03).
 
 Pure: the rules only; ``linking/entry_links.py`` applies them in SQL. For every
-ligand copy of a structure entry, in two steps:
+ligand copy of a structure entry and **every activity source separately**
+(ChEMBL, PDBbind; decided 2026-12-03 with D17), in two steps:
 
 1. **Molecule:** keep the links with the most specific molecule link type
    (``identical`` > ``parent`` > ``set_subset`` > ``stereo_different`` >
@@ -14,6 +15,14 @@ ligand copy of a structure entry, in two steps:
 Targets that are still equal share the rank, and all of them are best. Every
 activity entry (assay, measurement) of a best target at the best molecule
 level is a best link.
+
+Why per source: a PDBbind activity's molecule is the CCD component itself and
+its target is the entry's own construct, so on its own complex it is always
+``identical`` and aligns with the highest bit score. Ranked together, it would
+replace an equally perfect ChEMBL target by construction, not because its data
+are better (``docs/pdbbind-integration-report-2026-12-03.md`` §5). A copy
+therefore has a best ChEMBL link (the same as without PDBbind) and a best
+PDBbind link.
 
 How many sequences may count depends on the ChEMBL target type: a complex is
 several sequences present at the same time, so matching several of them is

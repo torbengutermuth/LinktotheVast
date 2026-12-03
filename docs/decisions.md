@@ -194,6 +194,15 @@ are linked **and** their targets are linked. Each entry link records:
      (`n_best_targets` > 1); in the sample these are the same protein under
      two ChEMBL targets with identical sequences. `is_best_link` marks every
      link (activity entry) of a best target at the best molecule level.
+  4. **Per activity source** (decided 2026-12-03, with D17): steps 1–3 run
+     separately for ChEMBL and for PDBbind, so a copy can have a best ChEMBL
+     link and a best PDBbind link. Ranked together, PDBbind won by
+     construction (its molecule is the CCD component, its target the entry's
+     own construct with the highest bit score) and took the best link from
+     16,641 copies, 7,289 of them with a perfect ChEMBL match. Per source,
+     ChEMBL's best links are exactly those without PDBbind.
+     `link entries --selection-only` re-ranks existing links after a change
+     of these rules.
 
   The ligand copy's RCSB "ligand of interest" flag and covalent binding are
   copied into `entry_link_details` for filtering, but deliberately do not
@@ -281,7 +290,10 @@ rebuild. Revisit incremental updates once a full rebuild is too slow.
 PDBbind supplies both activity and structure entries and pairs them itself.
 Use those pairs as ground truth: report how many PDBbind pairs the linker
 recovers from PDB + ChEMBL + BindingDB, broken down by molecule link type and
-target identity.
+target identity. Since D17 PDBbind's activities are on the activity side
+themselves, so that count must use only links to ChEMBL (and later BindingDB)
+activities (`entry_link_details.activity_source`); a PDBbind activity's link
+to its own complex is a check of the pipeline, not a recovery.
 
 ### D10. Core tables per side: Accepted (2026-12-01)
 
@@ -299,7 +311,8 @@ side instead of one shared registry: `structure_molecules` /
   (`standardize_molblock`), **without** removing salts or splitting mixtures,
   and the InChI is generated from the standardized molfile. On ChEMBL this
   reproduces ChEMBL's own `standard_inchi_key`.
-- **One molecule per InChIKey** per side, with a new generated key
+- **One molecule per InChIKey** per side (per source on the activity side
+  since D17), with a new generated key
   (`structure_molecule_id` / `activity_molecule_id`). Source
   molecules sharing an InChIKey are merged; every build reports how many and
   which (`DATA_DIR/builds/<side>/molecule_duplicates.csv`), and which source
@@ -502,6 +515,88 @@ sequence). On the activity side:
   `activity_assays.chembl_variant_id = -1` still identifies them for filtering.
 
 ChEMBL 37: 2,965 (target, variant) pairs with a sequence, about 20,000 assays.
+
+### D17. PDBbind as a second activity source: Accepted (2026-12-03)
+
+Decided by the project owner. PDBbind's binding data become activity entries
+next to ChEMBL's, in the same `core.activity_*` tables, so every link step
+treats them alike. Its structures are not loaded: they are the PDB's, already
+on the structure side.
+
+- **Release:** v2020, the last free release (2021 and later are sold as
+  PDBbind+), in its revised form **v2020.R1** (2025, free for registered
+  PDBbind+ users: the 19,037 v2020 complexes still in v2024, with updated
+  binding data). Downloading needs a registered login, so the owner puts the
+  index package into `data/pdbbind/2020/`; `download pdbbind --from PATH`
+  copies and hashes its index files and `load pdbbind` parses them into
+  `pdbbind_staging`. R1 has one file, `INDEX_general_PL.2020R1.lst` (no -logK
+  column, no protein names or UniProt IDs, no refined-set list); v2020's
+  `INDEX_general_PL_data` / `_name` / `INDEX_refined_data` are read too.
+- **Ligand:** the CCD component PDBbind names, standardized from the CCD's
+  SMILES exactly as on the structure side (R1's padded `_Y3`, `__U` are the
+  codes `Y3`, `U`). Names that are not exactly one CCD code (`(5-mer)`
+  peptides, `(ABC&DEF)`, `(SIA-GAL)`, `(GLA/GLB)`, `(FMN ox)` with a redox
+  state, anything else) are **skipped and reported**, as are codes not in the
+  CCD. The 14 `FMN ox/sq/hq` lines of R1 stay skipped (decided 2026-12-03):
+  the CCD has one FMN for all redox states, so their measurements would look
+  like ones on the same molecule.
+- **Target:** all distinct protein SEQRES sequences of the PDB entry, the
+  structure side's rule (D1). R1 gives no protein names, so its targets have
+  no `name`. `target_type` is `SINGLE PROTEIN` for one
+  sequence and `PROTEIN COMPLEX` for several (all chains are present
+  together), so the target-type rules of D4 apply unchanged.
+- **Activity:** PDBbind's measurement in ChEMBL's fields: `type` (Kd, Ki,
+  IC50), `relation`, `value`, `units` as published; `standard_*` in nM,
+  `pchembl_value` (-log10 molar, two decimals, only for `=`), and ChEMBL's
+  `uo_units`, `qudt_units`, `bao_endpoint`. PDBbind's note ("incomplete ligand
+  structure", ...) is the `activity_comment`. Fields PDBbind has no value for
+  stay NULL (assay, document, ChEMBL IDs, organism, accession).
+- **Molecules are not merged across sources** (amends D10): a PDBbind ligand
+  and a ChEMBL compound with the same InChIKey are two `activity_molecules`
+  rows (unique per `source`, `inchikey`). The CCD's absolute stereo would
+  otherwise be replaced by the ChEMBL record's (or the other way round),
+  changing link types. Every activity-side row has a `source` (`chembl`,
+  `pdbbind`); `activity_entries.pdbbind_pdb_id` identifies a PDBbind entry.
+  Sequences are shared between the sources.
+
+*Proposed (technical, 2026-12-03):*
+
+- One build: PDBbind is staged and filled inside `build activity` (it
+  truncates all activity tables and its keys are per build); `--no-pdbbind`
+  leaves it out. PDBbind's entries and targets are numbered after ChEMBL's, so
+  ChEMBL's keys don't change.
+- PDBbind entries with the same sequence set share one target, named after
+  their most frequent PDBbind protein name. PDBbind's UniProt ID stays in
+  `pdbbind_staging`: without a per-chain UniProt mapping it can't select
+  chains.
+- An obsolete CCD code is replaced by its `replaced_by` code once; without one
+  it is skipped (`obsolete_code`). A ligand that is not among the PDB entry's
+  ligand instances (remediated codes) is kept and listed in
+  `pdbbind_ligand_not_in_entry.csv`. A repeated PDB code keeps its first line.
+- The activity build records `pdbbind_release` and the `pdb_release` its
+  PDBbind rows were built from; linking refuses a structure side from another
+  PDB release.
+- In a sample (D14) a PDBbind row is kept if its CCD component's InChIKey is
+  in the bucket (the structure side's condition) or its PDB entry is a sample
+  extra, so it stays together with its own complex.
+
+v2020.R1 against PDB 2026-11-26 (`load pdbbind`, 2026-12-03): 19,037 lines,
+every measurement parsed (16,231 with `=`, 239 with `<`, `<=`, `~`); not
+usable: 2,455 peptides, 98 several codes, 14 qualified codes, 131 obsolete
+codes without a replacement (mostly the carbohydrate remediation, e.g. `ACR`
+in 1AGM), 11 codes not in the CCD, 1 entry no longer in the PDB. About 16,300
+remain before standardization; 38 of them name a code that is no longer in
+the entry (e.g. 1TYR `REA`, now `9CR`).
+
+Full run on 2026-12-03: 16,263 PDBbind activity entries; results, validation,
+and an open side effect on the best-link selection in
+[`pdbbind-integration-report-2026-12-03.md`](pdbbind-integration-report-2026-12-03.md).
+
+Consequences: the activity sequence set changes, so `link sequences` must run
+a new search (not `--reload-only`); PDBbind's licence does not allow
+redistribution, so exports containing PDBbind rows must not be published; many
+PDBbind values come from papers ChEMBL also curated, and without document data
+they are not deduplicated.
 
 ## Open questions
 

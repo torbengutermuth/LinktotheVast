@@ -11,7 +11,10 @@ A build runs on a single connection to the ``linker`` database:
 
 Molecules are standardized in worker processes
 (:mod:`linktothevast.molecules.standardize`) and deduplicated by
-InChIKey. Each build writes two reports to ``DATA_DIR/builds/<side>/``:
+InChIKey within their source: a source ID ``<source>:<id>`` belongs to that
+source, any other to the build's default source (D17: on the activity side,
+PDBbind ligands are ``pdbbind:<comp_id>`` and never merged with ChEMBL
+compounds). Each build writes two reports to ``DATA_DIR/builds/<side>/``:
 which source molecules were merged because they share an InChIKey, and which
 could not be standardized.
 """
@@ -307,23 +310,30 @@ FLAG_PARTS = [
     """,
 ]
 
-#: One row per source molecule, for the dedup, sources, and reports.
+#: Separates the source from the ID in a source ID of another source (D17).
+SOURCE_SEPARATOR = ":"
+
+#: One row per source molecule, for the dedup, sources, and reports; ``source`` is the
+#: prefix of a ``<source>:<id>`` source ID, else ``{default_source}``.
 STANDARDIZED = """
 CREATE TEMP TABLE tmp_standardized AS
 SELECT DISTINCT ON (r.source_id) r.source_id, r.label, r.inchi, r.inchikey, r.smiles,
-       r.n_fragments, r.error, r.representation_error, c.n_linkable_parts
+       r.n_fragments, r.error, r.representation_error, c.n_linkable_parts,
+       CASE WHEN strpos(r.source_id, ':') > 0 THEN split_part(r.source_id, ':', 1)
+            ELSE {default_source} END AS source
 FROM tmp_results r
 JOIN (SELECT source_id, COUNT(*) FILTER (WHERE part_is_linkable) AS n_linkable_parts
       FROM tmp_results GROUP BY source_id) c ON c.source_id = r.source_id
 ORDER BY r.source_id, r.part_index
 """
 
-#: The source molecule whose representations a deduplicated molecule gets
-#: (the first by source ID; they share the InChI, so only stereo groups can differ).
+#: The source molecule whose representations a deduplicated molecule gets (the
+#: first by source ID of its source; they share the InChI, so only stereo groups
+#: can differ). Sources are not merged (D17).
 REPRESENTATIVES = """
 CREATE TEMP TABLE tmp_representatives AS
-SELECT DISTINCT ON (inchikey) inchikey, source_id
-FROM tmp_standardized WHERE inchikey IS NOT NULL ORDER BY inchikey, source_id
+SELECT DISTINCT ON (source, inchikey) source, inchikey, source_id
+FROM tmp_standardized WHERE inchikey IS NOT NULL ORDER BY source, inchikey, source_id
 """
 
 
@@ -395,13 +405,15 @@ def standardize_into_temp(
     *,
     workers: int,
     max_tautomers: int = DEFAULT_MAX_TAUTOMERS,
+    default_source: str = "",
 ) -> int:
     """Standardize ``(source_id, label, kind, text)`` records into temporary tables.
 
     Fills ``tmp_results`` (per part, with the exclusion flags of D12),
-    ``tmp_standardized`` (per source molecule, with ``n_linkable_parts``), and
-    ``tmp_representatives`` (per InChIKey). ``label`` is what reports show for
-    the source molecule (CCD code, ChEMBL ID).
+    ``tmp_standardized`` (per source molecule, with ``n_linkable_parts`` and its
+    ``source``: ``default_source`` unless the source ID is ``<source>:<id>``), and
+    ``tmp_representatives`` (per source and InChIKey). ``label`` is what reports
+    show for the source molecule (CCD code, ChEMBL ID).
     """
     set_max_tautomers(max_tautomers)  # also for the unwanted ligands' parts, in this process
     exclusions = exclusion_rows(conn)
@@ -430,7 +442,7 @@ def standardize_into_temp(
     conn.execute(text("ANALYZE tmp_results"))
     for statement in FLAG_PARTS:
         conn.execute(text(statement))
-    conn.execute(text(STANDARDIZED))
+    conn.execute(text(STANDARDIZED.format(default_source=_literal(default_source))))
     conn.execute(text("ALTER TABLE tmp_standardized ADD PRIMARY KEY (source_id)"))
     conn.execute(text(REPRESENTATIVES))
     conn.execute(text("CREATE INDEX ON tmp_results (source_id)"))
@@ -442,28 +454,44 @@ def standardize_into_temp(
     return count
 
 
-def insert_molecules(conn: Connection, side: str) -> None:
-    """Fill ``<side>_molecules`` and ``<side>_molecule_parts`` (one molecule per InChIKey).
+def _literal(value: str) -> str:
+    """A SQL string literal (for code constants such as a source name)."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def molecule_join(molecule: str, source: str, *, by_source: bool) -> str:
+    """Join condition of a molecule table alias to a temp-table alias with ``inchikey``
+    (and ``source`` on a side that keeps sources apart, D17)."""
+    condition = f"{molecule}.inchikey = {source}.inchikey"
+    return f"{condition} AND {molecule}.source = {source}.source" if by_source else condition
+
+
+def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) -> None:
+    """Fill ``<side>_molecules`` and ``<side>_molecule_parts`` (one molecule per InChIKey,
+    or per source and InChIKey with ``by_source``, which also fills the ``source`` column).
 
     Molecules are numbered in InChIKey order; their representations and parts
     come from the representative source molecule. Molecules without a
     linkable part (only unwanted ligands, decision D12) are left out, so their
     sources and entries are too.
     """
+    source_column, source_value = (", source", ", s.source") if by_source else ("", "")
+    join = molecule_join("m", "rep", by_source=by_source)
     conn.execute(
         text(
             f"""
             INSERT INTO {CORE_SCHEMA}.{side}_molecules
                 ({side}_molecule_id, inchi, inchikey, smiles, is_mixture, n_fragments, n_parts,
                  n_organic_parts,
-                 n_linkable_parts)
-            SELECT row_number() OVER (ORDER BY s.inchikey), s.inchi, s.inchikey, s.smiles,
+                 n_linkable_parts{source_column})
+            SELECT row_number() OVER (ORDER BY s.inchikey, s.source), s.inchi, s.inchikey,
+                   s.smiles,
                    s.n_fragments > 1, s.n_fragments,
                    (SELECT COUNT(*) FROM tmp_results r
                     WHERE r.source_id = s.source_id AND r.part_index IS NOT NULL),
                    (SELECT COUNT(*) FROM tmp_results r
                     WHERE r.source_id = s.source_id AND r.part_is_organic),
-                   s.n_linkable_parts
+                   s.n_linkable_parts{source_value}
             FROM tmp_representatives rep
             JOIN tmp_standardized s ON s.source_id = rep.source_id
             WHERE s.n_linkable_parts > 0
@@ -487,7 +515,7 @@ def insert_molecules(conn: Connection, side: str) -> None:
                    cardinality(string_to_array(NULLIF(r.part_stereoisomers, ''), E'\\n')),
                    COALESCE(r.part_stereo_capped, false)
             FROM tmp_representatives rep
-            JOIN {CORE_SCHEMA}.{side}_molecules m ON m.inchikey = rep.inchikey
+            JOIN {CORE_SCHEMA}.{side}_molecules m ON {join}
             JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
             """
         )
@@ -499,7 +527,7 @@ def insert_molecules(conn: Connection, side: str) -> None:
                 ({side}_molecule_part_id, stereoisomer_index, stereo_smiles)
             SELECT p.{side}_molecule_part_id, u.stereoisomer_index, u.stereo_smiles
             FROM tmp_representatives rep
-            JOIN {CORE_SCHEMA}.{side}_molecules m ON m.inchikey = rep.inchikey
+            JOIN {CORE_SCHEMA}.{side}_molecules m ON {join}
             JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
             JOIN {CORE_SCHEMA}.{side}_molecule_parts p
               ON p.{side}_molecule_id = m.{side}_molecule_id AND p.part_index = r.part_index
@@ -516,7 +544,7 @@ SELECT t.inchikey, m.{key}, COUNT(*) AS n_sources,
        COUNT(DISTINCT t.inchi) > 1 AS different_inchi,
        string_agg(COALESCE(t.label, t.source_id), ' ' ORDER BY COALESCE(t.label, t.source_id))
 FROM tmp_standardized t
-JOIN {molecules} m ON m.inchikey = t.inchikey
+JOIN {molecules} m ON {join}
 GROUP BY t.inchikey, m.{key}
 HAVING COUNT(*) > 1
 ORDER BY COUNT(*) DESC, t.inchikey
@@ -552,7 +580,8 @@ ORDER BY r.label, r.source_id, r.part_index
 """
 
 
-def _csv(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
+def csv_text(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
+    """CSV text with a header row, for the build reports."""
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(header)
@@ -561,13 +590,21 @@ def _csv(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
 
 
 def molecule_reports(
-    conn: Connection, side: str, report_dir: Path, result: BuildResult, *, examples: int = 10
+    conn: Connection,
+    side: str,
+    report_dir: Path,
+    result: BuildResult,
+    *,
+    examples: int = 10,
+    by_source: bool = False,
 ) -> None:
     """Count and report merged and failed source molecules (from ``tmp_standardized``)."""
     duplicates = conn.execute(
         text(
             DUPLICATES_QUERY.format(
-                molecules=f"{CORE_SCHEMA}.{side}_molecules", key=f"{side}_molecule_id"
+                molecules=f"{CORE_SCHEMA}.{side}_molecules",
+                key=f"{side}_molecule_id",
+                join=molecule_join("m", "t", by_source=by_source),
             )
         )
     ).all()
@@ -598,25 +635,25 @@ def molecule_reports(
     }
     atomic_write_text(
         paths["molecule_duplicates"],
-        _csv(
+        csv_text(
             ("inchikey", f"{side}_molecule_id", "n_sources", "different_inchi", "sources"),
             (tuple(row) for row in duplicates),
         ),
     )
     atomic_write_text(
         paths["standardization_failures"],
-        _csv(("source_id", "label", "error"), (tuple(row) for row in failures)),
+        csv_text(("source_id", "label", "error"), (tuple(row) for row in failures)),
     )
     atomic_write_text(
         paths["representation_failures"],
-        _csv(
+        csv_text(
             ("source_id", "label", "inchikey", "part_index", "error"),
             (tuple(row) for row in representation_failures),
         ),
     )
     atomic_write_text(
         paths["excluded_molecules"],
-        _csv(("source_id", "label", "inchikey", "parts"), (tuple(row) for row in excluded)),
+        csv_text(("source_id", "label", "inchikey", "parts"), (tuple(row) for row in excluded)),
     )
     result.reports.update(paths)
     if result.inchikey_collisions:

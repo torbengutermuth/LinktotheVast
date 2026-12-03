@@ -119,6 +119,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    kinases or aminergic GPCRs), end to end, against a small committed fixture
    set.
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
+   PDBbind v2020's binding data are an activity source (done, D17, verified on
+   test data; the run on the real files is next). BindingDB is still open.
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 6. ~~Structure and activity entries in `core`~~ (done).
 7. ~~Molecule links (D2)~~ (done).
@@ -227,10 +229,12 @@ uv run linktothevast download pdb      # CCD, SEQRES, ligand placements
 uv run linktothevast load pdb          # into schema pdb_staging (--sqlite: pdb.sqlite)
 uv run linktothevast download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
 uv run linktothevast load chembl       # restore into database chembl_<version>
+uv run linktothevast download pdbbind --from PDBbind_v2020_plain_text_index.tar.gz  # hand-downloaded
+uv run linktothevast load pdbbind      # into schema pdbbind_staging
 uv run linktothevast status            # what is downloaded and complete
 uv run alembic upgrade head                 # create the core tables (once, and after updates)
 uv run linktothevast build structure   # core.structure_* from pdb_staging (~1 min)
-uv run linktothevast build activity    # core.activity_* from chembl_<version>
+uv run linktothevast build activity    # core.activity_* from chembl_<version> (+ PDBbind)
 uv run linktothevast link molecules    # derived.molecule_links (D2)
 uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
 uv run linktothevast link targets      # derived.target_links (D3)
@@ -247,6 +251,7 @@ status of each part.
 | PDB | SEQRES sequences of all chains (`pdb_seqres.txt.gz`) | same |
 | PDB | Per entry, via the RCSB GraphQL API: ligand instances and positions (`resid_chain`), neighbouring polymer residues and chains, covalent links, chain IDs, method, resolution, citation | same, `ligands/batch_*.json.gz` |
 | ChEMBL | Official PostgreSQL dump (default) or SQLite release, SHA-256 verified | `DATA_DIR/chembl/<version>/` |
+| PDBbind | v2020 plain-text index files, downloaded **by hand** (login required) and registered with `--from` | `DATA_DIR/pdbbind/2020/` |
 
 PDB coordinate files are **not** downloaded. `load pdb` turns a PDB release
 into tables (`ccd_components`, `seqres`, `ligand_instances`,
@@ -266,7 +271,11 @@ stereo and its parts: fragments without isotopes, neutralized, each with its
 own InChI and Bemis–Murcko scaffold), targets made of protein
 sequences, and entries (`structure_entries`: PDB ID + molecule + target;
 `activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
-assay, and document in `activity_entry_details`). Each build replaces its side in one transaction and reports, in
+assay, and document in `activity_entry_details`). PDBbind's binding data
+(D17) are activity entries too, built in the same `build activity`: the named
+CCD ligand, all protein sequences of the PDB entry as the target, and the
+measurement normalized as ChEMBL's; every activity-side row has a `source`,
+and PDBbind molecules are not merged with ChEMBL's. Each build replaces its side in one transaction and reports, in
 `DATA_DIR/builds/<side>/`, which source molecules were merged because they
 share an InChIKey and which could not be standardized. See
 [`docs/data-model.md`](docs/data-model.md).

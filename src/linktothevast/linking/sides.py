@@ -24,6 +24,9 @@ MUST_MATCH = ("sample", "sample_extras", "max_tautomers")
 #: For sequence comparison, only the sample (and its extras) matters: sequences
 #: are copied from the source, not computed from a tautomer.
 MUST_MATCH_SEQUENCES = ("sample", "sample_extras")
+#: PDBbind's activities take their ligands and targets from ``pdb_staging`` (D17), so
+#: an activity build with PDBbind must be from the PDB release of the structure build.
+PDB_RELEASE, PDBBIND_RELEASE = "pdb_release", "pdbbind_release"
 
 
 class LinkError(RuntimeError):
@@ -63,4 +66,12 @@ def require_matching_builds(conn: Connection, keys: Sequence[str] = MUST_MATCH) 
                 f"{structure.get(key)}, activity {activity.get(key)}; rebuild one of "
                 "them with the other's setting"
             )
+    releases = build_settings(conn, (PDB_RELEASE, PDBBIND_RELEASE))
+    with_pdbbind = releases.get("activity", {}).get(PDBBIND_RELEASE) not in (None, "none")
+    pdb = {side: releases.get(side, {}).get(PDB_RELEASE) for side in SIDES}
+    if with_pdbbind and pdb["structure"] != pdb["activity"]:
+        raise LinkError(
+            f"The activity side's PDBbind rows are from PDB release {pdb['activity']}, the "
+            f"structure side from {pdb['structure']}; rebuild the activity side"
+        )
     return structure

@@ -21,7 +21,9 @@ from linktothevast.ingestion.http import make_client
 from linktothevast.ingestion.sources.chembl_entries import build_activity
 from linktothevast.ingestion.sources.pdb import download_pdb, load_pdb
 from linktothevast.ingestion.sources.pdb.entries import build_structure
-from linktothevast.linking.entry_links import link_entries
+from linktothevast.ingestion.sources.pdbbind.download import register_pdbbind
+from linktothevast.ingestion.sources.pdbbind.load import load_pdbbind
+from linktothevast.linking.entry_links import link_entries, reselect_best_links
 from linktothevast.linking.molecule_links import LinkError, link_molecules
 from linktothevast.molecules.scaffolds import ScaffoldRule, canonical_scaffold
 
@@ -276,11 +278,14 @@ def test_build_activity(tmp_path, make_pg_database):
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'core' "
         "AND table_name = 'activity_entries' ORDER BY ordinal_position",
     )
-    assert [c[0] for c in columns] == [
+    # Only what linking needs (and, since D17, which source the entry is from).
+    assert sorted(c[0] for c in columns) == [
         "activity_entry_id",
-        "chembl_activity_id",
         "activity_molecule_id",
         "activity_target_id",
+        "chembl_activity_id",
+        "pdbbind_pdb_id",
+        "source",
     ]
     assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 7
 
@@ -782,3 +787,233 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     # Relinking molecules empties the entry links, which would be stale.
     link_molecules(linker)
     assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(0,)]
+
+
+# --- PDBbind (D17) -----------------------------------------------------------------
+
+# Hand-written PDBbind index files with made-up values (PDBbind may not be redistributed).
+PDBBIND_FIXTURES = REPO / "tests" / "fixtures" / "pdbbind"
+STI_KEY = "KTUFNOKKBVMGRW-UHFFFAOYSA-N"
+
+
+def _load_pdbbind(tmp_path, url: str) -> None:
+    """The fixture PDBbind, plus two obsolete CCD codes: OB1 replaced by CAU, OB2 by nothing."""
+    register_pdbbind(tmp_path, PDBBIND_FIXTURES)
+    load_pdbbind(tmp_path / "pdbbind" / "2020", url)
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO pdb_staging.ccd_components "
+                "(comp_id, smiles, release_status, replaced_by) "
+                "VALUES ('OB1', 'CCO', 'OBS', 'CAU'), ('OB2', 'CCO', 'OBS', NULL)"
+            )
+        )
+    engine.dispose()
+
+
+def _fake_identical_matches(url: str) -> None:
+    """Pretend BLAST ran: every structure sequence matches the identical activity sequence."""
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """INSERT INTO derived.sequence_alignments
+                   SELECT s.structure_sequence_id, a.activity_sequence_id, 1, 100, s.length,
+                          s.length, 0, 0, 0, 1, s.length, 1, s.length, 0, 1000, 2000,
+                          s.length::text
+                   FROM core.structure_sequences s
+                   JOIN core.activity_sequences a USING (sequence_md5)"""
+            )
+        )
+        conn.execute(
+            text(
+                """INSERT INTO derived.sequence_matches (structure_sequence_id,
+                       activity_sequence_id, identity, alignment_length, n_mismatches, n_gaps,
+                       structure_coverage, activity_coverage, shorter_coverage, evalue,
+                       bit_score, n_hsps, is_linked)
+                   SELECT s.structure_sequence_id, a.activity_sequence_id, 100, s.length, 0, 0,
+                          100, 100, 100, 0, 1000, 1, true
+                   FROM core.structure_sequences s
+                   JOIN core.activity_sequences a USING (sequence_md5)"""
+            )
+        )
+    engine.dispose()
+
+
+PDBBIND_ENTRIES_QUERY = """
+SELECT e.pdbbind_pdb_id, x.comp_id, x.type, x.relation, x.value::float, x.units,
+       x.standard_value::float, x.standard_units, x.pchembl_value::float, x.bao_endpoint,
+       x.activity_comment, x.activity_assay_id, x.chembl_molregno, t.name, t.target_type,
+       t.n_sequences, t.chembl_tid
+FROM core.activity_entries e
+JOIN core.activity_entry_details x USING (activity_entry_id)
+JOIN core.activity_targets t USING (activity_target_id)
+WHERE e.source = 'pdbbind'
+ORDER BY 1
+"""
+
+
+def test_pdbbind_activities(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    linker, chembl = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    chembl_query = (
+        "SELECT chembl_activity_id, activity_entry_id, activity_target_id "
+        "FROM core.activity_entries ORDER BY 1"
+    )
+    chembl_only = _rows(linker, chembl_query)
+    _load_pdbbind(tmp_path, linker)
+
+    result = build_activity(linker, chembl, tmp_path, workers=1)
+
+    # ChEMBL's entries and targets keep their keys; PDBbind's are numbered after them.
+    assert _rows(linker, f"{chembl_query} LIMIT {len(chembl_only)}") == chembl_only
+    entries = [tuple(r) for r in _rows(linker, PDBBIND_ENTRIES_QUERY)]
+    assert [r[:11] for r in entries] == [
+        ("1IEP", "STI", "Kd", "=", 10.0, "nM", 10.0, "nM", 8.0, "BAO_0000034", None),
+        ("2RH1", "CAU", "Ki", "<=", 0.2, "nM", 0.2, "nM", None, "BAO_0000192", None),
+        ("4HHB", "CAU", "Kd", "=", 10.0, "uM", 10000.0, "nM", 5.0, "BAO_0000034", None),
+    ]
+    # No assay or ChEMBL compound; the target is the entry's distinct protein sequences.
+    assert {r[11:13] for r in entries} == {(None, None)}
+    assert [r[13:] for r in entries] == [
+        ("PROTO-ONCOGENE TYROSINE-PROTEIN KINASE ABL1", "SINGLE PROTEIN", 1, None),
+        ("BETA-2 ADRENERGIC RECEPTOR", "SINGLE PROTEIN", 1, None),
+        ("HEMOGLOBIN", "PROTEIN COMPLEX", 2, None),  # alpha and beta chains
+    ]
+    assert result.counts["pdbbind_activity_entries"] == 3
+    assert result.counts["pdbbind_activity_targets"] == 3
+
+    # Not merged with ChEMBL's imatinib (D17).
+    assert _rows(
+        linker,
+        f"SELECT source FROM core.activity_molecules WHERE inchikey = '{STI_KEY}' ORDER BY 1",
+    ) == [("chembl",), ("pdbbind",)]
+    assert _rows(
+        linker,
+        "SELECT comp_id FROM core.activity_molecule_sources WHERE source = 'pdbbind' ORDER BY 1",
+    ) == [("CAU",), ("STI",)]
+
+    skipped = {
+        (r["pdb_id"], r["comp_id"], r["reason"])
+        for r in csv.DictReader(result.reports["pdbbind_skipped"].open())
+    }
+    assert skipped == {
+        ("1ABC", "", "peptide"),
+        ("1ABD", "", "several_codes"),
+        ("1ABE", "", "not_in_ccd"),  # NLG is not in the fixture CCD
+        ("1ABF", "", "unparsed_affinity"),
+        ("1IEP", "STI", "duplicate_pdb_id"),  # the second line for 1IEP
+        ("9OB1", "CAU", "entry_not_in_pdb"),  # OB1 replaced by CAU
+        ("9OB2", "", "obsolete_code"),
+        ("9XYZ", "STI", "entry_not_in_pdb"),
+    }
+    not_in_entry = list(csv.DictReader(result.reports["pdbbind_ligand_not_in_entry"].open()))
+    assert [(r["pdb_id"], r["comp_id"]) for r in not_in_entry] == [("4HHB", "CAU")]
+    info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
+    assert (info["pdbbind_release"], info["pdb_release"]) == ("2020", "r1")
+
+    # A PDBbind ligand is identical to its own CCD component on the structure side ...
+    link_molecules(linker)
+    links = _rows(
+        linker,
+        """SELECT ss.comp_id, t.name FROM derived.molecule_links l
+           JOIN core.structure_molecule_sources ss USING (structure_molecule_id)
+           JOIN core.activity_molecule_sources sa USING (activity_molecule_id)
+           JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+           WHERE sa.source = 'pdbbind' AND sa.comp_id = ss.comp_id ORDER BY 1""",
+    )
+    assert [tuple(r) for r in links] == [("CAU", "identical"), ("STI", "identical")]
+    # ... and its activity links to its own complex, as the best link.
+    _fake_identical_matches(linker)
+    link_entries(linker)
+    own = _rows(
+        linker,
+        """SELECT d.pdb_id, d.ligand_asym_id, d.pdbbind_pdb_id, t.name, d.identity::float,
+                  d.target_type, d.is_best_link, d.chembl_activity_id
+           FROM derived.entry_link_details d
+           JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+           WHERE d.activity_source = 'pdbbind' ORDER BY 1, 2""",
+    )
+    assert [(r[0], r[2], r[3], r[4], r[6], r[7]) for r in own] == [
+        ("1IEP", "1IEP", "identical", 100.0, True, None),
+        ("1IEP", "1IEP", "identical", 100.0, True, None),  # both imatinib copies
+        ("2RH1", "2RH1", "identical", 100.0, True, None),
+    ]
+
+    # Best links per activity source: with ChEMBL's ABL1 matching 1IEP too (bit score 500
+    # against PDBbind's 1000), each source keeps its own best link for the copy.
+    _fake_alignments(linker)
+    link_entries(linker)
+    best_query = """SELECT activity_source, COALESCE(chembl_activity_id::text, pdbbind_pdb_id)
+                    FROM derived.entry_link_details
+                    WHERE ligand_asym_id = 'G' AND is_best_link ORDER BY 1, 2"""
+    best = [tuple(r) for r in _rows(linker, best_query)]
+    assert best == [("chembl", "1001"), ("chembl", "1002"), ("pdbbind", "1IEP")]
+    # --selection-only re-ranks the existing links to the same result.
+    engine = make_engine(linker)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE derived.entry_link_details SET is_best_link = NOT is_best_link"))
+    engine.dispose()
+    reselected = reselect_best_links(linker)
+    assert [tuple(r) for r in _rows(linker, best_query)] == best
+    assert set(reselected.best_by_source) == {"chembl", "pdbbind"}
+    assert dict(
+        _rows(
+            linker,
+            "SELECT key, value FROM derived.run_info WHERE component = 'entry_links' "
+            "AND key = 'best_link_scope'",
+        )
+    ) == {"best_link_scope": "per activity source"}
+
+    # The PDBbind rows depend on pdb_staging: a structure side from another PDB
+    # release can't be linked with them.
+    engine = make_engine(linker)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE core.build_info SET value = 'r0' "
+                "WHERE side = 'structure' AND key = 'pdb_release'"
+            )
+        )
+    engine.dispose()
+    with pytest.raises(LinkError, match="PDB release"):
+        link_molecules(linker)
+
+    # Without PDBbind (`--no-pdbbind`), the build is ChEMBL's alone.
+    without = build_activity(linker, chembl, tmp_path, workers=1, include_pdbbind=False)
+    assert "pdbbind_activity_entries" not in without.counts
+    assert _rows(linker, chembl_query) == chembl_only
+
+    # Sample (D14): a PDBbind row is in the sample with its own PDB entry.
+    sample = next(n for n in range(1000, 2000) if not in_sample(STI_KEY, n))
+    build_activity(
+        linker, chembl, tmp_path, workers=1, sample=sample, extras=SampleExtras(pdb_ids=("1IEP",))
+    )
+    assert _rows(
+        linker, "SELECT pdbbind_pdb_id FROM core.activity_entries WHERE source = 'pdbbind'"
+    ) == [("1IEP",)]
+
+    # Downgrading 0014 drops the PDBbind rows and keeps ChEMBL's; upgrading restores the
+    # columns (the next build fills PDBbind again).
+    build_activity(linker, chembl, tmp_path, workers=1)
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", linker.replace("%", "%%"))
+    counts = (
+        "SELECT (SELECT COUNT(*) FROM core.activity_entries), "
+        "(SELECT COUNT(*) FROM core.activity_molecule_sources), "
+        "(SELECT COUNT(*) FROM core.activity_targets)"
+    )
+    by_source = "SELECT source, COUNT(*) FROM core.{} GROUP BY 1 ORDER BY 1"
+    before = {
+        table: dict(_rows(linker, by_source.format(table)))
+        for table in ("activity_entries", "activity_molecule_sources", "activity_targets")
+    }
+    assert all(set(n) == {"chembl", "pdbbind"} for n in before.values())
+    command.downgrade(config, "0013")
+    assert _rows(linker, counts) == [
+        tuple(before[t]["chembl"] for t in before)  # only ChEMBL's rows are left
+    ]
+    command.upgrade(config, "head")
+    assert _rows(linker, by_source.format("activity_entries")) == [
+        ("chembl", before["activity_entries"]["chembl"])
+    ]

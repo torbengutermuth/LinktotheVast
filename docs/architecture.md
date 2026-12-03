@@ -15,7 +15,7 @@ produced them. Decisions and open questions are in
 | **PDB** (+ Chemical Component Dictionary) | Structure entries: ligands, chains, entity sequences, citations |
 | **ChEMBL** | Activity entries: molecules, measurements, assays, documents, target sequences |
 | **BindingDB** | Activity entries: molecules, measurements, target sequences, DOIs |
-| **PDBbind** | Both activity and structure entries; its own pairs are the validation set |
+| **PDBbind** | Activity entries (v2020 binding data, D17); its structures are the PDB's. Its own pairs are the validation set |
 
 Licensing and acquisition differ per source; PDBbind in particular cannot be
 downloaded by script. See

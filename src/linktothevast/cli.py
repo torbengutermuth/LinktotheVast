@@ -161,6 +161,73 @@ def download_chembl_command(
     typer.echo(f"ChEMBL {release.version}: {release.database}")
 
 
+#: Default of `download|load pdbbind`, duplicated here so `--help` needs no imports
+#: (tests/unit/test_cli.py checks it against pdbbind.download.DEFAULT_RELEASE).
+DEFAULT_PDBBIND_RELEASE = "2020"
+
+PdbbindRelease = Annotated[
+    str,
+    typer.Option(help="PDBbind release label (v2020 is the last free release)."),
+]
+
+
+@download_app.command("pdbbind")
+def download_pdbbind_command(
+    source: Annotated[
+        Path,
+        typer.Option(
+            "--from",
+            help="The index archive (PDBbind_v2020_plain_text_index.tar.gz, or v2020.R1's "
+            "index package), or its unpacked index/ folder, downloaded by hand (needs a "
+            "registered login).",
+        ),
+    ],
+    data_dir: DataDir = None,
+    release: PdbbindRelease = DEFAULT_PDBBIND_RELEASE,
+) -> None:
+    """Register a hand-downloaded PDBbind release: copy and hash its index files (no network)."""
+    from linktothevast.ingestion.sources.pdbbind.download import (
+        PdbbindFilesError,
+        register_pdbbind,
+    )
+
+    try:
+        result = register_pdbbind(_data_dir(data_dir), source, release=release)
+    except PdbbindFilesError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"PDBbind {result.release} in {result.directory}")
+    for prefix, name in result.files.items():
+        typer.echo(f"  {prefix}: {name}")
+    for prefix in result.missing_optional:
+        typer.echo(f"  {prefix}: missing (optional)")
+
+
+@load_app.command("pdbbind")
+def load_pdbbind_command(
+    data_dir: DataDir = None,
+    release: PdbbindRelease = DEFAULT_PDBBIND_RELEASE,
+    database_url: DatabaseUrl = None,
+) -> None:
+    """Parse a registered PDBbind release into schema pdbbind_staging (run `download pdbbind`)."""
+    from linktothevast.ingestion.sources.pdbbind.download import PdbbindFilesError
+    from linktothevast.ingestion.sources.pdbbind.load import load_pdbbind
+
+    url = _database_url(database_url)
+    try:
+        result = load_pdbbind(_data_dir(data_dir) / "pdbbind" / release, url)
+    except PdbbindFilesError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Loaded PDBbind {result.version or result.release} into {result.location}")
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+    typer.echo(f"  lines: {result.parse.lines}")
+    for reason, count in sorted(result.parse.by_reason.items()):
+        typer.echo(f"  not usable, {reason}: {count}")
+    typer.echo(
+        f"  -logK differs from PDBbind's column by > 0.015: {result.parse.neg_log_mismatches}"
+    )
+
+
 @load_app.command("pdb")
 def load_pdb_command(
     data_dir: DataDir = None,
@@ -352,8 +419,15 @@ def build_activity_command(
     workers: Workers = None,
     sample: Sample = None,
     max_tautomers: MaxTautomers = None,
+    pdbbind: Annotated[
+        bool,
+        typer.Option(
+            help="Include PDBbind's activities if schema pdbbind_staging is loaded (D17)."
+        ),
+    ] = True,
 ) -> None:
-    """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first)."""
+    """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first),
+    with PDBbind's activities if `load pdbbind` was run."""
     from linktothevast.db import with_database
     from linktothevast.ingestion.entries import CoreTablesMissingError
     from linktothevast.ingestion.sources.chembl import database_name
@@ -378,11 +452,18 @@ def build_activity_command(
     chembl_url = with_database(server, database_name(version))
     try:
         result = build_activity(
-            url, chembl_url, root, workers=workers, sample=sample, max_tautomers=max_tautomers
+            url,
+            chembl_url,
+            root,
+            workers=workers,
+            sample=sample,
+            max_tautomers=max_tautomers,
+            include_pdbbind=pdbbind,
         )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None
-    typer.echo(f"Built the activity tables from ChEMBL {version}:")
+    with_pdbbind = " and PDBbind" if "pdbbind_activity_entries" in result.counts else ""
+    typer.echo(f"Built the activity tables from ChEMBL {version}{with_pdbbind}:")
     _print_build(result)
 
 
@@ -419,14 +500,31 @@ def link_molecules_command(
 
 
 @link_app.command("entries")
-def link_entries_command(database_url: DatabaseUrl = None) -> None:
+def link_entries_command(
+    database_url: DatabaseUrl = None,
+    selection_only: Annotated[
+        bool,
+        typer.Option(
+            "--selection-only",
+            help="Only re-rank the existing links (best link per copy and activity source), "
+            "after a change of the selection rules; minutes instead of a full run.",
+        ),
+    ] = False,
+) -> None:
     """Rebuild derived.entry_links and entry_link_details (run the other link steps first)."""
-    from linktothevast.linking.entry_links import LinkError, link_entries
+    from linktothevast.linking.entry_links import LinkError, link_entries, reselect_best_links
 
     try:
-        result = link_entries(_database_url(database_url))
+        if selection_only:
+            result = reselect_best_links(_database_url(database_url))
+        else:
+            result = link_entries(_database_url(database_url))
     except LinkError as exc:
         raise _fail(str(exc)) from None
+    if selection_only:
+        typer.echo(f"Re-ranked the entry links ({result.sample}):")
+        _print_best_links(result)
+        return
     typer.echo(f"Linked entries ({result.sample}):")
     typer.echo(f"  ligand copies with a molecule link: {result.n_instances}")
     typer.echo(
@@ -439,10 +537,20 @@ def link_entries_command(database_url: DatabaseUrl = None) -> None:
     )
     for name, count in result.by_type.items():
         typer.echo(f"    {name}: {count}")
+    _print_best_links(result)
+
+
+def _print_best_links(result: object) -> None:
+    from linktothevast.linking.entry_links import EntryLinkResult
+
+    assert isinstance(result, EntryLinkResult)
     typer.echo(
-        f"  best links: {result.n_best_links} for {result.n_copies_linked} ligand copies "
-        f"({result.n_copies_with_tie} with several equally good targets)"
+        f"  best links (per activity source): {result.n_best_links} for "
+        f"{result.n_copies_linked} ligand copies ({result.n_copies_with_tie} with several "
+        "equally good targets)"
     )
+    for source, (n_links, n_copies) in result.best_by_source.items():
+        typer.echo(f"    {source}: {n_links} best links for {n_copies} ligand copies")
     for name, seconds in result.seconds.items():
         typer.echo(f"  {name}: {seconds:.0f} s")
 

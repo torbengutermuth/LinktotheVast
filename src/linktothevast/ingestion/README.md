@@ -202,6 +202,42 @@ to see one area at a time.
 `chembl-downloader`, then the same checks). With `CHEMBL_HOME` pointing at
 `DATA_DIR/chembl`, `chembl_downloader.connect(version="37")` opens it.
 
+## PDBbind (`sources/pdbbind/`, decision D17)
+
+Only PDBbind's binding data are used; the structures are the PDB's. v2020 is
+the last free release (2021 and later are sold as PDBbind+); its revised form
+v2020.R1 (2025) is free for registered PDBbind+ users. Downloading needs a
+login, so it can't be scripted. Put the index package into the release
+directory by hand (here: `data/pdbbind/2020/index.tar.gz`), then:
+
+```bash
+uv run linktothevast download pdbbind --from data/pdbbind/2020/index.tar.gz
+uv run linktothevast load pdbbind      # -> schema pdbbind_staging in linker
+```
+
+- `download pdbbind` ([`download.py`](sources/pdbbind/download.py)) accepts
+  the archive or its unpacked `index/` folder and copies only the binding
+  data (v2020.R1: `INDEX_general_PL.2020R1.lst`; v2020:
+  `INDEX_general_PL_data.2020`) and, if present, `INDEX_general_PL_name.*`
+  and `INDEX_refined_data.*` into `DATA_DIR/pdbbind/2020/index/`, hashed and
+  recorded in `manifest.json`. Archive members are read by name and written
+  to that folder, never extracted with their own paths. No network access.
+- `load pdbbind` ([`load.py`](sources/pdbbind/load.py)) parses the files
+  ([`index.py`](sources/pdbbind/index.py)) into `pdbbind_staging_loading` and
+  swaps it in. Every line is kept; lines that can't become activities carry a
+  `skip_reason` (`peptide`, `several_codes`, `qualified_code`, `unparsed_ligand`,
+  `unparsed_affinity`, `unparsed_line`, `duplicate_pdb_id`). The measurement
+  is stored in ChEMBL's fields: as published, and in nM with ChEMBL's
+  pChEMBL rule and unit/endpoint identifiers. For v2020 the load reports how
+  many of our -log10 values differ from PDBbind's own column (R1 has none).
+  `load_info.version` is the data file's version (`2020R1`), which the build
+  records as `pdbbind_release`.
+- `build activity` includes PDBbind whenever `pdbbind_staging` exists
+  (`--no-pdbbind` to leave it out); see below.
+
+PDBbind's licence does not allow redistribution: keep exports that contain
+PDBbind rows private.
+
 ## Building `core` (`entries.py`, `sources/pdb/entries.py`, `sources/chembl_entries.py`)
 
 After `load pdb` and `load chembl`, and once `alembic upgrade head` has
@@ -230,7 +266,17 @@ Rules (decisions D1, D3, D5, D10; tables in
   assay's target has a protein sequence (component or variant). One target per
   ChEMBL target, plus one variant target `<name>_variant<n>` per (target,
   variant sequence); variant assays link only to it (D16).
-- **Molecules:** standardized, one per InChIKey. Each build writes
+- **PDBbind on the activity side** (D17,
+  [`pdbbind/entries.py`](sources/pdbbind/entries.py)): staged and filled in the
+  same build, after ChEMBL's rows, whose keys don't change. The ligand is the
+  named CCD component (standardized from the CCD's SMILES; an obsolete code
+  follows `replaced_by` once); the target is the PDB entry's distinct protein
+  sequences (one target per sequence set, `SINGLE PROTEIN` or `PROTEIN
+  COMPLEX`). Unusable lines are written to
+  `DATA_DIR/builds/activity/pdbbind_skipped.csv` with the reason; ligands not
+  among the entry's ligand instances to `pdbbind_ligand_not_in_entry.csv`.
+- **Molecules:** standardized, one per InChIKey (on the activity side one per
+  source and InChIKey: PDBbind's are not merged with ChEMBL's, D17). Each build writes
   `DATA_DIR/builds/<side>/molecule_duplicates.csv` (InChIKeys shared by
   several source molecules, flagging different InChIs) and
   `standardization_failures.csv`, and prints the counts.
@@ -240,6 +286,6 @@ of the current build of each side.
 
 ## Not yet implemented
 
-BindingDB and PDBbind adapters (placeholders in `sources/`). Licence terms
-differ per source; ChEMBL is CC BY-SA 3.0 and PDB data is CC0. Check the
-current terms before publishing derived data.
+The BindingDB adapter (placeholder in `sources/`). Licence terms differ per
+source; ChEMBL is CC BY-SA 3.0, PDB data is CC0, and PDBbind may not be
+redistributed. Check the current terms before publishing derived data.

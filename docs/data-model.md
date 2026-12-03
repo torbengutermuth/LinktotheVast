@@ -47,7 +47,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 ### Molecules
 
 - **`structure_molecules`**, **`activity_molecules`**: `structure_molecule_id`
-  / `activity_molecule_id`, `inchi`, `inchikey` (unique). The standard InChI of the standardized structure:
+  / `activity_molecule_id`, `inchi`, `inchikey` (unique; on the activity side
+  unique per `source`, `chembl` or `pdbbind`, D17: the sources are not merged). The standard InChI of the standardized structure:
   `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
   CCD component's stereo SMILES, **without** splitting salts or mixtures
   ([`molecules/standardize.py`](../src/linktothevast/molecules/standardize.py)).
@@ -72,7 +73,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   stereo description allows (`stereoisomer_index`, `stereo_smiles`, canonical
   isomeric SMILES, hash-indexed); none for parts with more than 1,024.
 - **`structure_molecule_sources`** (`comp_id` → `structure_molecule_id`),
-  **`activity_molecule_sources`** (`chembl_molregno`, `chembl_id` →
+  **`activity_molecule_sources`** (`activity_molecule_source_id`, `source`;
+  `chembl_molregno`, `chembl_id` for ChEMBL, `comp_id` for PDBbind →
   `activity_molecule_id`): which source molecules a molecule stands for. Source
   molecules with the same InChIKey share one molecule; each build reports
   these cases (`DATA_DIR/builds/<side>/molecule_duplicates.csv`) and the
@@ -99,6 +101,10 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   component with the same accession (or the only component), or is added to a
   complex. Assays on a variant are linked to the variant target only; a
   variant without a sequence (`UNDEFINED MUTATION`) is ignored.
+  PDBbind targets (D17, `source = 'pdbbind'`, ChEMBL columns NULL): the
+  distinct protein sequences of a PDB entry, one target per
+  `sequence_set_md5` as on the structure side, `name` = the most frequent
+  PDBbind protein name, `target_type` `SINGLE PROTEIN` or `PROTEIN COMPLEX`.
 - **`structure_target_sequences`**, **`activity_target_sequences`**: target ↔
   sequence (n:m); on the activity side with the ChEMBL component, accession,
   and `is_variant`.
@@ -117,8 +123,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ligand copy are in `pdb_staging.ligand_chain_contacts`.
 - **`activity_entries`**: one per ChEMBL activity that could be linked: its
   compound has a structure that could be standardized and its target has a
-  protein sequence. Only what linking needs: `activity_entry_id`,
-  `chembl_activity_id` (the measurement), `activity_molecule_id`,
+  protein sequence; and one per usable PDBbind complex (D17). Only what
+  linking needs: `activity_entry_id`, `source`, `chembl_activity_id` or
+  `pdbbind_pdb_id` (exactly one is set), `activity_molecule_id`,
   `activity_target_id` (split 2026-12-01).
 - **`activity_entry_details`**: everything else about the activity, 1:1 by
   `activity_entry_id`: assay and document, the ChEMBL compound
@@ -126,6 +133,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `relation`, `value`, `units`, …) and as standardized by ChEMBL
   (`standard_*`, `pchembl_value`), and curation fields (`activity_comment`,
   `data_validity_comment` and its description, `potential_duplicate`, …).
+  PDBbind rows fill the measurement the same way (nM, ChEMBL's pChEMBL rule
+  and unit/endpoint IDs), `comp_id`, and PDBbind's note as
+  `activity_comment`; assay, document, and ChEMBL fields are NULL.
 - **`activity_assays`**: description, assay type (with its description),
   test type, category, organism, strain, tissue, cell type, BAO format (with
   label), confidence score and relationship type (with descriptions), source,
@@ -183,7 +193,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   denormalized lookup row per link: `pdb_id`, `comp_id`, the ligand's chain
   and residue number, the copy's `is_subject_of_investigation` (RCSB ligand
   of interest) and `is_covalent` flags (recorded for filtering; they do not
-  affect linking or selection), `chembl_activity_id`, both molecule IDs, the molecule
+  affect linking or selection), `activity_source` and `chembl_activity_id` or
+  `pdbbind_pdb_id`, both molecule IDs, the molecule
   link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
   target IDs, the compared sequence pairs merged as one (`identity`,
   `shorter_coverage`, `bit_score`, the weakest `evalue`; D4), the strongest
@@ -195,16 +206,33 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `n_site_residues`, `n_site_identical`, `n_site_substituted`,
   `n_site_gaps`, `n_site_unaligned`, `n_site_other_chain_residues`,
   `site_coverage`, `has_site_mutation`, `site_mutations` (e.g. `A:I315T`),
-  `target_type`, and the best-link annotation (D4): `target_rank` (rank of
-  the link's target among the copy's targets at its best molecule level;
-  NULL below it), `is_best_link`, `n_best_targets`. The best links of all
-  copies: `WHERE is_best_link` (partial index).
+  `target_type`, and the best-link annotation (D4), per activity source:
+  `target_rank` (rank of the link's target among the copy's targets of the
+  same source at the copy's best molecule level in that source; NULL below
+  it), `is_best_link`, `n_best_targets`. The best links of all copies:
+  `WHERE is_best_link` (partial index); ChEMBL's alone:
+  `WHERE is_best_link AND activity_source = 'chembl'`.
 - **`run_info`** (implemented, `component`, `key`, `value`): what produced the
   current rows of a component -- tool versions (BLAST+), parameters,
   thresholds, row counts -- exactly as `core.build_info` does per side. It
   replaces the `pipeline_runs` table proposed earlier, and the derived rows
   carry no run key: every component is rebuilt completely (D15).
 
-Later sources (BindingDB, PDBbind) need a decision on whether they get their
-own tables or a `source` column in the existing ones, and how measurements
-that BindingDB imports from ChEMBL are grouped (`measurement_duplicates`).
+Further sources go into the existing activity tables with a `source` column,
+as PDBbind does (D17). BindingDB still needs a decision on how measurements it
+imports from ChEMBL are grouped (`measurement_duplicates`).
+
+## `pdbbind_staging` (D17)
+
+Filled by `linktothevast load pdbbind` from the registered index files
+([`pdbbind/load.py`](../src/linktothevast/ingestion/sources/pdbbind/load.py)),
+replaced as a whole by a schema rename:
+
+- **`affinities`**: one row per line of `INDEX_general_PL_data` (key
+  `line_number`): PDB code, resolution, release year, PDBbind's -logK, the
+  measurement text, reference, ligand name, note, the parsed `comp_id`, the
+  measurement in ChEMBL's fields, our `neg_log_value` and whether it differs
+  from PDBbind's (`neg_log_mismatch`), `in_refined_set`, `skip_reason` (why a
+  line can't become an activity), and the raw `line`.
+- **`protein_names`**: PDB code, release year, UniProt ID, protein name.
+- **`load_info`**: release, file hashes, counts.

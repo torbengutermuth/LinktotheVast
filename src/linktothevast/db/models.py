@@ -6,9 +6,10 @@
 
 - **structure side** (PDB): ``structure_molecules``, ``structure_sequences``,
   ``structure_targets``, ``structure_entries``;
-- **activity side** (ChEMBL): ``activity_molecules``, ``activity_sequences``,
-  ``activity_targets``, ``activity_entries`` (+ ``activity_entry_details``),
-  plus the assays and documents the activities come from.
+- **activity side** (ChEMBL and, since D17, PDBbind): ``activity_molecules``,
+  ``activity_sequences``, ``activity_targets``, ``activity_entries``
+  (+ ``activity_entry_details``), plus the assays and documents the ChEMBL
+  activities come from. Rows that come from a source have a ``source`` column.
 
 A molecule is one standard InChI per side (deduplicated by InChIKey; the
 ``*_molecule_sources`` tables say which source molecules it came from), with
@@ -35,6 +36,7 @@ from __future__ import annotations
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
     Index,
@@ -93,6 +95,13 @@ def _fk(table: str, *, nullable: bool = False, **kwargs: object) -> Mapped[int]:
 
 
 SCHEMA = {"schema": CORE_SCHEMA}
+
+#: Where an activity-side row comes from (D17); the default keeps ChEMBL's SQL unchanged.
+ACTIVITY_SOURCES = ("chembl", "pdbbind")
+
+
+def _source() -> Mapped[str]:
+    return mapped_column(Text, server_default=ACTIVITY_SOURCES[0])
 
 
 class MoleculeRepresentationColumns:
@@ -330,18 +339,28 @@ class StructureLigandInstance(Base):
     n_neighbor_residues: Mapped[int | None] = mapped_column(Integer)
 
 
-# --- Activity side (ChEMBL) --------------------------------------------------
+# --- Activity side (ChEMBL, PDBbind) ------------------------------------------
 
 
 class ActivityMolecule(MoleculeRepresentationColumns, Base):
-    """A standardized ChEMBL compound: one row per distinct InChIKey."""
+    """A standardized compound: one row per (source, InChIKey).
+
+    Molecules of different sources are not merged (D17): a PDBbind ligand keeps
+    the CCD's stereo description even if a ChEMBL compound has its InChIKey.
+    """
 
     __tablename__ = "activity_molecules"
-    __table_args__ = (_hash_index("activity_molecules", "smiles"), SCHEMA)
+    __table_args__ = (
+        _hash_index("activity_molecules", "smiles"),
+        UniqueConstraint("source", "inchikey"),
+        SCHEMA,
+    )
 
     activity_molecule_id: Mapped[int] = _key()
+    #: ``chembl`` or ``pdbbind`` (:data:`ACTIVITY_SOURCES`).
+    source: Mapped[str] = _source()
     inchi: Mapped[str] = mapped_column(Text)
-    inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
+    inchikey: Mapped[str] = mapped_column(InchiKey, index=True)
 
 
 class ActivityMoleculePart(MoleculePartColumns, Base):
@@ -367,14 +386,17 @@ class ActivityMoleculePartStereoisomer(Base):
 
 
 class ActivityMoleculeSource(Base):
-    """ChEMBL compound (molregno) → molecule; several compounds can share one molecule."""
+    """Source molecule → molecule: a ChEMBL compound (molregno) or, for PDBbind, the CCD
+    component (``comp_id``, D17); several source molecules can share one molecule."""
 
     __tablename__ = "activity_molecule_sources"
     __table_args__ = SCHEMA
 
-    #: ChEMBL's ID, not generated here (no sequence).
-    chembl_molregno: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    activity_molecule_source_id: Mapped[int] = _key()
+    source: Mapped[str] = _source()
+    chembl_molregno: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     chembl_id: Mapped[str | None] = mapped_column(Text)
+    comp_id: Mapped[str | None] = mapped_column(String(5), unique=True)
     activity_molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
@@ -391,16 +413,24 @@ class ActivitySequence(Base):
 
 
 class ActivityTarget(Base):
-    """A ChEMBL target, or a variant target: one per (ChEMBL target, variant sequence) (D16)."""
+    """A ChEMBL target, or a variant target: one per (ChEMBL target, variant sequence) (D16);
+    or a PDBbind target: the distinct protein sequences of a PDB entry (D17)."""
 
     __tablename__ = "activity_targets"
     __table_args__ = (
-        UniqueConstraint("chembl_tid", "chembl_variant_id", postgresql_nulls_not_distinct=True),
+        # PDBbind targets have no ChEMBL IDs; their sequence set tells them apart.
+        UniqueConstraint(
+            "chembl_tid",
+            "chembl_variant_id",
+            "sequence_set_md5",
+            postgresql_nulls_not_distinct=True,
+        ),
         SCHEMA,
     )
 
     activity_target_id: Mapped[int] = _key()
-    chembl_tid: Mapped[int] = mapped_column(BigInteger)
+    source: Mapped[str] = _source()
+    chembl_tid: Mapped[int | None] = mapped_column(BigInteger)
     chembl_id: Mapped[str | None] = mapped_column(Text)
     #: NULL for the target as defined in ChEMBL; for a variant target the smallest ChEMBL
     #: variant_id with its sequence (several only if ChEMBL repeats a sequence).
@@ -417,6 +447,8 @@ class ActivityTarget(Base):
     organism: Mapped[str | None] = mapped_column(Text)
     tax_id: Mapped[int | None] = mapped_column(BigInteger)
     n_sequences: Mapped[int] = mapped_column(Integer)
+    #: PDBbind targets: MD5 of the sorted sequence MD5s, as ``structure_targets`` (D17).
+    sequence_set_md5: Mapped[str | None] = mapped_column(Md5, unique=True)
 
 
 class ActivityTargetSequence(Base):
@@ -498,17 +530,26 @@ class ActivityAssay(Base):
 
 
 class ActivityEntry(Base):
-    """One ChEMBL activity: molecule + target + measurement (the ChEMBL activity ID).
+    """One activity: molecule + target + measurement (a ChEMBL activity ID, or the PDB
+    code of a PDBbind complex, D17).
 
     Deliberately narrow, for linking; everything else about the activity is in
     :class:`ActivityEntryDetail` (1:1, ``activity_entry_details.activity_entry_id``).
     """
 
     __tablename__ = "activity_entries"
-    __table_args__ = SCHEMA
+    __table_args__ = (
+        CheckConstraint(
+            "(chembl_activity_id IS NULL) <> (pdbbind_pdb_id IS NULL)", name="one_source_id"
+        ),
+        SCHEMA,
+    )
 
     activity_entry_id: Mapped[int] = _key()
-    chembl_activity_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    source: Mapped[str] = _source()
+    chembl_activity_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    #: The PDBbind complex the measurement belongs to.
+    pdbbind_pdb_id: Mapped[str | None] = mapped_column(String(12), unique=True)
     activity_molecule_id: Mapped[int] = _fk("activity_molecules")
     activity_target_id: Mapped[int] = _fk("activity_targets")
 
@@ -520,9 +561,12 @@ class ActivityEntryDetail(Base):
     __table_args__ = SCHEMA
 
     activity_entry_id: Mapped[int] = _fk("activity_entries", primary_key=True, index=False)
-    activity_assay_id: Mapped[int] = _fk("activity_assays")
+    #: NULL for PDBbind, which has no assays or documents (D17).
+    activity_assay_id: Mapped[int | None] = _fk("activity_assays", nullable=True)
     activity_document_id: Mapped[int | None] = _fk("activity_documents", nullable=True)
-    chembl_molregno: Mapped[int] = mapped_column(BigInteger)
+    chembl_molregno: Mapped[int | None] = mapped_column(BigInteger)
+    #: The CCD component of a PDBbind activity.
+    comp_id: Mapped[str | None] = mapped_column(String(5))
     chembl_record_id: Mapped[int | None] = mapped_column(BigInteger)
     # Measurement as published.
     type: Mapped[str | None] = mapped_column(Text)
@@ -794,6 +838,7 @@ class EntryLinkDetail(Base):
     __table_args__ = (
         Index("ix_derived_entry_link_details_pdb_id", "pdb_id"),
         Index("ix_derived_entry_link_details_chembl_activity_id", "chembl_activity_id"),
+        Index("ix_derived_entry_link_details_pdbbind_pdb_id", "pdbbind_pdb_id"),
         Index("ix_derived_entry_link_details_activity_entry_id", "activity_entry_id"),
         Index("ix_derived_entry_link_details_structure_entry_id", "structure_entry_id"),
         Index(
@@ -822,7 +867,10 @@ class EntryLinkDetail(Base):
     #: affect linking or the best-link selection (decided 2026-12-03).
     is_subject_of_investigation: Mapped[bool | None] = mapped_column(Boolean)
     is_covalent: Mapped[bool | None] = mapped_column(Boolean)
-    chembl_activity_id: Mapped[int] = mapped_column(BigInteger)
+    #: The activity entry's source (``chembl`` or ``pdbbind``) and source ID (D17).
+    activity_source: Mapped[str] = _source()
+    chembl_activity_id: Mapped[int | None] = mapped_column(BigInteger)
+    pdbbind_pdb_id: Mapped[str | None] = mapped_column(String(12))
     # Molecules (D2).
     structure_molecule_id: Mapped[int] = mapped_column(BigInteger)
     activity_molecule_id: Mapped[int] = mapped_column(BigInteger)

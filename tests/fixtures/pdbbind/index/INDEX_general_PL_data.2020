@@ -1,0 +1,20 @@
+# ==============================================================================
+# List of protein-ligand complexes with known binding data in PDBbind v.2020
+# Test excerpt in the format of the real file. The PDB codes 1iep, 2rh1, and
+# 4hhb are the PDB test fixtures' entries; the other codes are placeholders.
+# NOT REAL PDBBIND DATA: written by hand, every value is made up. PDBbind may
+# not be redistributed, so never paste real index lines into this file.
+# Latest update: Dec 2020
+# PDB code, resolution, release year, -logKd/Ki, Kd/Ki, reference, ligand name
+# ==============================================================================
+1iep  2.10  2002   8.00  Kd=10nM       // 1iep.pdf (STI) 
+2rh1  2.40  2007   9.70  Ki<=0.2nM     // 2rh1.pdf (CAU) 
+4hhb  1.74  1984   5.00  Kd=10uM       // 4hhb.pdf (CAU) 
+1abc  NMR   1999   5.30  IC50~5uM      // 1abc.pdf (5-mer) 
+1abd  2.00  2001  14.92  Ki=1.2fM      // 1abd.pdf (ABC&DEF) 
+1abe  1.90  2003   0.60  Ki=250mM      // 1abe.pdf (NLG) incomplete ligand structure
+1abf  2.20  2004   6.00  Kd=1.0xM      // 1abf.pdf (NLG) 
+9xyz  2.50  2015   7.52  IC50=30nM     // 9xyz.pdf (STI) covalent complex
+9ob1  2.50  2016   6.00  Ki=1uM        // 9ob1.pdf (OB1) 
+9ob2  2.50  2016   6.00  Ki=1uM        // 9ob2.pdf (OB2) 
+1iep  2.10  2002   7.00  Kd=100nM      // 1iep.pdf (STI) 

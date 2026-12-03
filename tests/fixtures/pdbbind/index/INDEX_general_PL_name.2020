@@ -1,0 +1,11 @@
+# ==============================================================================
+# List of protein-ligand complexes in the general set of PDBbind v.2020
+# Test excerpt in the format of the real file.
+# NOT REAL PDBBIND DATA: written by hand, every value is made up. PDBbind may
+# not be redistributed, so never paste real index lines into this file.
+# PDB code, release year, Uniprot ID, protein name
+# ==============================================================================
+1iep  2002  P00519  PROTO-ONCOGENE TYROSINE-PROTEIN KINASE ABL1
+2rh1  2007  P07550  BETA-2 ADRENERGIC RECEPTOR
+4hhb  1984  ------  HEMOGLOBIN
+1abc  1999  ------  

@@ -107,28 +107,36 @@ LEFT JOIN {S}.ccd_components c ON c.comp_id = i.comp_id
 ORDER BY i.comp_id
 """
 
-#: Distinct protein sequences of each entry that has at least one standardized ligand.
-ENTRY_SEQUENCES = f"""
-CREATE TEMP TABLE tmp_entry_sequences AS
+#: The target rule (D1), shared with PDBbind's targets (D17): the distinct protein
+#: SEQRES sequences of the entries in ``{entries}`` (a subquery of entry IDs) ...
+PROTEIN_SEQUENCES = f"""
 SELECT DISTINCT p.entry_id, md5(s.sequence) AS sequence_md5, s.sequence
 FROM {S}.polymer_chains p
 JOIN {S}.seqres s ON s.entry_id = p.entry_id AND s.auth_asym_id = p.auth_asym_id
 WHERE p.polymer_type = 'Protein' AND s.sequence <> ''
-  AND p.entry_id IN (
-      SELECT i.entry_id FROM tmp_instances i
-      JOIN tmp_standardized t ON t.source_id = i.comp_id
-      WHERE t.inchikey IS NOT NULL AND t.n_linkable_parts > 0
-  )
+  AND p.entry_id IN ({{entries}})
 """
-
-ENTRY_TARGETS = """
-CREATE TEMP TABLE tmp_entry_targets AS
+#: ... and each entry's set of them, identified by the MD5 of its sorted sequence MD5s.
+SEQUENCE_SETS = """
 SELECT entry_id,
        md5(string_agg(sequence_md5, ',' ORDER BY sequence_md5)) AS sequence_set_md5,
        COUNT(*) AS n_sequences
-FROM tmp_entry_sequences
+FROM {sequences}
 GROUP BY entry_id
 """
+
+#: Distinct protein sequences of each entry that has at least one standardized ligand.
+ENTRY_SEQUENCES = "CREATE TEMP TABLE tmp_entry_sequences AS " + PROTEIN_SEQUENCES.format(
+    entries="""
+      SELECT i.entry_id FROM tmp_instances i
+      JOIN tmp_standardized t ON t.source_id = i.comp_id
+      WHERE t.inchikey IS NOT NULL AND t.n_linkable_parts > 0
+  """
+)
+
+ENTRY_TARGETS = "CREATE TEMP TABLE tmp_entry_targets AS " + SEQUENCE_SETS.format(
+    sequences="tmp_entry_sequences"
+)
 
 FILL = [
     f"""

@@ -24,9 +24,14 @@ verified on the 1/10 sample (2026-12-03, results in
 targets have one variant target per variant sequence (D16). Entry links with
 binding-site mutations (`linking/entry_links.py`, `link entries`, D4) are
 implemented, verified on the sample, and run on the full data (2026-12-03,
-`docs/cases.md` case 9). The BindingDB and PDBbind adapters are placeholders.
-Their READMEs describe the *planned* design. Don't treat them as existing
-behaviour.
+`docs/cases.md` case 9). PDBbind v2020's binding data are a second activity
+source (D17, `ingestion/sources/pdbbind/`, `download|load pdbbind`, built
+inside `build activity`). The data are v2020.R1 (`data/pdbbind/2020/index.tar.gz`,
+downloaded by hand), loaded into `pdbbind_staging` and run on the full data on
+2026-12-03 (`docs/pdbbind-integration-report-2026-12-03.md`). Best links are
+ranked per activity source (D4 step 4); `link entries --selection-only`
+re-ranks existing links in about a minute. The BindingDB adapter is a placeholder; its
+README describes the *planned* design. Don't treat it as existing behaviour.
 
 ## Commands
 
@@ -43,16 +48,18 @@ uv run linktothevast download pdb [--limit N] [--part ccd|seqres|ligands]
 uv run linktothevast load pdb [--release R] [--database-url URL | --sqlite]
 uv run linktothevast download chembl [--version N] [--format postgresql|sqlite]
 uv run linktothevast load chembl [--version N] [--runner auto|docker|local] [--replace]
+uv run linktothevast download pdbbind --from PATH [--release 2020]  # hand-downloaded index (D17)
+uv run linktothevast load pdbbind [--release 2020]   # -> schema pdbbind_staging
 uv run linktothevast db check
 uv run linktothevast status
 uv run linktothevast build structure [--workers N]   # core.structure_* from pdb_staging
-uv run linktothevast build activity [--version N]    # core.activity_* from chembl_<v>
+uv run linktothevast build activity [--version N] [--no-pdbbind]   # core.activity_* from chembl_<v> (+ PDBbind)
 uv run linktothevast build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
 uv run linktothevast build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
 uv run linktothevast link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
 uv run linktothevast link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
 uv run linktothevast link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
-uv run linktothevast link entries                    # derived.entry_links + entry_link_details (D4)
+uv run linktothevast link entries [--selection-only]  # derived.entry_links + entry_link_details (D4)
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -78,6 +85,8 @@ docs alongside code):
 - `README.md`: linking model, CLI usage, roadmap
 - `docs/cases.md`: worked structure/activity cases (3QRJ, 1O5M, 1NSG, ...)
   with numbers and lookup queries; **append every new case discussed**
+- `docs/pdbbind-integration-report-2026-12-03.md`: what PDBbind (D17) adds,
+  validation against PDBbind (D9), and the best-link side effect
 - `docs/status-report-2026-12-03.md`: state after the first full run, dataset
   overview, comparison with ActivityFinder and BioChemGraph, issues found
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
@@ -127,6 +136,11 @@ ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → co
 ingestion/sources/chembl_entries.py build_activity: define_targets (one variant target per
                           variant sequence, <name>_variant<n>, D16), COPY from
                           chembl_<v> into session temp tables, SQL → core.activity_*
+ingestion/sources/pdbbind/ D17: index.py (pure parsers, ChEMBL-style normalization: nM, pChEMBL
+                          only for "=", ChEMBL's UO/QUDT/BAO IDs), download.py (registers a
+                          hand-downloaded archive/folder, no network), load.py (pdbbind_staging),
+                          entries.py (stage/fill inside build_activity: CCD ligand, entry's
+                          protein sequences as target, skip reports)
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links
 molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms or the
@@ -197,6 +211,15 @@ Key invariants to preserve when touching ingestion:
   (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
   bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
+- **Activity sources (D17):** activity-side rows have a `source` (`chembl`,
+  `pdbbind`). Molecules are unique per (source, InChIKey), never merged across
+  sources (source IDs `pdbbind:<comp_id>` in the shared standardization step;
+  `insert_molecules(..., by_source=True)`). PDBbind rows are numbered after
+  ChEMBL's, in the same build, and only reach `pdbbind_staging` through temp
+  tables, so `build activity` works without it. Adding PDBbind changes the
+  activity sequence set: `link sequences` must search again, not
+  `--reload-only`. Linking refuses a structure build from another PDB release
+  than the activity build's PDBbind rows (`linking/sides.py`).
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
   `not_in_ccd` codes never match.
@@ -271,5 +294,6 @@ join across databases, so new data that must be joined belongs in a schema of
   layer (`docs/architecture.md`, "Boundaries").
 - "Keep everything, filter later": record metadata (method, resolution, source
   flags) rather than dropping records at ingestion.
-- Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, and PDBbind can't be
+- Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, PDBbind may not be
+  redistributed (keep exports with PDBbind rows private), and PDBbind can't be
   fetched by script.

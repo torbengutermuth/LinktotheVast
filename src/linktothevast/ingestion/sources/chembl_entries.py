@@ -31,6 +31,12 @@ only, never to the original target; variants without a sequence (ChEMBL's
 ChEMBL lives in another database, so rows are streamed with ``COPY ... TO
 STDOUT`` into temporary tables of the ``linker`` session and joined there
 (decision D6a). Molecules are standardized like the structure side's.
+
+PDBbind (decision D17), if ``pdbbind_staging`` is loaded, is the second source
+of the same build: its targets join ChEMBL's in ``tmp_targets``, its ligands
+are standardized in the same pass, and its rows are filled after ChEMBL's in
+the same transaction (:mod:`linktothevast.ingestion.sources.pdbbind.entries`).
+Every activity-side row has a ``source``; molecules are deduplicated per source.
 """
 
 from __future__ import annotations
@@ -41,11 +47,12 @@ import time
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from sqlalchemy import Connection, text
 
-from linktothevast.db.engine import CORE_SCHEMA, make_engine
+from linktothevast.db.engine import CORE_SCHEMA, PDB_STAGING_SCHEMA, make_engine
 from linktothevast.ingestion.entries import (
     BuildResult,
     SampleExtras,
@@ -62,12 +69,14 @@ from linktothevast.ingestion.entries import (
     table_counts,
     transfer,
 )
+from linktothevast.ingestion.sources.pdbbind import entries as pdbbind
 from linktothevast.molecules.representations import DEFAULT_MAX_TAUTOMERS
 from linktothevast.molecules.standardize import MOLFILE
 
 logger = logging.getLogger(__name__)
 
 SIDE = "activity"
+SOURCE = "chembl"
 #: Memory per sort/hash step in the build session.
 WORK_MEM = "256MB"
 #: In dependency order (referenced tables first).
@@ -281,7 +290,9 @@ CREATE TEMP TABLE tmp_targets (
     activity_target_id bigint PRIMARY KEY, tid bigint, variant_id bigint, chembl_id text,
     mutation text,
     pref_name text, target_type text, organism text, tax_id bigint, n_sequences integer,
-    name text, variant_number smallint
+    name text, variant_number smallint,
+    -- PDBbind's targets (D17) are added to the same table.
+    source text NOT NULL DEFAULT 'chembl', sequence_set_md5 text
 );
 CREATE TEMP TABLE tmp_target_variants (
     tid bigint, variant_id bigint, activity_target_id bigint, PRIMARY KEY (tid, variant_id)
@@ -456,25 +467,37 @@ SELECT a.activity_id, a.assay_id, a.doc_id, m.activity_molecule_id, at.activity_
 FROM tmp_activities a
 JOIN tmp_assay_targets at ON at.assay_id = a.assay_id AND at.activity_target_id IS NOT NULL
 JOIN tmp_standardized std ON std.source_id = a.molregno::text AND std.inchikey IS NOT NULL
-JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey
+JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey AND m.source = '{SOURCE}'
 """
 
 FILL = [
     f"""
-    INSERT INTO {C}.activity_molecule_sources (chembl_molregno, chembl_id, activity_molecule_id)
-    SELECT t.source_id::bigint, t.label, m.activity_molecule_id
-    FROM tmp_standardized t JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey
+    INSERT INTO {C}.activity_molecule_sources
+        (activity_molecule_source_id, source, chembl_molregno, chembl_id, activity_molecule_id)
+    SELECT row_number() OVER (ORDER BY t.source_id::bigint), '{SOURCE}', t.source_id::bigint,
+           t.label, m.activity_molecule_id
+    FROM tmp_standardized t
+    JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey AND m.source = t.source
+    WHERE t.source = '{SOURCE}'
     """,
     KEPT,
     "ANALYZE tmp_kept",
+    pdbbind.KEPT,
+    "ANALYZE tmp_pdbbind_kept",
     f"""
     INSERT INTO {C}.activity_targets
-        (activity_target_id, chembl_tid, chembl_id, chembl_variant_id, mutation, name,
-         variant_number, pref_name, target_type, organism, tax_id, n_sequences)
-    SELECT activity_target_id, tid, chembl_id, variant_id, mutation, name, variant_number,
-           pref_name, target_type, organism, tax_id, n_sequences
+        (activity_target_id, source, chembl_tid, chembl_id, chembl_variant_id, mutation, name,
+         variant_number, pref_name, target_type, organism, tax_id, n_sequences,
+         sequence_set_md5)
+    SELECT activity_target_id, source, tid, chembl_id, variant_id, mutation, name,
+           variant_number, pref_name, target_type, organism, tax_id, n_sequences,
+           sequence_set_md5
     FROM tmp_targets
-    WHERE activity_target_id IN (SELECT DISTINCT activity_target_id FROM tmp_kept)
+    WHERE activity_target_id IN (
+        SELECT activity_target_id FROM tmp_kept
+        UNION
+        SELECT activity_target_id FROM tmp_pdbbind_kept
+    )
     """,
     f"""
     INSERT INTO {C}.activity_sequences (activity_sequence_id, sequence, length, sequence_md5)
@@ -560,6 +583,8 @@ FILL = [
     JOIN {C}.activity_assays s ON s.chembl_assay_id = a.assay_id
     LEFT JOIN {C}.activity_documents d ON d.chembl_doc_id = a.doc_id
     """,
+    # PDBbind's molecule sources, entries, and details, numbered after ChEMBL's (D17).
+    *pdbbind.FILL,
 ]
 
 
@@ -581,8 +606,9 @@ def _stage(
     sample: int | None,
     max_tautomers: int,
     extras: SampleExtras,
-) -> None:
-    """Copy everything the build needs from ChEMBL into temporary tables of ``conn``."""
+    with_pdbbind: bool,
+) -> pdbbind.PdbbindStage | None:
+    """Copy everything the build needs from ChEMBL (and PDBbind) into temporary tables."""
     definitions = read_targets(chembl)
     logger.info("Defined %d targets with protein sequences", len(definitions))
     for statement in TARGETS_DDL.split(";"):
@@ -615,6 +641,13 @@ def _stage(
         _target_sequence_rows(definitions),
     )
     conn.commit()
+    staged = None
+    if with_pdbbind:
+        # After ChEMBL's targets: PDBbind's are numbered after them.
+        staged = pdbbind.stage(conn, sample=sample, extras=extras)
+    else:
+        pdbbind.create_empty(conn)
+        conn.commit()
 
     for ddl, query, table in (
         (ASSAYS_DDL, ASSAYS_QUERY, "tmp_assays"),
@@ -645,12 +678,17 @@ def _stage(
             )
         )
     )
+    records = (
+        (str(molregno), chembl_id, MOLFILE, molfile) for molregno, chembl_id, molfile in rows
+    )
     standardize_into_temp(
         conn,
-        ((str(molregno), chembl_id, MOLFILE, molfile) for molregno, chembl_id, molfile in rows),
+        chain(records, staged.records if staged else ()),
         workers=workers,
         max_tautomers=max_tautomers,
+        default_source=SOURCE,
     )
+    return staged
 
 
 def build_activity(
@@ -662,11 +700,16 @@ def build_activity(
     sample: int | None = None,
     max_tautomers: int | None = None,
     extras: SampleExtras | None = None,
+    include_pdbbind: bool = True,
 ) -> BuildResult:
     """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``.
 
+    PDBbind's activities are included if ``pdbbind_staging`` is loaded and
+    ``include_pdbbind`` is true (D17).
+
     With ``sample``, the activities on the targets of ``extras`` (default: the
-    packaged ``sample_extras.toml``) are included as well.
+    packaged ``sample_extras.toml``) and the PDBbind rows of its PDB entries
+    are included as well.
 
     ``sample`` keeps only the compounds in one of ``sample`` buckets (decision D14);
     ``max_tautomers`` limits the canonical-tautomer search (D13; default
@@ -687,15 +730,24 @@ def build_activity(
             conn.execute(text(f"SET work_mem = '{WORK_MEM}'"))
             # The version table also lists BAO, RDKit, ... versions; pick the release row.
             version = chembl.execute(text(VERSION_QUERY)).scalars().first()
+            with_pdbbind = include_pdbbind and pdbbind.pdbbind_loaded(conn)
+            pdb_release = (
+                conn.execute(
+                    text(f"SELECT value FROM {PDB_STAGING_SCHEMA}.load_info WHERE key = 'release'")
+                ).scalar()
+                if with_pdbbind
+                else None
+            )
             # The sample filter's OR of two IN subqueries needs hashed subplans, i.e. memory.
             chembl.execute(text(f"SET work_mem = '{WORK_MEM}'"))
-            _stage(
+            staged = _stage(
                 chembl,
                 conn,
                 workers=workers,
                 sample=sample,
                 max_tautomers=max_tautomers,
                 extras=extras,
+                with_pdbbind=with_pdbbind,
             )
             chembl.rollback()  # read-only; end its snapshot before the long final step
 
@@ -706,14 +758,19 @@ def build_activity(
             # The rebuild proper: one transaction.
             # CASCADE also empties derived.molecule_links, whose keys are now stale.
             conn.execute(text(f"TRUNCATE {', '.join(f'{C}.{t}' for t in TABLES)} CASCADE"))
-            insert_molecules(conn, SIDE)
+            insert_molecules(conn, SIDE, by_source=True)
             for statement in FILL:
                 started = time.monotonic()
                 conn.execute(text(statement))
                 logger.info(
                     "%s (%.0f s)", " ".join(statement.split()[:4]), time.monotonic() - started
                 )
-            molecule_reports(conn, SIDE, data_dir / "builds" / SIDE, result)
+            report_dir = data_dir / "builds" / SIDE
+            molecule_reports(conn, SIDE, report_dir, result, by_source=True)
+            pdbbind_counts: dict[str, int] = {}
+            if staged is not None:
+                pdbbind_counts, paths = pdbbind.reports(conn, report_dir)
+                result.reports.update(paths)
             dropped = conn.execute(
                 text(
                     "SELECT (SELECT COUNT(*) FROM tmp_activities) - (SELECT COUNT(*) FROM tmp_kept)"
@@ -721,11 +778,17 @@ def build_activity(
             ).scalar_one()
             result.counts = table_counts(conn, TABLES)
             result.counts["activities_without_linkable_molecule"] = dropped
+            if staged is not None:
+                result.counts.update(source_counts(conn, pdbbind.SOURCE))
+                result.counts["pdbbind_lines"] = staged.n_lines
+                result.counts.update(pdbbind_counts)
             record_build_info(
                 conn,
                 SIDE,
                 {
                     "chembl_version": version,
+                    "pdbbind_release": staged.release if staged else "none",
+                    **({"pdb_release": pdb_release} if staged else {}),
                     "sample": sample_label(sample),
                     "max_tautomers": max_tautomers,
                     **({"sample_extras": extras.label()} if sample else {}),
@@ -744,5 +807,23 @@ def build_activity(
     finally:
         engine.dispose()
         chembl_engine.dispose()
-    logger.info("Activity tables built from %s", version)
+    logger.info(
+        "Activity tables built from %s%s",
+        version,
+        f" and PDBbind {staged.release}" if staged else "",
+    )
     return result
+
+
+#: Activity-side tables with a ``source`` column (D17).
+SOURCE_TABLES = ("activity_molecules", "activity_targets", "activity_entries")
+
+
+def source_counts(conn: Connection, source: str) -> dict[str, int]:
+    """Rows of ``source`` in the tables with a ``source`` column, as ``<source>_<table>``."""
+    return {
+        f"{source}_{table}": conn.execute(
+            text(f"SELECT COUNT(*) FROM {C}.{table} WHERE source = :s"), {"s": source}
+        ).scalar_one()
+        for table in SOURCE_TABLES
+    }

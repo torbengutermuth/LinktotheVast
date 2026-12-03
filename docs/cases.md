@@ -603,3 +603,37 @@ SELECT s.comp_id, p.smiles FROM core.structure_molecule_parts p
 JOIN core.structure_molecule_sources s USING (structure_molecule_id)
 WHERE p.smiles LIKE '%[H]%' LIMIT 20;
 ```
+
+## 11. PDBbind against ChEMBL: 1BL6 and 1IEP (best-link selection, D17)
+
+After adding PDBbind v2020.R1 (full run, 2026-12-03; report in
+[`pdbbind-integration-report-2026-12-03.md`](pdbbind-integration-report-2026-12-03.md)),
+a ligand copy can be linked to a ChEMBL target and to the PDBbind target of its
+own entry. Both are often perfect, and the target ranking (D4) then decides by
+bit score.
+
+- **1BL6** (p38α MAP kinase with SB6): ChEMBL's *Mitogen-activated protein
+  kinase 14* links `identical`, 100 % identity, whole binding site, no
+  mutation, bit score 752. The PDBbind target 1BL6 (the entry's own SEQRES)
+  links the same way with bit score 792 and is now the only best link; before
+  PDBbind, MAPK14 was. The construct's sequence aligns over its whole length,
+  the UniProt sequence only over the crystallized part.
+- **1IEP** (ABL1 kinase with imatinib, STI): the other way round. ChEMBL's
+  *Tyrosine-protein kinase ABL1* scores 615, PDBbind's 1IEP target 614;
+  ABL1 stays best (rank 1), BCR/ABL1 is rank 2, PDBbind rank 3.
+
+16,641 ligand copies changed like 1BL6 (7,289 of them losing a perfect ChEMBL
+match). **Resolved (2026-12-03):** best links are ranked per activity source
+(D4 step 4). 1BL6 now has MAPK14 as its best ChEMBL link and 1BL6 as its
+best PDBbind link; ChEMBL's best links are exactly those without PDBbind.
+
+**Look it up.**
+
+```sql
+SELECT ligand_asym_id, activity_source, pdbbind_pdb_id, molecule_link_type_id,
+       identity, site_coverage, bit_score, target_type, target_rank, is_best_link,
+       count(*)
+FROM derived.entry_link_details
+WHERE pdb_id IN ('1BL6', '1IEP') AND target_rank IS NOT NULL
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ORDER BY 1, target_rank;
+```

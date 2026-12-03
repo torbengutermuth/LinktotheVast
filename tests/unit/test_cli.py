@@ -177,6 +177,7 @@ def test_data_dir_defaults_to_environment(tmp_path, monkeypatch):
 def test_cli_defaults_match_the_modules():
     """The CLI duplicates some defaults so that `--help` needs no heavy imports."""
     from linktothevast import cli
+    from linktothevast.ingestion.sources.pdbbind import download as pdbbind_download
     from linktothevast.molecules.scaffolds import DEFAULT_MIN_SCAFFOLD_ATOMS
     from linktothevast.sequences import rules, search
 
@@ -184,3 +185,21 @@ def test_cli_defaults_match_the_modules():
     assert cli.DEFAULT_CHUNK_SIZE == search.DEFAULT_CHUNK_SIZE
     assert cli.STORE_MIN_IDENTITY == rules.STORE_MIN_IDENTITY
     assert cli.STORE_MIN_COVERAGE == rules.STORE_MIN_COVERAGE
+    assert cli.DEFAULT_PDBBIND_RELEASE == pdbbind_download.DEFAULT_RELEASE
+
+
+def test_pdbbind_download_and_status(tmp_path, fixtures_dir):
+    """`download pdbbind` registers a hand-downloaded folder; `status` lists it."""
+    source = fixtures_dir / "pdbbind"
+    result = runner.invoke(
+        app, ["download", "pdbbind", "--data-dir", str(tmp_path), "--from", str(source)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "INDEX_general_PL_data: INDEX_general_PL_data.2020" in result.output
+    result = runner.invoke(app, ["status", "--data-dir", str(tmp_path)])
+    assert "pdbbind 2020: complete" in result.output
+
+    result = runner.invoke(
+        app, ["download", "pdbbind", "--data-dir", str(tmp_path), "--from", str(tmp_path / "x")]
+    )
+    assert result.exit_code == 1 and "does not exist" in result.output
