@@ -78,6 +78,8 @@ docs alongside code):
 - `README.md`: linking model, CLI usage, roadmap
 - `docs/cases.md`: worked structure/activity cases (3QRJ, 1O5M, 1NSG, ...)
   with numbers and lookup queries; **append every new case discussed**
+- `docs/status-report-2026-12-03.md`: state after the first full run, dataset
+  overview, comparison with ActivityFinder and BioChemGraph, issues found
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
 - `docs/decisions.md`: accepted/proposed decisions D1–D16 and open questions

@@ -565,3 +565,41 @@ JOIN core.structure_molecule_parts p USING (structure_molecule_id)
 WHERE d.is_best_link AND d.molecule_link_type_id = 5 AND p.is_linkable
 GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
 ```
+
+## 10. BioChemGraph comparison: what we miss and what we add
+
+*Added 2026-12-03, `linker` against the BioChemGraph bioactivity reports of
+2026-11-29. Full numbers in
+[`status-report-2026-12-03.md`](status-report-2026-12-03.md) §5.*
+
+We recover 19,914 of BioChemGraph's 21,583 (PDB, ChEMBL target, ChEMBL
+molecule) triplets (92.3 %). Four cases explain most of the differences:
+
+- **ITF / CHEMBL19439 (and metformin MF8 / CHEMBL1431), not linked although
+  the InChIKey is identical.** The structure side keeps an explicit imine
+  hydrogen with C=N stereo (`[H]/N=C(\N)SCCc1c[nH]cn1`), while ChEMBL gives
+  `N=C(N)SCCc1c[nH]cn1`. RDKit doesn't remove hydrogens that define bond
+  stereo. 986 CCD molecules are affected (amidines, guanidines); 87
+  BioChemGraph triplets are lost and 166 are degraded to scaffold. **Open:**
+  a fix in standardization.
+- **GluA2 ligand-binding domain (e.g. 1FTJ) against "Glutamate receptor 2",
+  not linked at 99 % identity.** The S1S2 construct joins two segments of the
+  receptor with a GT linker. BLAST reports two HSPs, and the best one covers
+  only 55 % of the 264-residue construct, below the 70 % rule. Same for
+  NMDA GluN1 LBDs and A2a-BRIL fusions: 859 BioChemGraph triplets. **Open:**
+  coverage over all HSPs (D3/D15).
+- **Rosiglitazone (BRL) in 1FM6, 2PRG, 3DZY, ...** BioChemGraph links the
+  InChIKey-identical stereo form CHEMBL121106. We also link the racemate
+  CHEMBL121 (`set_subset`) with 240 activities, high quality.
+- **2YJA (estradiol in ERα), 8U02 (L-DOPA in the D2 receptor, EM)** are not
+  in BioChemGraph at all; we link them identically at 100 % (150 and 79
+  activities). 3,376 PDB entries have high-quality links but no
+  BioChemGraph entry.
+
+**Look it up.** The imine hydrogen:
+
+```sql
+SELECT s.comp_id, p.smiles FROM core.structure_molecule_parts p
+JOIN core.structure_molecule_sources s USING (structure_molecule_id)
+WHERE p.smiles LIKE '%[H]%' LIMIT 20;
+```
