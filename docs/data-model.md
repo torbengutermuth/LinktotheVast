@@ -192,7 +192,11 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   `n_contact_chains`, `n_compared_chains`, and the binding-site comparison:
   `n_site_residues`, `n_site_identical`, `n_site_substituted`,
   `n_site_gaps`, `n_site_unaligned`, `n_site_other_chain_residues`,
-  `site_coverage`, `has_site_mutation`, `site_mutations` (e.g. `A:I315T`).
+  `site_coverage`, `has_site_mutation`, `site_mutations` (e.g. `A:I315T`),
+  `target_type`, and the best-link annotation (D4): `target_rank` (rank of
+  the link's target among the copy's targets at its best molecule level;
+  NULL below it), `is_best_link`, `n_best_targets`. The best links of all
+  copies: `WHERE is_best_link` (partial index).
 - **`run_info`** (implemented, `component`, `key`, `value`): what produced the
   current rows of a component -- tool versions (BLAST+), parameters,
   thresholds, row counts -- exactly as `core.build_info` does per side. It

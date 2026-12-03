@@ -27,6 +27,15 @@ and bit score (``sequences/merge.py``), and the link records how complete the
 match is on both sides: structure sequences used of the entry's, activity
 sequences used of the target's, and ``site_coverage``, the share of the
 binding site's protein residues the target accounts for (decided 2026-12-03).
+Only complex-like target types may use several activity sequences; for the
+others (single proteins, families, selectivity groups) the comparison uses
+the single best-fitting sequence (``sequences/target_match.py``).
+
+Finally, every ligand copy gets its best link (``linking/selection.py``): the
+most specific molecule link type first, then the best target by site
+coverage, mutations, matched sequences, bit score, identity, and target type.
+``entry_link_details.target_rank`` ranks the targets at the best molecule
+level, and ``is_best_link`` marks every link of a best target.
 
 Order of the link commands: ``link molecules`` → ``link sequences`` →
 ``link targets`` → ``link entries``. Each of the first three empties the
@@ -40,15 +49,23 @@ import logging
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from sqlalchemy import Connection, text
 
 from bioactivity_linker.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
 from bioactivity_linker.ingestion.entries import copy_rows
+from bioactivity_linker.linking.selection import (
+    OTHER_TYPE_RANK,
+    TARGET_ORDER_SQL,
+    allows_several_sequences,
+    target_type_ranks_sql,
+)
 from bioactivity_linker.linking.sides import MUST_MATCH, LinkError, require_matching_builds
-from bioactivity_linker.sequences.merge import PairMatch, merge_matches
+from bioactivity_linker.sequences.merge import PairMatch
 from bioactivity_linker.sequences.search import record_run_info
-from bioactivity_linker.sequences.sites import SiteComparison, compare_site, residues_from_arrays
+from bioactivity_linker.sequences.sites import residues_from_arrays
+from bioactivity_linker.sequences.target_match import ChainPair, match_target
 
 logger = logging.getLogger(__name__)
 
@@ -109,12 +126,13 @@ LEFT JOIN (
 ) c USING (structure_ligand_instance_id)
 """
 
-#: Per (copy, activity target, touched chain): the chain's best linked activity
-#: sequence among the target's sequences, with the best alignment.
+#: Per (copy, activity target, touched chain): every linked sequence pair between
+#: the chain's sequence and a sequence of the target, with the best alignment.
+#: Which of them are used depends on the target type (sequences/target_match.py).
 COMPARED = f"""
 CREATE TEMP TABLE tmp_compared AS
-SELECT DISTINCT ON (i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id)
-       i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id, ch.auth_asym_id,
+SELECT DISTINCT i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id,
+       ch.auth_asym_id, t.target_type,
        m.structure_sequence_id, m.activity_sequence_id, m.identity, m.shorter_coverage,
        m.evalue, m.bit_score, al.btop, al.structure_start, al.activity_start,
        al.n_identical, al.alignment_length, LEAST(ss.length, sa.length) AS shorter_length,
@@ -129,14 +147,14 @@ JOIN {D}.sequence_alignments al
  AND al.activity_sequence_id = m.activity_sequence_id AND al.hsp_index = 1
 JOIN {C}.structure_sequences ss ON ss.structure_sequence_id = m.structure_sequence_id
 JOIN {C}.activity_sequences sa ON sa.activity_sequence_id = m.activity_sequence_id
-ORDER BY i.structure_ligand_instance_id, ats.activity_target_id, ch.asym_id,
-         m.bit_score DESC, m.identity DESC, m.activity_sequence_id
+JOIN {C}.activity_targets t ON t.activity_target_id = ats.activity_target_id
 """
 
 #: One batch of compared chains with their binding-site residues as arrays.
 COMPARED_BATCH = """
 SELECT c.structure_ligand_instance_id, c.activity_target_id, c.asym_id, c.auth_asym_id,
-       c.structure_sequence_id, c.activity_sequence_id, c.identity, c.shorter_coverage,
+       c.target_type, c.structure_sequence_id, c.activity_sequence_id, c.identity,
+       c.shorter_coverage,
        c.evalue, c.bit_score, c.btop, c.structure_start, c.activity_start,
        c.n_identical, c.alignment_length, c.shorter_length, c.accession,
        r.positions, r.auth_seq_ids, r.comp_ids
@@ -152,7 +170,8 @@ LEFT JOIN (
     GROUP BY 1, 2
 ) r USING (structure_ligand_instance_id, asym_id)
 WHERE c.structure_ligand_instance_id >= :low AND c.structure_ligand_instance_id < :high
-ORDER BY c.structure_ligand_instance_id, c.activity_target_id, c.asym_id
+ORDER BY c.structure_ligand_instance_id, c.activity_target_id, c.asym_id,
+         c.activity_sequence_id
 """
 
 SITES_DDL = """
@@ -220,7 +239,7 @@ INSERT INTO {D}.entry_link_details
     (entry_link_id, structure_entry_id, structure_ligand_instance_id, activity_entry_id,
      pdb_id, comp_id, ligand_asym_id, ligand_auth_asym_id, ligand_auth_seq_id,
      chembl_activity_id, structure_molecule_id, activity_molecule_id, molecule_link_type_id,
-     subset_direction, same_inchi, structure_target_id, activity_target_id,
+     subset_direction, same_inchi, structure_target_id, activity_target_id, target_type,
      structure_sequence_id, activity_sequence_id, identity, shorter_coverage, evalue,
      bit_score, best_pair_identity, n_matched_structure_sequences, n_structure_sequences,
      n_matched_activity_sequences, n_activity_sequences, compared_pairs,
@@ -231,7 +250,8 @@ SELECT l.entry_link_id, l.structure_entry_id, l.structure_ligand_instance_id,
        l.activity_entry_id, li.pdb_id, li.comp_id, li.asym_id, li.auth_asym_id,
        li.auth_seq_id, l.chembl_activity_id, l.structure_molecule_id, l.activity_molecule_id,
        l.molecule_link_type_id, l.subset_direction, l.same_inchi, e.structure_target_id,
-       l.activity_target_id, s.structure_sequence_id, s.activity_sequence_id, s.identity,
+       l.activity_target_id, at.target_type, s.structure_sequence_id, s.activity_sequence_id,
+       s.identity,
        s.shorter_coverage, s.evalue, s.bit_score, s.best_pair_identity,
        s.n_matched_structure_sequences, st.n_sequences, s.n_matched_activity_sequences,
        at.n_sequences, s.compared_pairs, t.n_contact_chains, s.n_compared_chains,
@@ -253,15 +273,60 @@ JOIN tmp_instance_totals t ON t.structure_ligand_instance_id = l.structure_ligan
 """
 
 
+#: The best link of every ligand copy (``linking/selection.py``): at the copy's
+#: most specific molecule link type, its targets ranked by the selection order;
+#: equal targets share a rank, and all links of rank-1 targets are best.
+SELECTION = f"""
+WITH best_level AS (
+    SELECT structure_ligand_instance_id, min(molecule_link_type_id) AS molecule_link_type_id
+    FROM {D}.entry_link_details GROUP BY 1
+),
+candidates AS (
+    SELECT DISTINCT d.structure_ligand_instance_id, d.activity_target_id,
+           d.molecule_link_type_id, d.site_coverage, d.has_site_mutation,
+           d.n_matched_activity_sequences, d.bit_score, d.identity,
+           COALESCE(r.type_rank, {OTHER_TYPE_RANK}) AS type_rank
+    FROM {D}.entry_link_details d
+    JOIN best_level b USING (structure_ligand_instance_id, molecule_link_type_id)
+    LEFT JOIN (VALUES {target_type_ranks_sql()}) AS r (target_type, type_rank)
+           ON r.target_type = d.target_type
+),
+ranked AS (
+    SELECT structure_ligand_instance_id, activity_target_id, molecule_link_type_id,
+           dense_rank() OVER (PARTITION BY structure_ligand_instance_id
+                              ORDER BY {TARGET_ORDER_SQL}) AS target_rank
+    FROM candidates
+),
+counted AS (
+    SELECT *, COUNT(*) FILTER (WHERE target_rank = 1)
+                  OVER (PARTITION BY structure_ligand_instance_id) AS n_best_targets
+    FROM ranked
+)
+UPDATE {D}.entry_link_details d
+SET target_rank = c.target_rank, is_best_link = c.target_rank = 1,
+    n_best_targets = c.n_best_targets
+FROM counted c
+WHERE d.structure_ligand_instance_id = c.structure_ligand_instance_id
+  AND d.activity_target_id = c.activity_target_id
+  AND d.molecule_link_type_id = c.molecule_link_type_id
+"""
+
+
 @dataclass
 class EntryLinkResult:
     sample: str
     n_instances: int = 0
-    n_compared_chains: int = 0
+    #: Linked sequence pairs on touched chains, before the per-target choice.
+    n_candidate_pairs: int = 0
     n_sites: int = 0
     n_sites_with_mutation: int = 0
     n_links: int = 0
     n_links_with_mutation: int = 0
+    #: Ligand copies with a best link, those whose best rank is shared by
+    #: several targets, and the links marked best.
+    n_copies_linked: int = 0
+    n_copies_with_tie: int = 0
+    n_best_links: int = 0
     by_type: dict[str, int] = field(default_factory=dict)
     seconds: dict[str, float] = field(default_factory=dict)
 
@@ -269,13 +334,16 @@ class EntryLinkResult:
 def _site_rows(conn: Connection, low: int, high: int) -> Iterator[tuple]:
     """One ``tmp_sites`` row per (ligand copy, activity target) in ``[low, high)``."""
     rows = conn.execute(text(COMPARED_BATCH), {"low": low, "high": high}).all()
-    key = None
-    total, pairs, labels = SiteComparison(), [], []
-
-    def finish() -> tuple:
-        assert key is not None and pairs
-        merged = merge_matches(pairs)
-        return (
+    for key, group in groupby(
+        rows, key=lambda r: (r.structure_ligand_instance_id, r.activity_target_id)
+    ):
+        group = list(group)
+        match = match_target(
+            (_chain_pair(row) for row in group),
+            several_sequences=allows_several_sequences(group[0].target_type),
+        )
+        merged, site = match.merged, match.site
+        yield (
             *key,
             merged.best.structure_sequence_id,
             merged.best.activity_sequence_id,
@@ -286,50 +354,38 @@ def _site_rows(conn: Connection, low: int, high: int) -> Iterator[tuple]:
             merged.best.identity,
             merged.n_structure_sequences,
             merged.n_activity_sequences,
-            " ".join(labels),
-            len(labels),
-            total.n_residues,
-            total.n_identical,
-            total.n_substituted,
-            total.n_gaps,
-            total.n_unaligned,
-            total.has_mutation,
-            " ".join(total.mutations) or None,
+            match.compared_pairs,
+            match.n_compared_chains,
+            site.n_residues,
+            site.n_identical,
+            site.n_substituted,
+            site.n_gaps,
+            site.n_unaligned,
+            site.has_mutation,
+            " ".join(site.mutations) or None,
         )
 
-    for row in rows:
-        row_key = (row.structure_ligand_instance_id, row.activity_target_id)
-        if row_key != key:
-            if key is not None:
-                yield finish()
-            key, total, pairs, labels = row_key, SiteComparison(), [], []
-        pairs.append(
-            PairMatch(
-                row.structure_sequence_id,
-                row.activity_sequence_id,
-                float(row.identity),
-                row.n_identical,
-                row.alignment_length,
-                row.bit_score,
-                row.evalue,
-                float(row.shorter_coverage),
-                row.shorter_length,
-            )
-        )
-        chain = row.auth_asym_id or row.asym_id
-        labels.append(f"{chain}:{row.accession or row.activity_sequence_id} {row.identity:.1f}")
-        residues = residues_from_arrays(row.positions, row.auth_seq_ids, row.comp_ids)
-        total.add(
-            compare_site(
-                row.btop,
-                row.structure_start,
-                row.activity_start,
-                residues,
-                chain=chain,
-            )
-        )
-    if key is not None:
-        yield finish()
+
+def _chain_pair(row) -> ChainPair:
+    return ChainPair(
+        chain=row.auth_asym_id or row.asym_id,
+        pair=PairMatch(
+            row.structure_sequence_id,
+            row.activity_sequence_id,
+            float(row.identity),
+            row.n_identical,
+            row.alignment_length,
+            row.bit_score,
+            row.evalue,
+            float(row.shorter_coverage),
+            row.shorter_length,
+        ),
+        btop=row.btop,
+        structure_start=row.structure_start,
+        activity_start=row.activity_start,
+        residues=tuple(residues_from_arrays(row.positions, row.auth_seq_ids, row.comp_ids)),
+        label=row.accession or str(row.activity_sequence_id),
+    )
 
 
 def _timed(result: EntryLinkResult, name: str, started: float) -> None:
@@ -372,7 +428,7 @@ def link_entries(database_url: str) -> EntryLinkResult:
             conn.execute(text("CREATE INDEX ON tmp_site_residues (structure_ligand_instance_id)"))
             conn.execute(text("CREATE INDEX ON tmp_compared (structure_ligand_instance_id)"))
             result.n_instances = conn.execute(text("SELECT COUNT(*) FROM tmp_instances")).scalar()
-            result.n_compared_chains = conn.execute(
+            result.n_candidate_pairs = conn.execute(
                 text("SELECT COUNT(*) FROM tmp_compared")
             ).scalar()
             _timed(result, "contacts", started)
@@ -402,6 +458,18 @@ def link_entries(database_url: str) -> EntryLinkResult:
             conn.execute(text(INSERT_DETAILS))
             _timed(result, "entry links", started)
 
+            started = time.monotonic()
+            conn.execute(text(SELECTION))
+            result.n_copies_linked, result.n_copies_with_tie, result.n_best_links = conn.execute(
+                text(
+                    f"SELECT COUNT(DISTINCT structure_ligand_instance_id), "
+                    f"COUNT(DISTINCT structure_ligand_instance_id) "
+                    f"FILTER (WHERE is_best_link AND n_best_targets > 1), "
+                    f"COUNT(*) FILTER (WHERE is_best_link) FROM {D}.entry_link_details"
+                )
+            ).one()
+            _timed(result, "best links", started)
+
             result.by_type = dict(
                 conn.execute(
                     text(
@@ -430,11 +498,14 @@ def link_entries(database_url: str) -> EntryLinkResult:
                         {k: targets.get(k) for k in ("min_identity", "min_coverage", "max_evalue")}
                     ),
                     "n_instances": result.n_instances,
-                    "n_compared_chains": result.n_compared_chains,
+                    "n_candidate_pairs": result.n_candidate_pairs,
                     "n_sites": result.n_sites,
                     "n_sites_with_mutation": result.n_sites_with_mutation,
                     "n_entry_links": result.n_links,
                     "n_entry_links_with_mutation": result.n_links_with_mutation,
+                    "n_copies_linked": result.n_copies_linked,
+                    "n_copies_with_tied_best_targets": result.n_copies_with_tie,
+                    "n_best_links": result.n_best_links,
                     **{f"n_{name}": n for name, n in result.by_type.items()},
                 },
             )

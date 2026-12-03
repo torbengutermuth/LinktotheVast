@@ -15,6 +15,7 @@ bioconda, or a container).
 | Module | What it does |
 | --- | --- |
 | [`sites.py`](sites.py) | binding-site comparison: classifies a ligand's neighbour residues through an alignment's `btop` as identical, substituted, gap, or unaligned (D4) |
+| [`target_match.py`](target_match.py) | which sequence pairs count for one target: several for complex-like target types, otherwise the single best-fitting sequence (D4) |
 | [`merge.py`](merge.py) | merges the distinct sequence pairs behind one entry link into one identity, coverage, and bit score (D4) |
 | [`fasta.py`](fasta.py) | FASTA export; every sequence is named by its MD5, and sequences shorter than 30 residues are left out (D3) |
 | [`blast.py`](blast.py) | `makeblastdb`/`blastp` command lines, the tabular output format, `BlastParams`, and the run fingerprint |

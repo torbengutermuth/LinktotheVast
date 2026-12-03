@@ -439,6 +439,10 @@ def link_entries_command(database_url: DatabaseUrl = None) -> None:
     )
     for name, count in result.by_type.items():
         typer.echo(f"    {name}: {count}")
+    typer.echo(
+        f"  best links: {result.n_best_links} for {result.n_copies_linked} ligand copies "
+        f"({result.n_copies_with_tie} with several equally good targets)"
+    )
     for name, seconds in result.seconds.items():
         typer.echo(f"  {name}: {seconds:.0f} s")
 

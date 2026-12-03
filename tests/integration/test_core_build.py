@@ -468,7 +468,13 @@ def _add_link_compounds(url: str) -> None:
 
 
 def _both_sides(
-    tmp_path, make_pg_database, pdb_transport, no_sleep_policy, sample=None, extras=None
+    tmp_path,
+    make_pg_database,
+    pdb_transport,
+    no_sleep_policy,
+    sample=None,
+    extras=None,
+    extra_chembl=None,
 ):
     linker, chembl = make_pg_database(), make_pg_database()
     with make_client(transport=pdb_transport) as client:
@@ -477,6 +483,8 @@ def _both_sides(
     _migrate(linker)
     _fake_chembl(chembl)
     _add_link_compounds(chembl)
+    if extra_chembl is not None:
+        extra_chembl(chembl)
     build_structure(linker, tmp_path, workers=1, sample=sample, extras=extras)
     build_activity(linker, chembl, tmp_path, workers=1, sample=sample, extras=extras)
     return linker, chembl
@@ -669,8 +677,30 @@ ORDER BY 1, 2
 """
 
 
+def _add_kinase_family(url: str) -> None:
+    """A PROTEIN FAMILY target with ABL1's sequence and another member, and one imatinib
+    activity on it: its match equals ABL1's, so only the target type tells them apart."""
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        for statement in (
+            "INSERT INTO target_dictionary VALUES "
+            "(4, 'CHEMBL_FAM', 'Kinase family', 'PROTEIN FAMILY', 'Homo sapiens', 9606)",
+            "INSERT INTO component_sequences VALUES (40, 'Q88888', 'MOTHERKINASE', 'PROTEIN')",
+            "INSERT INTO target_components VALUES (4, 10), (4, 40)",
+            "INSERT INTO assays (assay_id, chembl_id, doc_id, tid, description, assay_type, "
+            "confidence_score, relationship_type, src_id) "
+            "VALUES (6, 'CHEMBL_A6', 500, 4, 'Kinase family panel', 'B', 4, 'H', 1)",
+            "INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type) "
+            "VALUES (1012, 6, 500, 1, 'IC50')",
+        ):
+            conn.execute(text(statement))
+    engine.dispose()
+
+
 def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
-    linker, _ = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    linker, _ = _both_sides(
+        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, extra_chembl=_add_kinase_family
+    )
     link_molecules(linker)
     _fake_alignments(linker)
     result = link_entries(linker)
@@ -688,6 +718,7 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
             (1006, "identical"),  # T315I variant
             (1008, "parent"),  # TFA salt
             (1011, "identical"),  # T315I variant (variant 101, same sequence)
+            (1012, "identical"),  # the kinase family
         )
     ]
     by_key = {(r[0], r[1]): r[3:] for r in rows}
@@ -696,7 +727,7 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     # T315I: Thr315 sits in both binding sites.
     assert by_key[("G", 1006)][-2:] == (True, "A:T315I")
     assert by_key[("J", 1006)][-2:] == (True, "B:T315I")
-    assert (result.n_links, result.n_links_with_mutation) == (10, 4)
+    assert (result.n_links, result.n_links_with_mutation) == (12, 4)
     # One chain sequence, one ABL1 sequence: complete on both sides, the whole site compared.
     [metrics] = _rows(
         linker,
@@ -709,7 +740,25 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     assert float(metrics[0]) == float(metrics[1]) < 100.0  # one pair: merged = best
     assert tuple(metrics[2:8]) == (500.0, 1, 1, 1, 1, 1)
     assert metrics[8].startswith("A:P00519 99.")
-    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(10,)]
+    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(12,)]
+
+    # Best link per copy: at the best molecule level (identical; the TFA salt's parent
+    # link gets no rank), ABL1 and the family match alike, so the type decides (single
+    # protein first); the T315I variant has a binding-site mutation and comes last.
+    ranks = _rows(
+        linker,
+        """SELECT chembl_activity_id, target_type, target_rank, is_best_link, n_best_targets
+           FROM derived.entry_link_details WHERE ligand_asym_id = 'G' ORDER BY 1""",
+    )
+    assert [tuple(r) for r in ranks] == [
+        (1001, "SINGLE PROTEIN", 1, True, 1),
+        (1002, "SINGLE PROTEIN", 1, True, 1),
+        (1006, "SINGLE PROTEIN", 3, False, 1),
+        (1008, "SINGLE PROTEIN", None, False, None),
+        (1011, "SINGLE PROTEIN", 3, False, 1),
+        (1012, "PROTEIN FAMILY", 2, False, 1),
+    ]
+    assert (result.n_copies_linked, result.n_copies_with_tie, result.n_best_links) == (2, 0, 4)
 
     # A copy that touches no chain with a linked sequence gets no links.
     engine = make_engine(linker)

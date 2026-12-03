@@ -47,6 +47,10 @@ that match the structure's sequence, and flag the others?
 - One chain, one sequence: every link has `site_coverage = 1.000`, query 1/1,
   target 1/1, `compared_pairs = A:P00519 100.0` (variant 8) or `… 99.6`
   (wild type).
+- Best link (D4, 2026-12-03): `ABL1_variant8` is rank 1 for both copies, so
+  the 8 T315I activities are `is_best_link`. The wild type (rank 2) has the
+  same coverage but a binding-site mutation; H396P (rank 3) the mutation and
+  a lower bit score.
 - Not reproducible here: identities against the ATOM sequence (98.10 % for
   chain B in the publication) need coordinate files, which are not downloaded
   (D1).
@@ -104,7 +108,9 @@ identity 773/814 = **94.963 %**, bit score 643 + 886 = **1,529**, with
 | Geranylgeranyltransferase I, rat (shares only α) | 99.735 | 99.735 | 773 | 1/2 | 1/2 | 0.200 |
 | Geranylgeranyltransferase I, human | 93.103 | 93.103 | 643 | 1/2 | 1/2 | 0.200 |
 
-1O5M is the rat enzyme, and it comes first. By identity alone, rat
+1O5M is the rat enzyme, and it comes first: since the best-link selection
+(D4) this is `target_rank` 1 and `is_best_link`, the others ranks 2–6 in the
+table's order. By identity alone, rat
 GGTase-I (99.7 %) would beat human farnesyltransferase, although it accounts
 for only 3 of the 15 binding-site residues: the reason `site_coverage` leads
 the planned selection.
@@ -182,4 +188,65 @@ SELECT d.ligand_asym_id, d.comp_id, t.name AS target, d.chembl_activity_id,
 FROM derived.entry_link_details d
 JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
 WHERE d.pdb_id = '1NSG';
+```
+
+---
+
+## 4. 1ONP: the same protein under two ChEMBL targets (a tie)
+
+*Added 2026-12-03, `linker_sample`, ChEMBL 37.*
+
+**Question.** What does the best-link selection do when two targets fit
+exactly alike?
+
+**Result.** 1-deoxy-D-xylulose 5-phosphate reductoisomerase (DXR) from
+*E. coli* is in ChEMBL twice as a SINGLE PROTEIN: CHEMBL4091 ("Escherichia
+coli K-12", P45568) and CHEMBL3421521 ("Escherichia coli", W8T2T2), with
+identical sequences. Both ligand copies of 1ONP (D on chain A, F on chain B)
+match both at 100 %, with the same coverage, bit score, and type. Both
+targets are rank 1, `is_best_link`, with `n_best_targets = 2` (decided
+2026-12-03: equal targets are all best, nothing arbitrary is hidden). The
+same happens for 1Q0H and 1Q0L (DXR again) and 1KI8 (herpes simplex
+thymidine kinase, two strains). On the sample 59 of 5,166 linked copies have
+such a tie.
+
+**Look it up.**
+
+```sql
+SELECT DISTINCT d.pdb_id, d.ligand_asym_id, t.chembl_id, t.organism, d.target_type,
+       d.identity, d.compared_pairs, d.n_best_targets
+FROM derived.entry_link_details d
+JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
+WHERE d.is_best_link AND d.n_best_targets > 1
+ORDER BY 1, 2;
+```
+
+---
+
+## 5. 1TVK: a protein family beats a single protein
+
+*Added 2026-12-03, `linker_sample`, ChEMBL 37.*
+
+**Question.** Single proteins are the most specific target type. Can a
+PROTEIN FAMILY still be the best link?
+
+**Result.** Yes, when it fits better: the target type only breaks ties
+(D4). In 1TVK (tubulin, copy E) the family "Tubulin" has a member that
+matches at 100 % (bit score 902), the single protein "Tubulin beta-4B chain"
+is another isoform at 98.6 % (895); both cover the whole binding site without
+mutation, so the family is rank 1. As a family it may only use one sequence
+(the matching member), not several. Similarly in 2CCU, the family "Heat shock
+protein HSP90" (99.6 %, no binding-site mutation) beats HSP 90-beta (91.5 %,
+with a mutation). On the sample a PROTEIN FAMILY is the best target for 54
+copies; for 37 of them it is the only target at the best molecule level.
+
+**Look it up.**
+
+```sql
+SELECT DISTINCT d.pdb_id, d.ligand_asym_id, d.target_rank, t.name, d.target_type,
+       d.site_coverage, d.has_site_mutation, d.bit_score, d.identity
+FROM derived.entry_link_details d
+JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
+WHERE d.pdb_id IN ('1TVK', '2CCU') AND d.target_rank IS NOT NULL
+ORDER BY 1, 2, 3;
 ```

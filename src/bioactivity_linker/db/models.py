@@ -796,6 +796,11 @@ class EntryLinkDetail(Base):
         Index("ix_derived_entry_link_details_chembl_activity_id", "chembl_activity_id"),
         Index("ix_derived_entry_link_details_activity_entry_id", "activity_entry_id"),
         Index("ix_derived_entry_link_details_structure_entry_id", "structure_entry_id"),
+        Index(
+            "ix_derived_entry_link_details_best",
+            "structure_ligand_instance_id",
+            postgresql_where=text("is_best_link"),
+        ),
         DERIVED,
     )
 
@@ -824,6 +829,8 @@ class EntryLinkDetail(Base):
     # sequence, distinct pairs counted once) merged as one (sequences/merge.py).
     structure_target_id: Mapped[int] = mapped_column(BigInteger)
     activity_target_id: Mapped[int] = mapped_column(BigInteger)
+    #: ChEMBL's target type; decides whether several sequences may count (D4).
+    target_type: Mapped[str | None] = mapped_column(Text)
     #: The strongest single compared pair (by bit score).
     structure_sequence_id: Mapped[int] = mapped_column(BigInteger)
     activity_sequence_id: Mapped[int] = mapped_column(BigInteger)
@@ -863,3 +870,11 @@ class EntryLinkDetail(Base):
     has_site_mutation: Mapped[bool] = mapped_column(Boolean)
     #: Space separated, e.g. ``A:I315T B:I315T``; NULL without mutations.
     site_mutations: Mapped[str | None] = mapped_column(Text)
+    # Best link (linking/selection.py). At the copy's most specific molecule link
+    # type, the rank of this link's target (1 = best; equal targets share a rank);
+    # NULL for links at a less specific molecule link type.
+    target_rank: Mapped[int | None] = mapped_column(SmallInteger)
+    #: True for every link of a rank-1 target at the copy's best molecule level.
+    is_best_link: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: How many targets share rank 1 for this copy (NULL where target_rank is NULL).
+    n_best_targets: Mapped[int | None] = mapped_column(SmallInteger)

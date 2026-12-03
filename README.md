@@ -126,9 +126,9 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
 9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
 10. ~~Entry links (D4) with binding-site mutations~~ (done, verified on the sample).
-11. Next: the full run; choosing the best link per ligand copy (by binding-site
-    coverage, mutations, matched sequences, bit score, identity; D4); and
-    validation against PDBbind.
+11. ~~Best link per ligand copy~~ (done: molecule level, then binding-site
+    coverage, mutations, matched sequences, bit score, identity, target type; D4).
+12. Next: the full run, and validation against PDBbind.
 
 ## Local development
 
@@ -298,7 +298,9 @@ passes the identity rule joins a chain the copy touches to the activity's
 target (D4). It also compares the binding site: every residue within ~5 Å of
 the copy is looked up in the alignment, and substitutions and gaps are listed
 as binding-site mutations (`A:I315T`). `derived.entry_links` holds the
-links, `derived.entry_link_details` everything about them in one row.
+links, `derived.entry_link_details` everything about them in one row,
+including the best link of every ligand copy (`is_best_link`: the most
+specific molecule link, then the best-fitting target; D4).
 
 #### A sample for fast iteration
 

@@ -134,6 +134,9 @@ linking/entry_links.py    link_entries: per ligand copy, molecule link AND linke
                           touched chain -> entry_links; binding-site comparison -> entry_link_details
 sequences/sites.py        compare_site: neighbour residues through btop (identical/substituted/gap/unaligned)
 sequences/merge.py        merge_matches: distinct compared pairs -> merged identity, bit score, coverage
+sequences/target_match.py match_target: per (copy, target) which pairs count (several only for
+                          complex-like target types), compared and merged
+linking/selection.py      best-link rules: target-type order, several-sequence types, ranking SQL
 sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)
 sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, run fingerprint
 sequences/rules.py        storage thresholds and the identity rule of D3

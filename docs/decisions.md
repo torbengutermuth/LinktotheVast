@@ -177,12 +177,32 @@ are linked **and** their targets are linked. Each entry link records:
   vs 99.7 % for geranylgeranyltransferase I, which shares only the α subunit
   and accounts for 3 of 15 binding-site residues), so coverage is what tells
   them apart (`docs/cases.md`, case 2).
-- **Planned, later step: choosing the best link.** When one ligand copy links
-  to several targets or assays, prefer, in this order: higher
-  `site_coverage`; no binding-site mutation; more matched sequences
-  (`n_matched_activity_sequences`); higher merged `bit_score`; higher merged
-  `identity`. Not implemented; all links are kept until then ("keep
-  everything, filter later", Q1).
+- **Best link per ligand copy** (decided and implemented 2026-12-03,
+  `linking/selection.py`). All links are kept; the best is annotated:
+  1. **Molecule:** only the links with the copy's most specific molecule link
+     type (`identical` > `parent` > `set_subset` > `stereo_different` >
+     `scaffold`) take part.
+  2. **Target:** their activity targets are ranked by higher `site_coverage`;
+     no binding-site mutation; more matched activity sequences; higher
+     merged `bit_score`; higher merged `identity`; and finally the more
+     specific target type: SINGLE PROTEIN, PROTEIN COMPLEX, CHIMERIC
+     PROTEIN, PROTEIN-PROTEIN INTERACTION, PROTEIN NUCLEIC-ACID COMPLEX,
+     PROTEIN COMPLEX GROUP, PROTEIN FAMILY, SELECTIVITY GROUP, then all
+     others. `target_rank` holds the rank (NULL below the best molecule
+     level).
+  3. Targets that are still equal share rank 1 and are all best
+     (`n_best_targets` > 1); in the sample these are the same protein under
+     two ChEMBL targets with identical sequences. `is_best_link` marks every
+     link (activity entry) of a best target at the best molecule level.
+- **Several sequences only where they belong together:** for PROTEIN
+  COMPLEX, PROTEIN COMPLEX GROUP, PROTEIN-PROTEIN INTERACTION, CHIMERIC
+  PROTEIN, and PROTEIN NUCLEIC-ACID COMPLEX, each touched chain is compared
+  with its best sequence of the target, so matching several subunits counts.
+  For every other type (SINGLE PROTEIN, PROTEIN FAMILY, SELECTIVITY GROUP,
+  ...) the sequences are alternatives, not present together: the comparison
+  uses the one activity sequence that fits the binding site best
+  (`sequences/target_match.py`), so these targets never profit from several
+  sequences.
 
 ### D5. Unwanted ligands: Accepted [Q4]
 

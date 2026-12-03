@@ -56,7 +56,11 @@ target) it compares the binding site with the target's sequence
 identical, substituted, gap, or unaligned in the best alignment's `btop`.
 `derived.entry_links` holds the links; `derived.entry_link_details` one
 lookup row per link with all identifiers, the molecule link, the identity,
-and the binding-site mutations (`A:I315T`). Run it last:
+and the binding-site mutations (`A:I315T`). [`selection.py`](selection.py)
+holds the rules for the best link of every ligand copy (`is_best_link`,
+`target_rank`): most specific molecule link type, then site coverage,
+mutations, matched sequences, bit score, identity, target type; complex-like
+target types may count several sequences, all others only one. Run it last:
 `link molecules` → `link sequences` → `link targets` → `link entries`; each
 earlier step empties the entry links.
 
