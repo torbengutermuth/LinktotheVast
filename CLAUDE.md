@@ -20,10 +20,11 @@ standardization lives in `molecules/standardize.py`. Molecule links
 implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
 links (`linking/target_links.py`, `link targets`, D3/D15) are implemented and
 verified on the 1/10 sample (2026-12-03, results in
-`docs/next-blast-matching.md` §2a), not yet run on the full data. Activity
+`docs/next-blast-matching.md` §2a) and run on the full data (§2b). Activity
 targets have one variant target per variant sequence (D16). Entry links with
 binding-site mutations (`linking/entry_links.py`, `link entries`, D4) are
-implemented and verified on the sample. The BindingDB and PDBbind adapters are placeholders.
+implemented, verified on the sample, and run on the full data (2026-12-03,
+`docs/cases.md` case 9). The BindingDB and PDBbind adapters are placeholders.
 Their READMEs describe the *planned* design. Don't treat them as existing
 behaviour.
 

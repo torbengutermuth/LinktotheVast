@@ -11,10 +11,11 @@ The project is at an **early stage**: downloading PDB and ChEMBL data, loading
 it into PostgreSQL, the `core` tables of both sides, and molecule links are
 implemented and tested (see [Database setup](#database-setup) and
 [Downloading and loading data](#downloading-and-loading-data)). Sequence
-comparison and target links are implemented and verified on the 1/10 sample,
-not yet run on the full data
+comparison and target links are implemented, verified on the 1/10 sample, and
+run on the full data
 ([`docs/next-blast-matching.md`](docs/next-blast-matching.md)). Entry links with
-binding-site mutations are implemented and verified on the sample. Decisions and open questions are tracked in
+binding-site mutations are implemented and run on the full data
+([`docs/cases.md`](docs/cases.md) case 9). Decisions and open questions are tracked in
 [`docs/decisions.md`](docs/decisions.md).
 
 ## Linking model
@@ -121,14 +122,15 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 6. ~~Structure and activity entries in `core`~~ (done).
 7. ~~Molecule links (D2)~~ (done).
-8. BLAST between the two sequence tables and target links (D3, D15): verified
-   on the 1/10 sample (2026-12-03), full run pending -- see
-   [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+8. ~~BLAST between the two sequence tables and target links (D3, D15)~~ (done,
+   full run 2026-12-03 -- see
+   [`docs/next-blast-matching.md`](docs/next-blast-matching.md)).
 9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
 10. ~~Entry links (D4) with binding-site mutations~~ (done, verified on the sample).
 11. ~~Best link per ligand copy~~ (done: molecule level, then binding-site
     coverage, mutations, matched sequences, bit score, identity, target type; D4).
-12. Next: the full run, and validation against PDBbind.
+12. ~~The full run~~ (done 2026-12-03, 1 h 46 min).
+13. Next: validation against PDBbind.
 
 ## Local development
 

@@ -429,7 +429,7 @@ extras, as with different samples.
 Implementation of D3 (`sequences/`, `bioactivity-linker link sequences` and
 `link targets`; the run book and the risks are in
 [`next-blast-matching.md`](next-blast-matching.md)). Verified on the 1/10
-sample on 2026-12-03; the full run is pending.
+sample and run on the full data on 2026-12-03.
 
 - **Cross-side only:** every structure sequence is compared with every activity
   sequence. Comparisons within a side are not run; entry linking does not need

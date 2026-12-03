@@ -319,9 +319,9 @@ GROUP BY 1, 2 ORDER BY copies DESC;
 
 *Added 2026-12-03, `linker_sample` (1/10 bucket sample plus the extras 3QRJ
 and CHEMBL1862), ChEMBL 37, after `link entries` with the best-link
-selection (D4). The full run on `linker` is pending: scaffold links shrink to
-about 1/100 in the sample, the stricter levels to 1/10, so the shares are
-indicative only. Cases 6 and 7 came out of this report.*
+selection (D4). Scaffold links shrink to about 1/100 in the sample, the
+stricter levels to 1/10, so the shares are indicative only; case 9 has the
+full data. Cases 6 and 7 came out of this report.*
 
 "Best" links: per ligand copy, the links at its most specific molecule link
 type to its rank-1 target(s), i.e. every activity on that target
@@ -443,3 +443,125 @@ JOIN derived.molecule_link_types t USING (molecule_link_type_id)
 GROUP BY t.molecule_link_type_id, t.name ORDER BY t.molecule_link_type_id;
 ```
 
+
+## 9. Link report: the full data
+
+*Added 2026-12-03, `linker` (PDB release 2026-11-26, ChEMBL 37), after the
+first full run (`next-blast-matching.md` §2b). Same definitions as case 8.*
+
+### At a glance
+
+| | All links | Best links |
+| --- | --- | --- |
+| Entry links | 2,794,696 | 742,573 |
+| Ligand copies | 69,589 | 69,589 |
+| PDB entries | 32,206 | 32,206 |
+| Distinct ligands (CCD codes) | 18,724 | 18,724 |
+| ChEMBL activities | 428,844 | 142,976 |
+| Activity targets | 4,685 | 2,651 |
+
+69,589 of 740,916 ligand copies (9.4 %) are linked, in 32,206 of 136,229 PDB
+entries (24 %); 428,844 of 10.8 million activity entries (4.0 %). The
+selection keeps a quarter of the links. 45,471 copies in 23,409 PDB entries
+have a best link more specific than a scaffold.
+
+### Molecule level
+
+| Type | All links | Best links | Copies whose best link has this type |
+| --- | --- | --- | --- |
+| identical | 377,243 | 218,874 | 25,806 (37 %) |
+| parent | 10,978 | 997 | 486 (1 %) |
+| set_subset | 190,898 | 108,854 | 17,747 (26 %) |
+| stereo_different | 30,032 | 6,003 | 1,432 (2 %) |
+| scaffold | 2,185,545 | 407,845 | 24,118 (35 %) |
+
+The main difference from the sample: scaffold-only copies rise from 9 % to
+35 %, because scaffold links grow with the square of the data (6.6 million
+molecule links against 31,000 for the other four types together).
+
+### Targets
+
+| Target type | All links | Best links |
+| --- | --- | --- |
+| SINGLE PROTEIN | 2,289,025 | 696,823 |
+| PROTEIN FAMILY | 224,702 | 5,468 |
+| PROTEIN COMPLEX GROUP | 114,702 | 26,898 |
+| PROTEIN COMPLEX | 98,036 | 11,351 |
+| PROTEIN-PROTEIN INTERACTION | 41,166 | 1,339 |
+| SELECTIVITY GROUP | 19,629 | 1 |
+| CHIMERIC PROTEIN | 6,145 | 13 |
+| PROTEIN NUCLEIC-ACID COMPLEX | 795 | 664 |
+| ORGANISM / UNCHECKED / other | 496 | 16 |
+
+805 copies have several tied best targets. Most frequent best targets, by
+ligand copies:
+
+| Target | Copies | PDB entries | Best links |
+| --- | --- | --- | --- |
+| SARS-CoV-2 replicase polyprotein 1ab | 2,126 | 1,448 | 66,382 |
+| Nitric oxide synthase 1 (human) | 1,216 | 440 | 2,767 |
+| GTPase KRas_variant3 | 1,041 | 510 | 40,254 |
+| NMDA receptor 1 (rat) | 990 | 107 | 1,373 |
+| Carbonic anhydrase 2 | 908 | 675 | 25,508 |
+| Dipeptidyl peptidase 4 | 879 | 111 | 3,112 |
+| Nitric oxide synthase 3 | 872 | 211 | 2,156 |
+
+### Sequence identity, binding site, activity data
+
+| | All links | Best links |
+| --- | --- | --- |
+| Identity 100 % | 38.2 % | 45.5 % |
+| Identity 99 – <100 % | 28.6 % | 31.9 % |
+| Identity 95 – <99 % | 21.6 % | 16.5 % |
+| Identity 90 – <95 % | 11.6 % | 6.1 % |
+| With a binding-site mutation | 13.3 % | 10.2 % |
+| `site_coverage` < 1 | 4.3 % | 2.7 % |
+| Several activity sequences matched | 1.7 % | 2.6 % |
+| Ligand of interest (RCSB) | 95.5 % | 92.6 % |
+| Covalent ligand | 9.9 % | 16.6 % |
+| With pChEMBL value | 43.4 % | 47.5 % |
+| Confidence score 9 | 63.3 % | 77.0 % |
+| Confidence score ≥ 8 | 81.9 % | 93.8 % |
+| Binding (B) / functional (F) assays | 88.9 % / 9.7 % | 88.0 % / 9.9 % |
+
+As on the sample, the selection raises the assay confidence without using
+it. 4,425 copies
+(6 %) keep a mutation in every best link. Best links per copy: 1 (21,401
+copies), 2–5 (27,679), 6–20 (12,583), 21–100 (6,738), more than 100 (1,188).
+
+Most frequent site mutations in best links: `A:K103R` 7,186 (HIV-1 RT,
+case 6), `A:D12C` 4,289 and `B:D12C` 2,016 (KRAS G12D structures whose best
+target is the G12C variant), `A:V166E`, `D:V318I`, `A:V12C`.
+
+### Findings
+
+- **Glycans link through the sugar allow-list.** NAG is the ligand with the
+  most best links (33,352 for 5,127 copies, all scaffold links to 211 ChEMBL
+  molecules), mainly on hemagglutinin, the NMDA receptor, DPP4, TLR7 and
+  neuraminidase. 6,121 of the 24,118 scaffold-only copies come from the two
+  allow-listed sugar rings, and 5,248 of them are flagged as RCSB ligands of
+  interest, so that flag does not remove them. The allow-list (D2) needs
+  another look: N-glycan sugars are not ligands in the sense of the assays.
+- **Nucleotides link to nucleotide analogues.** GDP (788 copies), GNP (566)
+  and ADP (505) reach their best target through the purine-riboside scaffold;
+  the scaffolds `c1ncc2ncn(C3CCCO3)c2n1` (3,103 copies) and the guanosine one
+  (2,355) come next after the sugar ring.
+- **Cofactors and steroids:** H4B again (579 copies via its pterin scaffold),
+  and the sterane scaffold (888 copies: cholesterol, CHS, and others).
+- Specific links behave as on the sample: identical drugs such as
+  acetazolamide (AZM), estradiol (EST), paclitaxel (TA1) and nevirapine (NVP)
+  have many best links, all to one ChEMBL molecule.
+- **3QRJ** is unchanged from case 1: both copies of 919 pick
+  `Tyrosine-protein kinase ABL1_variant8` (100 %, no site mutation); the
+  wild-type ABL1 target follows at rank 3 with `A:I315T`.
+
+**Look it up.** The queries of case 8 work unchanged on `linker`. Which
+scaffolds give the scaffold-only best links:
+
+```sql
+SELECT p.scaffold_smiles, count(DISTINCT d.structure_ligand_instance_id) AS copies
+FROM derived.entry_link_details d
+JOIN core.structure_molecule_parts p USING (structure_molecule_id)
+WHERE d.is_best_link AND d.molecule_link_type_id = 5 AND p.is_linkable
+GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
+```

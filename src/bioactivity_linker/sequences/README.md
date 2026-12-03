@@ -6,7 +6,7 @@ the run book and risk list in
 [`../../../docs/next-blast-matching.md`](../../../docs/next-blast-matching.md).
 
 **Status (2026-12-03): verified on the 1/10 sample** (BLAST+ 2.16.0, results
-in `next-blast-matching.md` §2a); the full run is pending. BLAST+ is an
+in `next-blast-matching.md` §2a), run on the full data the same day (§2b). BLAST+ is an
 external program and must be installed separately (`apt install ncbi-blast+`,
 bioconda, or a container).
 

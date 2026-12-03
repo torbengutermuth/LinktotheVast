@@ -1,8 +1,8 @@
 # BLAST matching: what is implemented, how to run it, what to watch out for
 
 Written on 2026-12-02 on a machine without the data; **run and verified on the
-1/10 sample on 2026-12-03** without code changes (§2a). The full run is still
-pending. It is the next step after molecule links: compare every structure
+1/10 sample on 2026-12-03** without code changes (§2a), then run on the full
+data the same day (§2b). It is the next step after molecule links: compare every structure
 sequence with every activity sequence, store the alignments, and link targets
 (decision D3). It also prepares the step after that, recording how a ligand's
 binding site differs between the PDB structure and the protein the activity was
@@ -169,6 +169,25 @@ Caching: a second `link sequences` searches no chunk; after
 `build structure` (new keys, derived tables emptied) `link sequences
 --reload-only` and `link targets` reproduce the same counts and the same
 checksum over all matches; `link targets --min-identity 95` relinks in 1 s.
+
+## 2b. Full run, 2026-12-03
+
+The whole pipeline on `linker` (PDB release 2026-11-26, ChEMBL 37, BLAST+
+2.16.0, 12 logical CPUs), without code changes. Log:
+`data/builds/full_run_2026-12-03.log`.
+
+| Step | Time | Result |
+| --- | --- | --- |
+| `build structure` | 2 min | 47,338 molecules, 89,240 sequences, 595,962 chains, 200,013 entries, 740,916 ligand copies |
+| `build activity` (10 workers) | 65 min (standardization 50 min) | 1.92 million molecules, 15,745 targets, 14,308 sequences, 10.8 million entries |
+| `link molecules` | 5 min (scaffold 292 s) | identical 11,918; parent 1,283; set_subset 12,723; stereo_different 5,134; scaffold 6.6 million |
+| `link sequences --threads 10` | 17 min (blastp 997 s, 44 chunks of ~23 s) | 86,436 × 14,299 sequences, 3.7 million hits (1.9 GB), 184,140 alignments, 167,950 pairs, 101,284 linked |
+| `link targets` | 6 s | 254,059 target links; 27,181 of 63,145 structure and 10,753 of 15,745 activity targets linked |
+| `link entries` | 16 min | 2.79 million entry links, 742,573 best links for 69,589 ligand copies (`cases.md` case 9) |
+
+Total 1 h 46 min. The activity build dominates (standardizing 1.9 million
+ChEMBL structures); BLAST took about half the time extrapolated from the
+sample. 3QRJ gives the same result as on the sample (§4a).
 
 ## 3. Checks to run before trusting the result
 
