@@ -222,11 +222,20 @@ mutation:
 
 - 6,108 (copy, endpoint) pairs; for **4,729 (77 %) ChEMBL has exactly
   PDBbind's value**. Both curated the same number from the same paper.
+  *Correction (2026-12-07):* this count used pChEMBL equality and no identity
+  filter. On the nM values, per complex, it is 81 % exact and 85 % within
+  reported precision. PDBbind's papers can be identified through the
+  reference entry's citation, which allows deduplication by paper. See
+  [`pdbbind-chembl-value-agreement-2026-12-07.md`](pdbbind-chembl-value-agreement-2026-12-07.md).
 - Against ChEMBL's median value per copy: median difference 0.0 log units,
   79 % within 0.3, 92 % within 1.
 
 For about half of PDBbind, then, the new activity is a duplicate of a ChEMBL
 activity. The two aren't merged: PDBbind has no document identifiers.
+(*2026-12-07:* it has them indirectly. The reference PDF names a PDB entry
+whose primary citation has a DOI or PubMed ID for 16,111 of 16,263 activities;
+2,243 complexes have the same measurement from the same paper in ChEMBL.
+[Follow-up](pdbbind-chembl-value-agreement-2026-12-07.md).)
 
 ## 5. Side effect on the best-link selection (resolved)
 
@@ -312,7 +321,9 @@ different.**
 - **Duplicates.** Where ChEMBL also has the complex, 77 % of the values are
   identical. Anything that counts measurements, averages per pair, or splits
   train/test must deduplicate PDBbind against ChEMBL, or the same number
-  counts twice.
+  counts twice. (Corrected 2026-12-07: 81 % exact on the nM values, and
+  deduplication by paper is possible;
+  [follow-up](pdbbind-chembl-value-agreement-2026-12-07.md).)
 - **One number per complex, without assay context.** No assay type,
   confidence, or document; 41 % are IC50. The high-quality filter can't check
   PDBbind like ChEMBL, so a PDBbind high-quality link is a weaker statement

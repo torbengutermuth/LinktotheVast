@@ -1,0 +1,146 @@
+# To do
+
+Found on 2026-12-07 while comparing PDBbind with ChEMBL
+([`docs/pdbbind-chembl-value-agreement-2026-12-07.md`](docs/pdbbind-chembl-value-agreement-2026-12-07.md),
+§5.4). Nothing here is fixed yet. Numbers are from the full run of 2026-12-03
+(PDB 2026-11-26, ChEMBL 37, PDBbind v2020.R1).
+
+## 1. ChEMBL's chiral flag: we read it differently from how ChEMBL uses it
+
+**Current treatment (D11, Accepted).**
+`molecules/representations.py::read_standardized` turns a ChEMBL molfile
+with chiral flag 0 into an AND group (`&1`, "racemic or relative"), and one
+with flag 1 into the absolute group (`a`). CCD molecules are always written
+as absolute. `identical` (D2) needs the same CXSMILES *and* the same standard
+InChI (`linking/molecule_links.py`), and the CXSMILES carries the stereo group.
+So a ChEMBL compound drawn with exactly the CCD's stereo, but with the flag
+off, is never `identical`. It becomes `set_subset`
+(`structure_in_activity`), because `&1` enumerates both enantiomers.
+
+**Why that is probably wrong for ChEMBL.**
+
+- Standard InChI ignores the flag (stereo is absolute), so these pairs
+  already have the same InChI (`same_inchi = true` on the link).
+- ChEMBL leaves the flag off for known single stereoisomers. In
+  `chembl_37.molecule_dictionary`, where `chirality` is curated (about 3,100
+  compounds with stereocentres):
+
+  | ChEMBL `chirality` | flag off (`&1`) | flag on (`a`) |
+  | --- | --- | --- |
+  | 1 = single stereoisomer | 1,611 | 1,386 |
+  | 0 = racemic | 64 | 46 |
+
+  Example: sitagliptin (CHEMBL1422, a single R enantiomer) is `&1`.
+  Overall, 367,792 of 539,309 ChEMBL compounds with stereocentres have the
+  flag off.
+- PDBbind and ChEMBL give the same value from the same paper for 1,168
+  PDBbind complexes whose cleanest ChEMBL link is such a `set_subset`, with
+  stereo fully drawn and the flag off. These are the same compound.
+
+**Size of the effect** (current links):
+
+| | links | CCD molecules | ChEMBL molecules |
+| --- | --- | --- | --- |
+| `set_subset`, `structure_in_activity`, `same_inchi` | 6,079 | 5,688 | 6,077 |
+| `set_subset`, `structure_in_activity`, not `same_inchi` | 5,917 | 4,365 | 5,361 |
+
+On entry links: 110,815 ChEMBL links on 14,186 ligand copies in 7,543 PDB
+entries are `set_subset` with `same_inchi`, against 80,083 without. The
+status report's `identical` count (13,841 PDB entries) is therefore too low.
+Best-link selection (D4 step 1) and every "identical only" filter treat these
+as second class. The high-quality definition (level ≤ 3) is not affected.
+
+**Options** (the decision belongs to the owner; record it in `docs/decisions.md`):
+
+- **A. Linking only (cheapest).** Treat `set_subset` with `same_inchi` as
+  `identical`, or as a new type between `identical` and `parent`, in
+  `linking/molecule_links.py`. Needs `link molecules` (≈ 6 min), then
+  `link entries` (≈ 18 min); no rebuild.
+- **B. Representation.** Read ChEMBL flag 0 as absolute when every
+  stereocentre is defined (as for CCD). That changes D11, needs
+  `build activity` (≈ 74 min) and all link steps, and loses the racemate
+  meaning for the few real racemates drawn with stereo (64 of 1,675 curated
+  ones with the flag off).
+- **C. Keep D11, document it.** Downstream code uses `same_inchi` to treat
+  these as identical where it matters.
+- **D. Use `molecule_dictionary.chirality`** where curated. That covers only
+  about 3,100 compounds, so not enough on its own; at most a tie-breaker.
+
+Either way, also check `set_subset` / `equal` (33 with `same_inchi`).
+
+## 2. Explicit imine hydrogen breaks `set_subset` / `stereo_different` (molecule linking bug)
+
+Case 13 in `docs/cases.md` (1U6Q, CCD `745`).
+
+**What happens.** CCD stereo SMILES can put a stereo-bearing hydrogen on an
+amidine or guanidine imine (`[H]/N=C(\N)…`). `clean_part` uses
+`Chem.RemoveHs`, which keeps hydrogens that define double-bond stereo. In
+`describe_part`, `smiles_without_stereo` is written from that molecule with
+`isomericSmiles=False`, which still writes the explicit atom: `[H]N=C(N)…`.
+ChEMBL's part gives `N=C(N)…`. The string join in `molecule_links.py`
+(`pa.smiles_without_stereo = ps.smiles_without_stereo`) fails, so the pair
+falls through to `scaffold`. The standard InChI also differs (the CCD's has
+a C=N stereo layer), so `identical` / `parent` fail as well.
+
+**Size.**
+
+- 919 of 47,338 structure molecules have such an imine hydrogen.
+- 367 `scaffold` molecule links connect molecules with the same InChIKey
+  connectivity block (297 CCD molecules; 322 of the links have an explicit
+  `[H]` in the CCD SMILES).
+- Among PDBbind complexes whose value ChEMBL reproduces from the same paper,
+  86 are affected.
+
+**Fix idea.**
+
+- Write `smiles_without_stereo` from a copy with stereo removed *and then*
+  explicit hydrogens removed (`Chem.RemoveStereochemistry`, then
+  `Chem.RemoveHs`).
+- Decide whether imine C=N stereo should count at all (amidines and
+  guanidines interconvert). If not, drop it before computing the stereo
+  CXSMILES, the stereoisomers (`stereoisomers()`), and possibly the InChI
+  input.
+- Add a unit test with CCD 745 against ChEMBL's
+  `N=C(N)c1ccc2cc(C3CC3c3ccccc3)ccc2c1`.
+- Then `build structure` (both sides if the activity side can have the same
+  pattern), and all link steps.
+
+**Check after the fix:**
+
+```sql
+SELECT count(*) FROM derived.molecule_links ml
+JOIN core.structure_molecules sm USING (structure_molecule_id)
+JOIN core.activity_molecules am USING (activity_molecule_id)
+WHERE ml.molecule_link_type_id = 5 AND left(sm.inchikey, 14) = left(am.inchikey, 14);
+-- 367 now; should drop to near 0
+```
+
+## 3. Smaller pipeline issues seen in the same analysis
+
+- **Target links lost on coverage.** 18 same-paper complexes have a best BLAST
+  hit with ≥ 90 % identity but < 70 % coverage of the shorter sequence (D3),
+  so ChEMBL's target doesn't link. The cause is not yet checked: constructs
+  with deletions split into several HSPs? Look at `sequence_matches.n_hsps`
+  and whether merged HSP coverage would pass. Rows: `values_agree_weak_link.csv`
+  with `weak_reasons` containing "target not linked" and
+  `best_hit_identity >= 90`.
+- **PDBbind is not deduplicated against ChEMBL, and has no document.**
+  PDBbind's reference (`<pdb>.pdf`) names a PDB entry whose primary citation
+  (`pdb_staging.entries.doi`, `pubmed_id`) gives the paper for 16,111 of
+  16,263 activities; 6,018 are ChEMBL documents. 2,243 complexes have exactly
+  the same measurement in ChEMBL from the same paper. Options:
+  - fill a document for PDBbind rows in `core.activity_documents` (or a
+    `reference_pdb_id` / DOI column);
+  - mark the duplicates (paper + molecule + endpoint + value).
+
+  Changes D17; decide first.
+- **Compare values on `standard_value`, never on `pchembl_value`.** ChEMBL's
+  stored pChEMBL is 0.01 off the correctly rounded value for 96,389 of 3.5
+  million activities (2.7 %). Our PDBbind pChEMBL is correctly rounded. This
+  matters for any deduplication.
+- **PDBbind's own flags are unused.** PDBbind's note (stored as
+  `activity_comment`) marks `[Different protein in assay`,
+  `[Different ligand in assay`, `[Covalent complex`, `[Incomplete ligand`,
+  `[Nonstandard assay`. The high-quality filter doesn't look at them. 43 of
+  the PDBbind assignments in §5.4 are flagged this way; flagged rows could be
+  excluded from high quality, or exposed as a column.

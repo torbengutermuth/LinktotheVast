@@ -87,6 +87,9 @@ docs alongside code):
   with numbers and lookup queries; **append every new case discussed**
 - `docs/pdbbind-integration-report-2026-12-03.md`: what PDBbind (D17) adds,
   validation against PDBbind (D9), and the best-link side effect
+- `docs/pdbbind-chembl-value-agreement-2026-12-07.md`: PDBbind vs ChEMBL
+  values on the same complexes, same-paper matching via the reference entry's
+  citation, and agreeing values behind weak links
 - `docs/status-report-2026-12-03.md`: state after the first full run, dataset
   overview, comparison with ActivityFinder and BioChemGraph, issues found
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for

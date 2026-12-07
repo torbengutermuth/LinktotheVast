@@ -637,3 +637,75 @@ FROM derived.entry_link_details
 WHERE pdb_id IN ('1BL6', '1IEP') AND target_rank IS NOT NULL
 GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ORDER BY 1, target_rank;
 ```
+
+## 12. PDBbind and ChEMBL from the same paper: disagreements and weak links
+
+Follow-up of 2026-12-07
+([`pdbbind-chembl-value-agreement-2026-12-07.md`](pdbbind-chembl-value-agreement-2026-12-07.md)).
+PDBbind's reference `<pdb>.pdf` names a PDB entry, and that entry's primary
+citation (DOI, PubMed ID) finds the ChEMBL document. So PDBbind and ChEMBL
+values can be compared within the same paper.
+
+**Same paper, different number** (138 complexes):
+
+- **4R4T / 4R4O** (RPA70N): PDBbind Kd = 0.55 / 1.5 µM (note
+  "0.55 ± 0.1 µM"), ChEMBL 0.55 / 1.5 nM: a unit error in ChEMBL.
+- **3FL9** (DHFR): PDBbind IC50 = 77.2 mM, ChEMBL 77 µM, probably PDBbind's
+  unit.
+- **4NIE** (RORγt): PDBbind IC50 = 20 nM; ChEMBL has IC50 > 25 µM and
+  EC50 = 20 nM, so PDBbind took the EC50 as IC50.
+- **1KWR** (CA II): ChEMBL recorded "Log IC50 = 6.61" and standardized it
+  to 4·10¹⁵ nM.
+
+**Same value, weak or missing link** (4,030 complexes):
+
+- **3VQU**: ChEMBL's assay is Mps1 (TTK), but its target is RPS27 (gene alias
+  *MPS-1*). The chain links to TTK at 100 %, and not at all to RPS27, so the
+  same measurement (IC50 = 37 nM) doesn't link.
+- **1M2Q**: maize CK2α in the crystal and in ChEMBL's assay description, but
+  ChEMBL's target is human CK2α (78 % identity), so no link.
+- **4OLH**: the assay measures GK–GKRP binding and is assigned to glucokinase;
+  the crystal is GKRP.
+- **6DVL**: zebrafish HDAC6 crystal against a human HDAC6 assay (no hit
+  ≥ 70 %).
+
+**Look it up** (any of these; the working tables of the analysis script are
+dropped, so this goes to the core tables):
+
+```sql
+SELECT p.pdbbind_pdb_id, a.reference, en.doi, en.pubmed_id, d.chembl_id AS chembl_doc
+FROM core.activity_entries p
+JOIN pdbbind_staging.affinities a ON a.pdb_id = p.pdbbind_pdb_id AND a.skip_reason IS NULL
+JOIN pdb_staging.entries en ON en.entry_id = upper(regexp_replace(a.reference, '\.pdf$', ''))
+LEFT JOIN core.activity_documents d ON lower(d.doi) = lower(en.doi)
+WHERE p.source = 'pdbbind' AND p.pdbbind_pdb_id IN ('3VQU', '1M2Q', '4R4T', '4NIE');
+```
+
+## 13. 1U6Q: explicit imine hydrogen hides a stereo match (molecule linking)
+
+Found 2026-12-07 while attributing PDBbind/ChEMBL differences
+([`pdbbind-chembl-value-agreement-2026-12-07.md`](pdbbind-chembl-value-agreement-2026-12-07.md) §5.4).
+CCD **745** (1U6Q, an amidine) and ChEMBL's compound have the same InChI
+connectivity (`NQRIWXVAIWPBEM`), and PDBbind and ChEMBL give it the same value
+from the same paper. Yet the molecules link only as `scaffold`. The CCD stereo
+SMILES has a stereo-bearing hydrogen on the imine (`[H]/N=C(\N)…`), and
+`smiles_without_stereo` keeps it as `[H]N=C(N)…`, whereas ChEMBL's is
+`N=C(N)…`. The `set_subset` / `stereo_different` comparison works on that
+string and fails.
+
+- 919 CCD molecules carry such an imine hydrogen; 367 scaffold links connect
+  molecules with identical connectivity (297 CCD molecules, 322 of the links
+  with an explicit `[H]`).
+- Among PDBbind complexes whose value ChEMBL reproduces from the same paper,
+  86 are affected.
+- Likely fix (not applied): remove explicit hydrogens after stripping stereo in
+  `molecules/representations.py`. That needs `build structure` and a relink.
+
+**Look it up.**
+
+```sql
+SELECT p.smiles_without_stereo, p.inchikey
+FROM core.structure_molecule_sources s
+JOIN core.structure_molecule_parts p USING (structure_molecule_id)
+WHERE s.comp_id = '745';
+```
