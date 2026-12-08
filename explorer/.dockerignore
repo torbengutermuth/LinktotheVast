@@ -1,0 +1,11 @@
+# Only the app, its lock file and manage_users.py go into the image (deploy/Dockerfile).
+.venv
+**/__pycache__
+*.py[cod]
+.ruff_cache
+.pytest_cache
+users.json
+users.json.tmp
+deploy/.env
+deploy/dumps
+tests

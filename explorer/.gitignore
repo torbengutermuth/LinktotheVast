@@ -1,0 +1,4 @@
+users.json
+users.json.tmp
+deploy/.env
+deploy/dumps/

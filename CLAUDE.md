@@ -70,6 +70,12 @@ docker compose build app                 # CLI image (Dockerfile), profile "cli"
 docker compose run --rm app <command>    # e.g. status, load pdb; DB host is "postgres"
 uv run alembic upgrade head              # migrations for schemas core, derived
 uv run alembic revision --autogenerate -m "..."
+
+cd explorer && uv run streamlit run app.py   # read-only data browser (own uv project, explorer/README.md)
+# Public explorer (EXPLORER_MODE=public): anonymous visitors read PDBbind-free views in
+# pub_core/pub_derived (explorer/deploy/sql/linker_access.sql). Where those exist, a migration
+# that drops or retypes a viewed column fails: DROP SCHEMA pub_core, pub_derived CASCADE first,
+# rerun the file afterwards (also after load pdb|bindingdb|pdbbind, which drop staging grants).
 ```
 
 All code is formatted with `ruff format`. Run it (and `ruff check`) before

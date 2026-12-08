@@ -1,0 +1,491 @@
+"""Shared helpers: read-only database access, molecule drawing, tables with drawn molecules.
+
+The explorer never writes: every session is opened with
+``default_transaction_read_only=on`` and a statement timeout, so a typo in the
+SQL tab cannot change or lock the data. Connection details come from the
+repository's ``.env`` (``DATABASE_URL``), the same file the CLI reads.
+
+With ``EXPLORER_MODE=public`` the explorer is meant for anyone on the web, and PDBbind
+(which may not be redistributed) is shown only after a login (``auth.py``). Each session
+then has a *tier*: anonymous sessions connect as ``explorer_public``
+(``EXPLORER_PUBLIC_DATABASE_URL``), which can read only the PDBbind-free views in
+``pub_core`` / ``pub_derived`` (``deploy/sql/linker_access.sql``), and their SQL is
+rewritten from ``core.`` / ``derived.`` to those schemas. Logged-in sessions connect as
+``explorer_licensed`` (``EXPLORER_LICENSED_DATABASE_URL``). The tier is part of every
+cache key, so a cached licensed result is never served to an anonymous session. The
+database, not the rewrite, is what keeps PDBbind out: a query the rewrite misses fails.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import time
+from functools import lru_cache
+from pathlib import Path
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+from dotenv import dotenv_values
+from rdkit import Chem, RDLogger
+from rdkit.Chem.Draw import rdMolDraw2D
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL, Engine, make_url
+
+RDLogger.DisableLog("rdApp.*")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+STATEMENT_TIMEOUT_MS = 300_000
+CACHE_TTL = 6 * 3600
+
+#: Viridis at eleven evenly spaced stops; every colour in the explorer comes from it.
+VIRIDIS = [
+    "#440154", "#482475", "#414487", "#355f8d", "#2a788e", "#21918c",
+    "#22a884", "#44bf70", "#7ad151", "#bddf26", "#fde725",
+]  # fmt: skip
+
+
+def viridis(t: float) -> str:
+    """Viridis at ``t`` in [0, 1], interpolated between the stops."""
+    t = min(max(t, 0.0), 1.0) * (len(VIRIDIS) - 1)
+    i = min(int(t), len(VIRIDIS) - 2)
+    f = t - i
+    lo, hi = VIRIDIS[i], VIRIDIS[i + 1]
+    rgb = [round(int(lo[k : k + 2], 16) * (1 - f) + int(hi[k : k + 2], 16) * f) for k in (1, 3, 5)]
+    return "#" + "".join(f"{c:02x}" for c in rgb)
+
+
+def is_dark() -> bool:
+    theme = getattr(st.context, "theme", None)
+    return getattr(theme, "type", None) == "dark"
+
+
+def palette_color(position: float) -> str:
+    """A chart colour: ``position`` in [0, 1] along the part of viridis that reads on the
+    current background (no pale yellow on white, no dark purple on black)."""
+    lo, hi = (0.3, 1.0) if is_dark() else (0.0, 0.8)
+    return viridis(lo + position * (hi - lo))
+
+
+#: Fixed positions, so an entity keeps its colour on every chart.
+SOURCE_POSITIONS = {"chembl": 0.0, "bindingdb": 0.5, "pdbbind": 1.0}
+SIDE_POSITIONS = {"activity": 0.15, "structure": 0.8}
+MAIN = 0.4  # single-series charts
+
+
+def source_colors() -> dict[str, str]:
+    return {k: palette_color(v) for k, v in SOURCE_POSITIONS.items()}
+
+
+def side_colors() -> dict[str, str]:
+    return {k: palette_color(v) for k, v in SIDE_POSITIONS.items()}
+
+
+LINK_TYPES = ["identical", "parent", "set_subset", "stereo_different", "scaffold"]
+
+
+# --------------------------------------------------------------------------- database
+
+
+@lru_cache(maxsize=1)
+def _env() -> dict[str, str | None]:
+    """Settings: the environment over the repository's ``.env`` (read once per process)."""
+    return {**dotenv_values(REPO_ROOT / ".env"), **os.environ}
+
+
+def public_mode() -> bool:
+    return (_env().get("EXPLORER_MODE") or "local").strip().lower() == "public"
+
+
+def tier() -> str:
+    """``local`` (own machine, everything), ``licensed`` (logged in) or ``public``."""
+    if not public_mode():
+        return "local"
+    return "licensed" if st.session_state.get("auth_user") else "public"
+
+
+def licensed() -> bool:
+    """Whether this session may see PDBbind data (and run free SQL)."""
+    return tier() != "public"
+
+
+_URL_VARIABLES = {
+    "local": "DATABASE_URL",
+    "licensed": "EXPLORER_LICENSED_DATABASE_URL",
+    "public": "EXPLORER_PUBLIC_DATABASE_URL",
+}
+
+
+def _base_url(tier: str) -> URL:
+    name = _URL_VARIABLES[tier]
+    url = _env().get(name)
+    if not url:
+        st.error(f"{name} is not set (looked in the environment and {REPO_ROOT / '.env'}).")
+        st.stop()
+    url = make_url(url)
+    if url.drivername in ("postgresql", "postgres"):
+        url = url.set(drivername="postgresql+psycopg")
+    return url
+
+
+def _timeout_ms(tier: str) -> int:
+    default = 120_000 if tier == "public" else STATEMENT_TIMEOUT_MS
+    return int(_env().get("EXPLORER_STATEMENT_TIMEOUT_MS") or default)
+
+
+@st.cache_resource
+def engine(database: str, tier: str = "local") -> Engine:
+    """A read-only engine for one database, connected as the role of ``tier``."""
+    options = f"-c default_transaction_read_only=on -c statement_timeout={_timeout_ms(tier)}"
+    return create_engine(
+        _base_url(tier).set(database=database),
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        connect_args={"options": options, "application_name": f"linktothevast-explorer-{tier}"},
+    )
+
+
+_PUBLIC_SCHEMAS = re.compile(r"\b(core|derived)\.")
+
+
+def public_sql(sql: str) -> str:
+    """``core.x`` / ``derived.x`` -> ``pub_core.x`` / ``pub_derived.x`` (the PDBbind-free views)."""
+    return _PUBLIC_SCHEMAS.sub(r"pub_\1.", sql)
+
+
+def _run(
+    tier: str, database: str, sql: str, params: dict | None = None, max_rows: int | None = None
+) -> pd.DataFrame:
+    if tier == "public":
+        sql = public_sql(sql)
+    with engine(database, tier).connect() as conn:
+        result = conn.execute(text(sql), params or {})
+        if not result.returns_rows:
+            return pd.DataFrame()
+        rows = result.fetchmany(max_rows) if max_rows else result.fetchall()
+        return pd.DataFrame(rows, columns=list(result.keys()))
+
+
+def run(database: str, sql: str, params: dict | None = None, max_rows: int | None = None):
+    """Run SQL without caching and return a DataFrame (at most ``max_rows`` rows)."""
+    return _run(tier(), database, sql, params, max_rows)
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def _query(tier: str, database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
+    return _run(tier, database, sql, params)
+
+
+def query(database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
+    """Cached :func:`run`, for statistics and lookups that don't change between builds.
+    Cached per tier: an anonymous session never gets a result computed for a logged-in one."""
+    return _query(tier(), database, sql, params)
+
+
+def scalar(database: str, sql: str, params: dict | None = None):
+    df = query(database, sql, params)
+    return None if df.empty else df.iat[0, 0]
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def _databases(tier: str) -> list[str]:
+    configured = _env().get("EXPLORER_DATABASES")
+    if configured:  # public servers list theirs explicitly
+        return [d.strip() for d in configured.split(",") if d.strip()]
+    df = _run(
+        tier,
+        "postgres",
+        "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' "
+        "AND has_database_privilege(datname, 'CONNECT') ORDER BY datname",
+    )
+    return df["datname"].tolist()
+
+
+def databases() -> list[str]:
+    return _databases(tier())
+
+
+def linker_databases() -> list[str]:
+    names = [d for d in databases() if not d.startswith("chembl_") and "test" not in d]
+    return sorted(names, key=lambda d: (d != "linker", d))
+
+
+def chembl_databases() -> list[str]:
+    names = [d for d in databases() if re.fullmatch(r"chembl_\d+", d)]
+    return sorted(names, key=lambda d: -int(d.split("_")[1]))
+
+
+@st.cache_resource
+def _lockout():
+    from auth import Lockout
+
+    return Lockout()
+
+
+def _login_box() -> None:
+    from auth import check_login
+
+    user = st.session_state.get("auth_user")
+    if user:
+        st.sidebar.caption(f"Logged in as **{user}**; PDBbind data are shown.")
+        if st.sidebar.button("Log out", key="auth_logout"):
+            del st.session_state["auth_user"]
+            st.rerun()
+        return
+    with st.sidebar.expander("Log in to see PDBbind data"):
+        with st.form("auth_form", clear_on_submit=True, border=False):
+            name = st.text_input("User", key="auth_name")
+            password = st.text_input("Password", type="password", key="auth_password")
+            submitted = st.form_submit_button("Log in", key="auth_submit")
+        if submitted and name and password:
+            outcome = check_login(name, password, _lockout())
+            if outcome == "ok":
+                st.session_state["auth_user"] = name.strip().lower()
+                st.rerun()
+            elif outcome == "locked":
+                st.error("Too many failed attempts; try again in 15 minutes.")
+            else:
+                time.sleep(1)
+                st.error("Wrong user or password.")
+        st.caption(
+            "PDBbind may not be redistributed, so its affinities and links are shown only "
+            "to registered users. Everything else is open."
+        )
+
+
+def sidebar() -> tuple[str, str | None]:
+    """Database pickers shared by all pages; returns (linker database, ChEMBL database)."""
+    if public_mode():
+        _login_box()
+    linkers = linker_databases()
+    chembls = chembl_databases()
+    db = st.sidebar.selectbox("Linker database", linkers, key="linker_db")
+    chembl = st.sidebar.selectbox("ChEMBL database", chembls, key="chembl_db") if chembls else None
+    st.sidebar.caption("Read-only connections. Statistics are cached for 6 hours.")
+    if licensed() and st.sidebar.button("Clear cache"):
+        st.cache_data.clear()
+        draw_svg.cache_clear()
+    return db, chembl
+
+
+def pdbbind_hidden_note(what: str = "PDBbind data") -> None:
+    """Tell anonymous visitors of a public explorer that something is left out."""
+    if not licensed():
+        st.caption(f"{what} are hidden: log in (sidebar) to see them.")
+
+
+# --------------------------------------------------------------------------- molecules
+
+
+def parse_molecule(representation: str):
+    representation = representation.strip()
+    if "\n" in representation:  # molfile
+        mol = Chem.MolFromMolBlock(representation, sanitize=True)
+        return mol or Chem.MolFromMolBlock(representation, sanitize=False)
+    if representation.startswith("InChI="):
+        return Chem.MolFromInchi(representation)
+    mol = Chem.MolFromSmiles(representation)
+    if mol is None:
+        params = Chem.SmilesParserParams()
+        params.sanitize = False
+        mol = Chem.MolFromSmiles(representation, params)
+        if mol is not None:
+            mol.UpdatePropertyCache(strict=False)
+    return mol
+
+
+@lru_cache(maxsize=50_000)
+def draw_svg(representation: str | None, width: int = 260, height: int = 180) -> str | None:
+    """SVG drawing of a SMILES/CXSMILES, molfile, or InChI; None if it can't be parsed."""
+    if not representation or not isinstance(representation, str):
+        return None
+    try:
+        mol = parse_molecule(representation)
+        if mol is None:
+            return None
+        drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
+        opts = drawer.drawOptions()
+        opts.addStereoAnnotation = True
+        opts.clearBackground = True
+        opts.padding = 0.08
+        rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol, kekulize=False)
+        drawer.FinishDrawing()
+        return drawer.GetDrawingText()
+    except Exception:  # noqa: BLE001 - a bad structure should not break the page
+        return None
+
+
+def data_uri(representation: str | None, width: int = 260, height: int = 180) -> str | None:
+    svg = draw_svg(representation, width, height)
+    if svg is None:
+        return None
+    return svg_uri(svg)
+
+
+def show_molecule(representation: str | None, width: int = 360, height: int = 260, caption=None):
+    svg = draw_svg(representation, width, height)
+    if svg is None:
+        st.caption("(no drawing)")
+    else:
+        st.image(data_uri(representation, width, height), caption=caption)
+
+
+def detect_molecule(t: str) -> str:
+    """Guess what kind of molecule identifier ``t`` is (the search modes of the pages)."""
+    if re.fullmatch(r"(?i)CHEMBL\d+", t):
+        return "ChEMBL ID"
+    if re.fullmatch(r"[A-Z]{14}-[A-Z]{10}-[A-Z]", t):
+        return "InChIKey"
+    if re.fullmatch(r"(?i)(BDBM)?\d+", t):
+        return "BindingDB monomer ID"
+    if re.fullmatch(r"[A-Za-z0-9]{1,5}", t) and t.upper() == t:
+        return "CCD code"
+    if re.search(r"[=#()\[\]@/\\]|^[BCNOSPFI][a-z]?[0-9cnos(=]", t):
+        return "SMILES"
+    return "Name (ChEMBL)"
+
+
+def svg_uri(svg: str) -> str:
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+def molecule_columns(df: pd.DataFrame) -> list[str]:
+    """Columns that hold a molecule: SMILES and molfiles, InChI only when nothing else is there."""
+    cols = [c for c in df.columns if "smiles" in c.lower() or "molfile" in c.lower()]
+    if not cols:
+        cols = [c for c in df.columns if c.lower() in ("inchi", "standard_inchi")]
+    return [c for c in cols if df[c].dtype == object or pd.api.types.is_string_dtype(df[c])]
+
+
+def show_table(
+    df: pd.DataFrame,
+    *,
+    draw: bool = True,
+    key: str | None = None,
+    select: bool = False,
+    height: int | str = "auto",
+    max_drawn: int = 500,
+    column_config: dict | None = None,
+):
+    """A dataframe in which molecule columns are drawn; returns the selection when ``select``."""
+    config = dict(column_config or {})
+    shown = df.copy()
+    mol_cols = molecule_columns(shown) if draw and len(shown) <= max_drawn else []
+    for col in mol_cols:
+        image_col = f"{col} ⌬"
+        shown.insert(shown.columns.get_loc(col), image_col, shown[col].map(data_uri))
+        config[image_col] = st.column_config.ImageColumn(col, width="large")
+    if draw and len(shown) > max_drawn and molecule_columns(shown):
+        st.caption(f"Molecules are drawn for at most {max_drawn} rows.")
+    if mol_cols and height == "auto":
+        height = min(40 + 160 * len(shown), 820)
+    kwargs = dict(
+        hide_index=True,
+        column_config=config,
+        row_height=160 if mol_cols else None,
+        height=height,
+        key=key,
+    )
+    if select:
+        return st.dataframe(shown, on_select="rerun", selection_mode="single-row", **kwargs)
+    st.dataframe(shown, **kwargs)
+    return None
+
+
+def selected_row(event, df: pd.DataFrame) -> pd.Series | None:
+    rows = event.selection.rows if event is not None else []
+    return df.iloc[rows[0]] if rows else None
+
+
+# --------------------------------------------------------------------------- charts
+
+
+def fmt(n) -> str:
+    return "–" if n is None or pd.isna(n) else f"{int(n):,}"
+
+
+def metric(container, label: str, n, help: str | None = None) -> None:
+    """A bordered stat tile; ten million and more shortened to fit (exact value in the tooltip)."""
+    short = fmt(n) if n is None or pd.isna(n) or n < 10_000_000 else f"{n / 1e6:,.2f} M"
+    tip = f"{fmt(n)}" + (f" · {help}" if help else "")
+    container.metric(label, short, help=tip, border=True)
+
+
+def _color(color: str, colors: dict | None, df: pd.DataFrame, orient: str = "top") -> alt.Color:
+    domain = [d for d in colors if d in set(df[color])] if colors else sorted(df[color].unique())
+    rng = [colors[d] for d in domain] if colors else alt.Undefined
+    legend = alt.Legend(orient=orient, title=None, padding=4)
+    return alt.Color(f"{color}:N", scale=alt.Scale(domain=domain, range=rng), legend=legend)
+
+
+def bar_chart(
+    df: pd.DataFrame,
+    category: str,
+    value: str = "n",
+    color: str | None = None,
+    colors: dict | None = None,
+    horizontal: bool = True,
+    sort=None,
+    title: str | None = None,
+    log: bool = False,
+):
+    """Counts per category; ``color`` names a column split into fixed-colour stacks."""
+    df = df.assign(**{value: pd.to_numeric(df[value])})
+    order = sort if sort is not None else ("-x" if horizontal else "-y")
+    cat_enc = (alt.Y if horizontal else alt.X)(
+        f"{category}:N", sort=order, title=None, axis=alt.Axis(labelAngle=0, labelLimit=180)
+    )
+    val_enc = (alt.X if horizontal else alt.Y)(
+        f"sum({value}):Q", title=None, scale=alt.Scale(type="log") if log else alt.Undefined
+    )
+    tooltip = [alt.Tooltip(category), alt.Tooltip(f"sum({value}):Q", title="count", format=",")]
+    enc = {"y": cat_enc, "x": val_enc} if horizontal else {"x": cat_enc, "y": val_enc}
+    if color:
+        # Inside the plot, in the corner the bars leave empty (largest bars first).
+        corner = "bottom-right" if horizontal else "top-right"
+        enc["color"] = _color(color, colors, df, corner)
+        tooltip.insert(1, alt.Tooltip(color))
+        mark = alt.Chart(df, title=title).mark_bar(cornerRadiusEnd=4)
+    else:
+        mark = alt.Chart(df, title=title).mark_bar(cornerRadiusEnd=4, color=palette_color(MAIN))
+    n_cats = df[category].nunique()
+    # Streamlit sizes the whole chart (title, axes, legend), so add room for them.
+    height = (30 * n_cats if horizontal else 220) + 80
+    st.altair_chart(mark.encode(**enc, tooltip=tooltip), width="stretch", height=height)
+
+
+def histogram(
+    df: pd.DataFrame,
+    x_title: str,
+    width: float,
+    color: str | None = None,
+    colors: dict | None = None,
+    title: str | None = None,
+    bar_color: str | None = None,
+):
+    """Pre-binned histogram: ``df`` has columns ``bin`` (left edge) and ``n``."""
+    df = df.assign(bin=pd.to_numeric(df["bin"]).astype(float), n=pd.to_numeric(df["n"]))
+    df["bin_end"] = df["bin"] + width
+    tooltip = [
+        alt.Tooltip("bin:Q", title="from", format=",.4~f"),
+        alt.Tooltip("bin_end:Q", title="to", format=",.4~f"),
+        alt.Tooltip("n:Q", title="count", format=","),
+    ]
+    enc = dict(
+        x=alt.X("bin:Q", bin="binned", title=x_title),
+        x2="bin_end:Q",
+        y=alt.Y("n:Q", title="count", stack="zero"),
+        tooltip=tooltip,
+    )
+    if color:
+        enc["color"] = _color(color, colors, df)
+        tooltip.insert(0, alt.Tooltip(color))
+        mark = alt.Chart(df, title=title).mark_bar(binSpacing=1)
+    else:
+        mark = alt.Chart(df, title=title).mark_bar(
+            binSpacing=1, color=bar_color or palette_color(MAIN)
+        )
+    st.altair_chart(mark.encode(**enc), width="stretch", height=330 if color else 300)

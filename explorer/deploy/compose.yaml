@@ -1,0 +1,79 @@
+# The public explorer on a server: PostgreSQL with the restored databases, the explorer, and
+# Caddy for HTTPS. Only Caddy is reachable from outside (ports 80/443). Run from explorer/deploy/
+# with deploy/.env filled in (.env.example); the steps are in explorer/README.md, "Public server".
+#
+#   docker compose up -d --build
+#   docker compose run --rm explorer python deploy/manage_users.py add NAME
+name: linktothevast-explorer
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: linker
+      POSTGRES_USER: linker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    shm_size: 1g
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-6GB}
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=1GB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_connections=200
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      # Dumps from export_databases.sh, for restore_databases.sh (pg_restore -j needs a file).
+      - ./dumps:/dumps:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U linker -d linker"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  explorer:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: linktothevast-explorer:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      EXPLORER_MODE: public
+      EXPLORER_PUBLIC_DATABASE_URL: postgresql+psycopg://explorer_public:${EXPLORER_PUBLIC_PASSWORD:?}@postgres:5432/linker
+      EXPLORER_LICENSED_DATABASE_URL: postgresql+psycopg://explorer_licensed:${EXPLORER_LICENSED_PASSWORD:?}@postgres:5432/linker
+      EXPLORER_DATABASES: ${EXPLORER_DATABASES:-linker,chembl_37}
+      EXPLORER_USERS_FILE: /state/users.json
+    volumes:
+      - explorer_state:/state
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [explorer]
+    environment:
+      EXPLORER_DOMAIN: ${EXPLORER_DOMAIN:?set EXPLORER_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  explorer_state:
+  caddy_data:
+  caddy_config:

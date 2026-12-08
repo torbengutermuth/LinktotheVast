@@ -384,6 +384,7 @@ docker compose run --rm --entrypoint alembic app upgrade head
 .
 ├── docs/                         Architecture, data model, decisions
 ├── compose.yaml                  PostgreSQL server (Docker)
+├── explorer/                     Read-only Streamlit browser for the databases (own uv project)
 ├── alembic.ini, migrations/      Alembic migrations for schemas core and derived
 ├── src/linktothevast/
 │   ├── cli.py                    Command-line interface

@@ -1,0 +1,13 @@
+# HTTPS in front of the explorer. Caddy gets and renews the certificate for EXPLORER_DOMAIN
+# (its DNS must point at this server, ports 80 and 443 open) and passes Streamlit's
+# WebSocket through without extra settings.
+{$EXPLORER_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy explorer:8501
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
