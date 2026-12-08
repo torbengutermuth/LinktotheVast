@@ -203,3 +203,33 @@ def test_pdbbind_download_and_status(tmp_path, fixtures_dir):
         app, ["download", "pdbbind", "--data-dir", str(tmp_path), "--from", str(tmp_path / "x")]
     )
     assert result.exit_code == 1 and "does not exist" in result.output
+
+
+def test_bindingdb_download_from_file_and_status(tmp_path, fixtures_dir):
+    """`download bindingdb --from` registers a hand-downloaded archive; `status` lists it."""
+    import zipfile
+
+    source = tmp_path / "BindingDB_All_202612_tsv.zip"
+    with zipfile.ZipFile(source, "w") as z:
+        z.write(fixtures_dir / "bindingdb" / "BindingDB_excerpt.tsv", "BindingDB_All.tsv")
+    data = tmp_path / "data"
+    result = runner.invoke(
+        app, ["download", "bindingdb", "--data-dir", str(data), "--from", str(source)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "BindingDB 202612 downloaded" in result.output
+    result = runner.invoke(app, ["status", "--data-dir", str(data)])
+    assert "bindingdb 202612: complete" in result.output
+
+    result = runner.invoke(
+        app, ["download", "bindingdb", "--data-dir", str(data), "--from", str(tmp_path / "x.zip")]
+    )
+    assert result.exit_code == 1 and "BindingDB_All_<YYYYMM>_tsv.zip" in result.output
+
+
+def test_load_bindingdb_without_a_download(tmp_path):
+    result = runner.invoke(
+        app,
+        ["load", "bindingdb", "--data-dir", str(tmp_path), "--database-url", "postgresql://x/y"],
+    )
+    assert result.exit_code == 1 and "download bindingdb" in result.output

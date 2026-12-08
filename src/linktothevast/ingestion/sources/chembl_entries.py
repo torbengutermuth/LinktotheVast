@@ -36,7 +36,10 @@ PDBbind (decision D17), if ``pdbbind_staging`` is loaded, is the second source
 of the same build: its targets join ChEMBL's in ``tmp_targets``, its ligands
 are standardized in the same pass, and its rows are filled after ChEMBL's in
 the same transaction (:mod:`linktothevast.ingestion.sources.pdbbind.entries`).
-Every activity-side row has a ``source``; molecules are deduplicated per source.
+BindingDB (D18), if ``bindingdb_staging`` is loaded, is the third, in the same
+way and numbered after PDBbind
+(:mod:`linktothevast.ingestion.sources.bindingdb.entries`). Every
+activity-side row has a ``source``; molecules are deduplicated per source.
 """
 
 from __future__ import annotations
@@ -69,6 +72,7 @@ from linktothevast.ingestion.entries import (
     table_counts,
     transfer,
 )
+from linktothevast.ingestion.sources.bindingdb import entries as bindingdb
 from linktothevast.ingestion.sources.pdbbind import entries as pdbbind
 from linktothevast.molecules.representations import DEFAULT_MAX_TAUTOMERS
 from linktothevast.molecules.standardize import MOLFILE
@@ -484,6 +488,8 @@ FILL = [
     "ANALYZE tmp_kept",
     pdbbind.KEPT,
     "ANALYZE tmp_pdbbind_kept",
+    bindingdb.KEPT,
+    "ANALYZE tmp_bindingdb_kept",
     f"""
     INSERT INTO {C}.activity_targets
         (activity_target_id, source, chembl_tid, chembl_id, chembl_variant_id, mutation, name,
@@ -497,6 +503,8 @@ FILL = [
         SELECT activity_target_id FROM tmp_kept
         UNION
         SELECT activity_target_id FROM tmp_pdbbind_kept
+        UNION
+        SELECT activity_target_id FROM tmp_bindingdb_kept
     )
     """,
     f"""
@@ -585,6 +593,8 @@ FILL = [
     """,
     # PDBbind's molecule sources, entries, and details, numbered after ChEMBL's (D17).
     *pdbbind.FILL,
+    # BindingDB's, numbered after PDBbind's (D18).
+    *bindingdb.FILL,
 ]
 
 
@@ -607,8 +617,9 @@ def _stage(
     max_tautomers: int,
     extras: SampleExtras,
     with_pdbbind: bool,
-) -> pdbbind.PdbbindStage | None:
-    """Copy everything the build needs from ChEMBL (and PDBbind) into temporary tables."""
+    with_bindingdb: bool = False,
+) -> tuple[pdbbind.PdbbindStage | None, bindingdb.BindingdbStage | None]:
+    """Copy everything the build needs from ChEMBL (PDBbind, BindingDB) into temp tables."""
     definitions = read_targets(chembl)
     logger.info("Defined %d targets with protein sequences", len(definitions))
     for statement in TARGETS_DDL.split(";"):
@@ -648,6 +659,13 @@ def _stage(
     else:
         pdbbind.create_empty(conn)
         conn.commit()
+    staged_bindingdb = None
+    if with_bindingdb:
+        # After PDBbind's targets: BindingDB's are numbered after them.
+        staged_bindingdb = bindingdb.stage(conn, sample=sample, extras=extras)
+    else:
+        bindingdb.create_empty(conn)
+        conn.commit()
 
     for ddl, query, table in (
         (ASSAYS_DDL, ASSAYS_QUERY, "tmp_assays"),
@@ -683,12 +701,16 @@ def _stage(
     )
     standardize_into_temp(
         conn,
-        chain(records, staged.records if staged else ()),
+        chain(
+            records,
+            staged.records if staged else (),
+            staged_bindingdb.records if staged_bindingdb else (),
+        ),
         workers=workers,
         max_tautomers=max_tautomers,
         default_source=SOURCE,
     )
-    return staged
+    return staged, staged_bindingdb
 
 
 def build_activity(
@@ -701,11 +723,12 @@ def build_activity(
     max_tautomers: int | None = None,
     extras: SampleExtras | None = None,
     include_pdbbind: bool = True,
+    include_bindingdb: bool = True,
 ) -> BuildResult:
     """Rebuild the activity tables of ``core`` from the ChEMBL database at ``chembl_url``.
 
     PDBbind's activities are included if ``pdbbind_staging`` is loaded and
-    ``include_pdbbind`` is true (D17).
+    ``include_pdbbind`` is true (D17), BindingDB's likewise (D18).
 
     With ``sample``, the activities on the targets of ``extras`` (default: the
     packaged ``sample_extras.toml``) and the PDBbind rows of its PDB entries
@@ -731,6 +754,7 @@ def build_activity(
             # The version table also lists BAO, RDKit, ... versions; pick the release row.
             version = chembl.execute(text(VERSION_QUERY)).scalars().first()
             with_pdbbind = include_pdbbind and pdbbind.pdbbind_loaded(conn)
+            with_bindingdb = include_bindingdb and bindingdb.bindingdb_loaded(conn)
             pdb_release = (
                 conn.execute(
                     text(f"SELECT value FROM {PDB_STAGING_SCHEMA}.load_info WHERE key = 'release'")
@@ -740,7 +764,7 @@ def build_activity(
             )
             # The sample filter's OR of two IN subqueries needs hashed subplans, i.e. memory.
             chembl.execute(text(f"SET work_mem = '{WORK_MEM}'"))
-            staged = _stage(
+            staged, staged_bindingdb = _stage(
                 chembl,
                 conn,
                 workers=workers,
@@ -748,6 +772,7 @@ def build_activity(
                 max_tautomers=max_tautomers,
                 extras=extras,
                 with_pdbbind=with_pdbbind,
+                with_bindingdb=with_bindingdb,
             )
             chembl.rollback()  # read-only; end its snapshot before the long final step
 
@@ -771,6 +796,10 @@ def build_activity(
             if staged is not None:
                 pdbbind_counts, paths = pdbbind.reports(conn, report_dir)
                 result.reports.update(paths)
+            bindingdb_counts: dict[str, int] = {}
+            if staged_bindingdb is not None:
+                bindingdb_counts, paths = bindingdb.reports(conn, report_dir)
+                result.reports.update(paths)
             dropped = conn.execute(
                 text(
                     "SELECT (SELECT COUNT(*) FROM tmp_activities) - (SELECT COUNT(*) FROM tmp_kept)"
@@ -782,12 +811,17 @@ def build_activity(
                 result.counts.update(source_counts(conn, pdbbind.SOURCE))
                 result.counts["pdbbind_lines"] = staged.n_lines
                 result.counts.update(pdbbind_counts)
+            if staged_bindingdb is not None:
+                result.counts.update(source_counts(conn, bindingdb.SOURCE))
+                result.counts.update(staged_bindingdb.counts)
+                result.counts.update(bindingdb_counts)
             record_build_info(
                 conn,
                 SIDE,
                 {
                     "chembl_version": version,
                     "pdbbind_release": staged.release if staged else "none",
+                    "bindingdb_release": (staged_bindingdb.release if staged_bindingdb else "none"),
                     **({"pdb_release": pdb_release} if staged else {}),
                     "sample": sample_label(sample),
                     "max_tautomers": max_tautomers,
@@ -812,6 +846,8 @@ def build_activity(
         version,
         f" and PDBbind {staged.release}" if staged else "",
     )
+    if staged_bindingdb:
+        logger.info("... and BindingDB %s", staged_bindingdb.release)
     return result
 
 

@@ -228,6 +228,78 @@ def load_pdbbind_command(
     )
 
 
+BindingdbRelease = Annotated[
+    str | None,
+    typer.Option(
+        help="BindingDB release (YYYYMM). Download: default the newest on bindingdb.org; "
+        "load: default the newest downloaded."
+    ),
+]
+
+
+@download_app.command("bindingdb")
+def download_bindingdb_command(
+    data_dir: DataDir = None,
+    release: BindingdbRelease = None,
+    source: Annotated[
+        Path | None,
+        typer.Option(
+            "--from",
+            help="Register a hand-downloaded BindingDB_All_<YYYYMM>_tsv.zip (e.g. an archived "
+            "release) instead of downloading.",
+        ),
+    ] = None,
+    progress: Annotated[bool, typer.Option(help="Show a progress bar.")] = True,
+) -> None:
+    """Download BindingDB's full TSV (BindingDB_All_<YYYYMM>_tsv.zip, MD5-checked; D18)."""
+    from linktothevast.ingestion.sources.bindingdb.download import (
+        BindingdbFilesError,
+        download_bindingdb,
+        register_bindingdb,
+    )
+
+    try:
+        if source is not None:
+            result = register_bindingdb(_data_dir(data_dir), source)
+        else:
+            result = download_bindingdb(_data_dir(data_dir), release, progress=progress)
+    except BindingdbFilesError as exc:
+        raise _fail(str(exc)) from None
+    state = "already downloaded" if result.skipped else "downloaded"
+    typer.echo(f"BindingDB {result.release} {state}: {result.archive}")
+
+
+@load_app.command("bindingdb")
+def load_bindingdb_command(
+    data_dir: DataDir = None,
+    release: BindingdbRelease = None,
+    database_url: DatabaseUrl = None,
+) -> None:
+    """Parse a downloaded BindingDB release into schema bindingdb_staging (D18)."""
+    from linktothevast.ingestion.sources.bindingdb.download import (
+        SOURCE,
+        BindingdbFilesError,
+        latest_release,
+    )
+    from linktothevast.ingestion.sources.bindingdb.load import load_bindingdb
+
+    url = _database_url(database_url)
+    root = _data_dir(data_dir)
+    try:
+        release = release or latest_release(root)
+        result = load_bindingdb(root / SOURCE / release, url)
+    except BindingdbFilesError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Loaded BindingDB {result.release} into {result.location}")
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+    for source, count in result.by_source.most_common():
+        typer.echo(f"  lines from {source or '(none)'}: {count}")
+    for reason, count in sorted(result.skipped.items()):
+        typer.echo(f"  not usable, {reason}: {count}")
+    typer.echo(f"  unparsed measurement values: {result.unparsed_values}")
+
+
 @load_app.command("pdb")
 def load_pdb_command(
     data_dir: DataDir = None,
@@ -425,9 +497,16 @@ def build_activity_command(
             help="Include PDBbind's activities if schema pdbbind_staging is loaded (D17)."
         ),
     ] = True,
+    bindingdb: Annotated[
+        bool,
+        typer.Option(
+            help="Include BindingDB's activities (without its ChEMBL rows) if schema "
+            "bindingdb_staging is loaded (D18)."
+        ),
+    ] = True,
 ) -> None:
     """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first),
-    with PDBbind's activities if `load pdbbind` was run."""
+    with PDBbind's and BindingDB's activities if `load pdbbind|bindingdb` was run."""
     from linktothevast.db import with_database
     from linktothevast.ingestion.entries import CoreTablesMissingError
     from linktothevast.ingestion.sources.chembl import database_name
@@ -459,11 +538,17 @@ def build_activity_command(
             sample=sample,
             max_tautomers=max_tautomers,
             include_pdbbind=pdbbind,
+            include_bindingdb=bindingdb,
         )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None
-    with_pdbbind = " and PDBbind" if "pdbbind_activity_entries" in result.counts else ""
-    typer.echo(f"Built the activity tables from ChEMBL {version}{with_pdbbind}:")
+    others = [
+        name
+        for name, key in (("PDBbind", "pdbbind"), ("BindingDB", "bindingdb"))
+        if f"{key}_activity_entries" in result.counts
+    ]
+    with_others = "".join(f" and {name}" for name in others)
+    typer.echo(f"Built the activity tables from ChEMBL {version}{with_others}:")
     _print_build(result)
 
 

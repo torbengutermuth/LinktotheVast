@@ -598,6 +598,98 @@ redistribution, so exports containing PDBbind rows must not be published; many
 PDBbind values come from papers ChEMBL also curated, and without document data
 they are not deduplicated.
 
+### D18. BindingDB as a third activity source: Accepted in part (2026-12-07)
+
+Decided by the project owner (2026-12-07):
+
+- BindingDB's measurements become activity entries next to ChEMBL's and
+  PDBbind's, in the same `core.activity_*` tables, **without BindingDB's
+  rows imported from ChEMBL** (`Curation/DataSource = ChEMBL`, 51 % of the
+  file): they are ChEMBL's own activities, already in the build.
+- A paper curated by both ChEMBL and BindingDB **keeps both** for now; the
+  rows are told apart by `source`.
+- The chiral-flag question (`todo.md` §1) is **not** fixed with this. BindingDB
+  stereo is read as absolute (see below), while ChEMBL's flag-0 compounds stay
+  `&1`: the same compound can be `identical` via BindingDB but `set_subset`
+  via ChEMBL.
+
+*Proposed (technical, 2026-12-08):*
+
+- **Release and download:** the monthly release `YYYYMM` as
+  `BindingDB_All_<YYYYMM>_tsv.zip` from `www.bindingdb.org/rwd/bind/downloads/`
+  (no login), checked against BindingDB's published `.md5` next to it besides
+  our SHA-256; the newest release is read from the download page.
+  `download bindingdb --from PATH` registers an archived release by hand.
+  `load bindingdb` parses the whole file into `bindingdb_staging`, ChEMBL's
+  rows included ("keep everything"); the build leaves them out.
+- **Licence:** data curated by BindingDB are CC BY 4.0, its ChEMBL imports CC
+  BY-SA 3.0 (ChEMBL's). Rows from PubChem, PDSP Ki, and CSAR carry no explicit
+  licence statement: check before publishing exports that contain them.
+  Unlike PDBbind, nothing forbids redistribution.
+- **Ligand:** the monomer's `Ligand SMILES`, standardized like every other
+  input. Stereo is read as **absolute** (as the plan of 2026-12-07
+  expected), like the CCD's. BindingDB writes ChemAxon CXSMILES, and 216,992
+  of the 637,366 non-ChEMBL lines with stereocentres in 202612 carry ChemAxon's
+  `|r|` flag ("all stereocentres relative"), which RDKit ignores. It is
+  ignored here too: where the ligand's name gives a CIP label, the drawn
+  configuration agrees with it for 98.3 % of `|r|` monomers and 98.5 % of the
+  others (single-centre monomers), and BindingDB names enantiomer pairs
+  written with `|r|` as (R) and (S) (`docs/cases.md` case 15). Reading `|r|`
+  as relative (the first full run, 2026-12-08) made such pairs
+  indistinguishable (report §6). The SMILES is stored as given, flag
+  included. A
+  monomer written with several SMILES takes its most frequent one. Molecules
+  are their own (source `bindingdb`, unique per `source`, `inchikey`, D17).
+- **Target:** one per (target name, set of distinct chain sequences), the
+  chains as BindingDB gives them (upper-cased). `target_type` is `SINGLE
+  PROTEIN` for one distinct sequence and `PROTEIN COMPLEX` for several (all
+  chains are present together), so D4's target-type rules apply unchanged.
+  `mutation` records the point mutations the target name lists, but linking
+  uses the sequence as given: in 202612 about 600 of the 850 non-ChEMBL
+  (name, sequence) pairs that name a mutation carry all of them in the
+  sequence (in full-length or fragment numbering); the others are wild type,
+  numbered differently, or the mutation is on another chain. Sequences with anything but letters (131 lines) are skipped.
+- **Activity:** one entry per (reactant set, filled measurement column) —
+  `Ki`, `IC50`, `Kd`, `EC50` in nM, `koff` (s-1), `kon` (M-1.s-1) — in
+  ChEMBL's fields with ChEMBL 37's identifiers; `pchembl_value` for `=` on
+  the four nM types. `activity_entries.bindingdb_reactant_set_id` identifies
+  it (not unique: one row per measurement type).
+- **Documents:** BindingDB's curation sets (`BindingDB Entry DOI`, about one
+  per article or patent) become `activity_documents` rows (`source`
+  `bindingdb`) with the article DOI, PubMed ID, patent number, authors, and
+  year, so same-paper comparisons with ChEMBL's documents are possible.
+- **One build:** staged and filled inside `build activity`, numbered after
+  ChEMBL's and PDBbind's rows; `--no-bindingdb` leaves it out. The build
+  records `bindingdb_release`. BindingDB doesn't read `pdb_staging`, so
+  linking needs no release check for it.
+- **Sample (D14):** a row is in the sample if BindingDB's InChIKey of the
+  ligand is in the bucket, or the PDB entries BindingDB lists for the complex
+  include a sample extra.
+- **Validation (D9):** BindingDB's `PDB ID(s) for Ligand-Target Complex` lists
+  PDB entries with the *ligand*, whatever the protein (`docs/cases.md` case
+  14). A BindingDB complex is an entry in that column *and* in a chain's `PDB
+  ID(s) of Target Chain <n>`. On the full data, 3,252 of 3,353 reactant sets
+  with one (97 %) link to it, 3,146 as `identical`. Most misses are targets
+  below D3's thresholds (BindingDB allows 85 % identity). On the 1/10 sample
+  it was 363 of 382 (95 %).
+
+Release 202612 (`load bindingdb`, 2026-12-08): 3,247,008 lines, 1,658,234 of
+them from ChEMBL; the others are 1,351,383 US patents, 102,553 PubChem,
+93,088 curated from the literature, 27,715 PDSP Ki, 9,953 WIPO, 2,990 D3R, 818
+CSAR, 274 from the Taylor group. 11,392 distinct sequences; not usable: 131
+invalid sequences, 2,136 lines without a measurement, 75 without SMILES; 6
+values not parsed.
+
+Full run 2026-12-08 (`docs/bindingdb-integration-report-2026-12-08.md`):
+1,590,196 BindingDB activities, 94,535 of them linked. +1,409 PDB entries with
+a link (+3.2 %), +1,202 at high quality (+4.2 %). ChEMBL's and PDBbind's links
+are unchanged.
+
+Consequences: the activity sequence set changes, so `link sequences` must run
+a new search (not `--reload-only`). Values BindingDB and ChEMBL both took from
+one paper appear twice (once per source), as with PDBbind. So do BindingDB's
+patent measurements that ChEMBL imported from BindingDB (Q12).
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?
@@ -624,3 +716,25 @@ ActivityFinder uses X-ray structures only.
 
 *Default:* ingest all methods (X-ray, cryo-EM, NMR), with method and resolution
 recorded for filtering, in line with "keep everything, filter later".
+
+### Q12. Leave out BindingDB's patent rows that ChEMBL imported from BindingDB?
+
+ChEMBL 37's source 37 (`BINDINGDB`, BindingDB Patent Bioactivity Data) is
+BindingDB's own patent curation. BindingDB doesn't mark these rows as coming
+from ChEMBL, so D18 keeps them.
+
+- 5,986 of BindingDB's 9,057 patents are in ChEMBL source 37.
+- 875,240 BindingDB activities (55 %) are the same measurement as a ChEMBL
+  activity (patent, InChIKey, type, relation, value).
+- 50,077 of the 94,535 linked BindingDB activities are such duplicates. Alone
+  they give 4 PDB entries and 14 ligand copies a link
+  (`docs/bindingdb-integration-report-2026-12-08.md` §5.2).
+
+The options:
+
+1. Leave out the BindingDB rows of patents in ChEMBL source 37, by analogy
+   with the ChEMBL rows.
+2. Leave out only the identical measurements.
+3. Keep both and mark them (`measurement_duplicates`).
+
+*Suggested:* option 1. *Default until decided:* keep both, as now.

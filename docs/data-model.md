@@ -105,6 +105,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   distinct protein sequences of a PDB entry, one target per
   `sequence_set_md5` as on the structure side, `name` = the most frequent
   PDBbind protein name, `target_type` `SINGLE PROTEIN` or `PROTEIN COMPLEX`.
+  BindingDB targets (D18): one per (target name, distinct chain sequences),
+  `mutation` = the point mutations the name lists. The unique key is (`source`,
+  `chembl_tid`, `chembl_variant_id`, `sequence_set_md5`, `name`).
 - **`structure_target_sequences`**, **`activity_target_sequences`**: target ↔
   sequence (n:m); on the activity side with the ChEMBL component, accession,
   and `is_variant`.
@@ -123,9 +126,10 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   ligand copy are in `pdb_staging.ligand_chain_contacts`.
 - **`activity_entries`**: one per ChEMBL activity that could be linked: its
   compound has a structure that could be standardized and its target has a
-  protein sequence; and one per usable PDBbind complex (D17). Only what
-  linking needs: `activity_entry_id`, `source`, `chembl_activity_id` or
-  `pdbbind_pdb_id` (exactly one is set), `activity_molecule_id`,
+  protein sequence; one per usable PDBbind complex (D17); and one per
+  measurement of a usable BindingDB reactant set (D18). Only what linking
+  needs: `activity_entry_id`, `source`, `chembl_activity_id`, `pdbbind_pdb_id`,
+  or `bindingdb_reactant_set_id` (exactly one is set), `activity_molecule_id`,
   `activity_target_id` (split 2026-12-01).
 - **`activity_entry_details`**: everything else about the activity, 1:1 by
   `activity_entry_id`: assay and document, the ChEMBL compound
@@ -136,12 +140,14 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   PDBbind rows fill the measurement the same way (nM, ChEMBL's pChEMBL rule
   and unit/endpoint IDs), `comp_id`, and PDBbind's note as
   `activity_comment`; assay, document, and ChEMBL fields are NULL.
+  BindingDB rows likewise, with `bindingdb_monomer_id` and their document.
 - **`activity_assays`**: description, assay type (with its description),
   test type, category, organism, strain, tissue, cell type, BAO format (with
   label), confidence score and relationship type (with descriptions), source,
   and the assay's target.
 - **`activity_documents`**: title, authors, abstract, journal, year, DOI,
-  PubMed ID, patent ID, source.
+  PubMed ID, patent ID, source. BindingDB's curation sets (D18) are documents
+  too (`source` `bindingdb`, `bindingdb_entry_doi`, no `chembl_doc_id`).
 
 ### Provenance
 
@@ -193,8 +199,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   denormalized lookup row per link: `pdb_id`, `comp_id`, the ligand's chain
   and residue number, the copy's `is_subject_of_investigation` (RCSB ligand
   of interest) and `is_covalent` flags (recorded for filtering; they do not
-  affect linking or selection), `activity_source` and `chembl_activity_id` or
-  `pdbbind_pdb_id`, both molecule IDs, the molecule
+  affect linking or selection), `activity_source` and `chembl_activity_id`,
+  `pdbbind_pdb_id`, or `bindingdb_reactant_set_id`, both molecule IDs, the molecule
   link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
   target IDs, the compared sequence pairs merged as one (`identity`,
   `shorter_coverage`, `bit_score`, the weakest `evalue`; D4), the strongest
@@ -219,8 +225,9 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   carry no run key: every component is rebuilt completely (D15).
 
 Further sources go into the existing activity tables with a `source` column,
-as PDBbind does (D17). BindingDB still needs a decision on how measurements it
-imports from ChEMBL are grouped (`measurement_duplicates`).
+as PDBbind (D17) and BindingDB (D18) do. BindingDB's imports from ChEMBL are
+left out of the build (decided 2026-12-07); a paper curated by both stays in
+both sources.
 
 ## `pdbbind_staging` (D17)
 
@@ -236,3 +243,25 @@ replaced as a whole by a schema rename:
   line can't become an activity), and the raw `line`.
 - **`protein_names`**: PDB code, release year, UniProt ID, protein name.
 - **`load_info`**: release, file hashes, counts.
+
+## `bindingdb_staging` (D18)
+
+Filled by `linktothevast load bindingdb` from the downloaded TSV archive
+([`bindingdb/load.py`](../src/linktothevast/ingestion/sources/bindingdb/load.py)),
+replaced as a whole by a schema rename. All lines, ChEMBL's imports included:
+
+- **`reactant_sets`**: one row per line (key `reactant_set_id`): monomer ID,
+  SMILES, InChI(Key), ligand and target name, organism, pH, temperature,
+  curation source (`data_source`), article DOI, `entry_doi`, PMID, PubChem
+  AID, patent number, authors, dates, institution, the PDB HET code and PDB
+  IDs of the complex, cross references, the chain count, the
+  `sequence_set_md5` of the distinct chain sequences, `named_mutations`, and
+  `skip_reason`.
+- **`measurements`**: one row per filled measurement column (key
+  `reactant_set_id`, `type`): the text and the measurement in ChEMBL's
+  fields, or `skip_reason = unparsed_value`.
+- **`chains`**: one row per target chain (key `reactant_set_id`,
+  `chain_number`): `sequence_md5` (or the `invalid_sequence` text), the
+  chain's PDB IDs, UniProt names and IDs.
+- **`sequences`**: the cleaned sequences by MD5.
+- **`load_info`**: release, archive hashes, counts per curation source.

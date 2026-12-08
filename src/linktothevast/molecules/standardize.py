@@ -7,6 +7,12 @@ Both sides go through the same steps, so their InChIs are comparable:
   ChEMBL pipeline's own entry point, which keeps the molfile's wedge bonds).
 - CCD components come as stereo SMILES. RDKit turns them into a molfile with
   2D coordinates and wedges, which then takes the same path.
+- BindingDB ligands come as ChemAxon CXSMILES (D18). Their stereo is read
+  as absolute, as for the CCD, also with ChemAxon's ``|r|`` flag ("all
+  stereocentres relative"), which RDKit ignores anyway: in BindingDB the
+  drawn configuration agrees with the CIP label of the ligand's name as often
+  with the flag as without it (98 %), so the flag carries no information
+  there (`docs/bindingdb-integration-report-2026-12-08.md` §6).
 
 The molecule's standard InChI is generated from the standardized molfile
 (``MolBlockToInchi``), as ChEMBL does for its ``standard_inchi``. On a sample
@@ -36,6 +42,8 @@ from linktothevast.molecules.representations import Representations, representat
 #: Inputs understood by :func:`standardize_record`.
 MOLFILE = "molfile"
 SMILES = "smiles"
+#: ChemAxon CXSMILES (BindingDB): stereo absolute, ``|r|`` ignored (D18).
+CXSMILES = "cxsmiles"
 
 
 @dataclass(frozen=True)
@@ -100,9 +108,15 @@ def _smiles_to_molblock(smiles: str) -> str:
         raise StandardizationError(f"no molfile could be written: {exc}") from exc
 
 
-def from_smiles(smiles: str) -> Standardized:
-    """Standardize a SMILES string via a molfile; its stereo counts as absolute (CCD)."""
-    return from_molblock(_smiles_to_molblock(smiles), absolute_stereo=True)
+def from_smiles(smiles: str, *, absolute_stereo: bool = True) -> Standardized:
+    """Standardize a SMILES string via a molfile; by default its stereo counts as absolute
+    (CCD). With ``absolute_stereo=False`` the molfile has chiral flag 0 (relative)."""
+    return from_molblock(_smiles_to_molblock(smiles), absolute_stereo=absolute_stereo)
+
+
+def from_cxsmiles(smiles: str) -> Standardized:
+    """Standardize a ChemAxon CXSMILES (BindingDB): stereo absolute, ``|r|`` ignored (D18)."""
+    return from_smiles(smiles, absolute_stereo=True)
 
 
 def standardize_record(
@@ -111,7 +125,7 @@ def standardize_record(
     """``(source_id, kind, text)`` → ``(source_id, result, error)``.
 
     For ``multiprocessing``: never raises, so one bad molecule cannot stop a
-    pool. ``kind`` is :data:`MOLFILE` or :data:`SMILES`. A molecule whose
+    pool. ``kind`` is :data:`MOLFILE`, :data:`SMILES`, or :data:`CXSMILES`. A molecule whose
     representations fail still has its InChI (the failure is recorded in
     ``result.representations.error`` and the parts' ``error``).
     """
@@ -121,6 +135,8 @@ def standardize_record(
             result = from_molblock(value or "")
         elif kind == SMILES:
             result = from_smiles(value or "")
+        elif kind == CXSMILES:
+            result = from_cxsmiles(value or "")
         else:
             raise StandardizationError(f"unknown input kind {kind!r}")
     except StandardizationError as exc:

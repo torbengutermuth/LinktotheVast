@@ -120,7 +120,10 @@ See [`docs/architecture.md`](docs/architecture.md) for the data flow and
    set.
 4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
    PDBbind v2020's binding data are an activity source (done, D17, verified on
-   test data; the run on the real files is next). BindingDB is still open.
+   test data; the run on the real files is next). BindingDB's non-ChEMBL
+   measurements are the third (D18, full run 2026-12-08: +1,409 PDB entries
+   with a link; see
+   [`docs/bindingdb-integration-report-2026-12-08.md`](docs/bindingdb-integration-report-2026-12-08.md)).
 5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
 6. ~~Structure and activity entries in `core`~~ (done).
 7. ~~Molecule links (D2)~~ (done).
@@ -231,10 +234,12 @@ uv run linktothevast download chembl   # latest ChEMBL PostgreSQL dump (--format
 uv run linktothevast load chembl       # restore into database chembl_<version>
 uv run linktothevast download pdbbind --from PDBbind_v2020_plain_text_index.tar.gz  # hand-downloaded
 uv run linktothevast load pdbbind      # into schema pdbbind_staging
+uv run linktothevast download bindingdb  # newest BindingDB_All_<YYYYMM>_tsv.zip, MD5-checked
+uv run linktothevast load bindingdb    # into schema bindingdb_staging (~6 min)
 uv run linktothevast status            # what is downloaded and complete
 uv run alembic upgrade head                 # create the core tables (once, and after updates)
 uv run linktothevast build structure   # core.structure_* from pdb_staging (~1 min)
-uv run linktothevast build activity    # core.activity_* from chembl_<version> (+ PDBbind)
+uv run linktothevast build activity    # core.activity_* from chembl_<version> (+ PDBbind, BindingDB)
 uv run linktothevast link molecules    # derived.molecule_links (D2)
 uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
 uv run linktothevast link targets      # derived.target_links (D3)
@@ -252,6 +257,7 @@ status of each part.
 | PDB | Per entry, via the RCSB GraphQL API: ligand instances and positions (`resid_chain`), neighbouring polymer residues and chains, covalent links, chain IDs, method, resolution, citation | same, `ligands/batch_*.json.gz` |
 | ChEMBL | Official PostgreSQL dump (default) or SQLite release, SHA-256 verified | `DATA_DIR/chembl/<version>/` |
 | PDBbind | v2020 plain-text index files, downloaded **by hand** (login required) and registered with `--from` | `DATA_DIR/pdbbind/2020/` |
+| BindingDB | Full TSV of the monthly release (`BindingDB_All_<YYYYMM>_tsv.zip`), MD5 and SHA-256 verified | `DATA_DIR/bindingdb/<YYYYMM>/` |
 
 PDB coordinate files are **not** downloaded. `load pdb` turns a PDB release
 into tables (`ccd_components`, `seqres`, `ligand_instances`,

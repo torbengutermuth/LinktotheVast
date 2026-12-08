@@ -4,9 +4,11 @@ import pytest
 from rdkit import Chem
 
 from linktothevast.molecules.standardize import (
+    CXSMILES,
     MOLFILE,
     SMILES,
     StandardizationError,
+    from_cxsmiles,
     from_molblock,
     from_smiles,
     standardize_record,
@@ -68,3 +70,15 @@ def test_standardize_record_never_raises():
     assert (source_id, result) == ("X", None) and error
     assert standardize_record(("Y", MOLFILE, None))[2] == "empty molfile"
     assert "unknown input kind" in standardize_record(("Z", "inchi", "InChI=1S/H2O/h1H2"))[2]
+
+
+@pytest.mark.parametrize(
+    "smiles", ["C[C@H](N)[C@@H](C)O |r|", "C[C@H](N)[C@@H](C)O |r,c:3|", "C[C@H](N)[C@@H](C)O"]
+)
+def test_cxsmiles_stereo_is_absolute(smiles):
+    """BindingDB (D18): stereo as drawn, like the CCD; ChemAxon's ``|r|`` is ignored."""
+    result = from_cxsmiles(smiles)
+    assert result.representations.smiles == "C[C@H](N)[C@@H](C)O |a:1,3|"
+    assert result == from_smiles("C[C@H](N)[C@@H](C)O")
+    _, record, error = standardize_record(("bindingdb:1", CXSMILES, "C[C@H](N)C(=O)O |r|"))
+    assert error is None and record.representations.smiles.endswith("|a:1|")

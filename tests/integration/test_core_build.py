@@ -283,6 +283,7 @@ def test_build_activity(tmp_path, make_pg_database):
         "activity_entry_id",
         "activity_molecule_id",
         "activity_target_id",
+        "bindingdb_reactant_set_id",
         "chembl_activity_id",
         "pdbbind_pdb_id",
         "source",
@@ -1017,3 +1018,214 @@ def test_pdbbind_activities(tmp_path, make_pg_database, pdb_transport, no_sleep_
     assert _rows(linker, by_source.format("activity_entries")) == [
         ("chembl", before["activity_entries"]["chembl"])
     ]
+
+
+# --- BindingDB (D18) ------------------------------------------------------------------
+
+BINDINGDB_EXCERPT = REPO / "tests" / "fixtures" / "bindingdb" / "BindingDB_excerpt.tsv"
+
+
+def _bindingdb_line(lines: list[str], sequence: str, **values: str) -> str:
+    """A line in the excerpt's layout: reactant set 63816's with ``values`` by header name."""
+    from linktothevast.ingestion.sources.bindingdb import tsv
+
+    header = tsv.Header.parse(lines[0])
+    fields = next(line for line in lines if line.startswith("63816\t")).split("\t")
+    for kind in tsv.MEASUREMENT_KINDS:
+        fields[header.columns[kind.column]] = ""
+    fields[header.columns[tsv.CHAIN_SEQUENCE.format(n=1)]] = sequence
+    for name, value in values.items():
+        fields[header.columns[name]] = value
+    return "\t".join(fields)
+
+
+def _load_bindingdb(tmp_path, url: str) -> None:
+    """The excerpt, plus imatinib on 1IEP's ABL1 chain, once curated and once from ChEMBL."""
+    import zipfile
+
+    from linktothevast.ingestion.sources.bindingdb import tsv
+    from linktothevast.ingestion.sources.bindingdb.download import register_bindingdb
+    from linktothevast.ingestion.sources.bindingdb.load import load_bindingdb
+
+    (abl1,) = _rows(
+        url,
+        """SELECT DISTINCT s.sequence FROM core.structure_chains c
+           JOIN core.structure_sequences s USING (structure_sequence_id)
+           WHERE c.pdb_id = '1IEP'""",
+    )
+    lines = BINDINGDB_EXCERPT.read_text(encoding="utf-8").splitlines()
+    imatinib = {
+        tsv.SMILES: IMATINIB,
+        tsv.INCHIKEY: STI_KEY,
+        tsv.TARGET_NAME: "Tyrosine-protein kinase ABL1",
+        "Kd (nM)": "10",
+        tsv.ENTRY_DOI: "10.7270/TEST1",
+        tsv.ARTICLE_DOI: "10.1000/test",
+        tsv.COMPLEX_PDB_IDS: "1IEP",
+    }
+    lines.append(
+        _bindingdb_line(
+            lines, abl1[0], **{tsv.REACTANT_SET_ID: "90000001", tsv.MONOMER_ID: "90000001"},
+            **imatinib,
+        )
+    )  # fmt: skip
+    lines.append(
+        _bindingdb_line(
+            lines, abl1[0], **{tsv.REACTANT_SET_ID: "90000002", tsv.MONOMER_ID: "90000002"},
+            **{**imatinib, tsv.DATA_SOURCE: "ChEMBL"},
+        )
+    )  # fmt: skip
+    archive = tmp_path / "in" / "BindingDB_All_202612_tsv.zip"
+    archive.parent.mkdir(exist_ok=True)
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("BindingDB_All.tsv", "\n".join(lines) + "\n")
+    register_bindingdb(tmp_path, archive)
+    load_bindingdb(tmp_path / "bindingdb" / "202612", url)
+
+
+BINDINGDB_ENTRIES_QUERY = """
+SELECT e.bindingdb_reactant_set_id, x.type, x.relation, x.value::float, x.standard_units,
+       x.pchembl_value::float, x.bindingdb_monomer_id, t.target_type, t.mutation,
+       d.bindingdb_entry_doi
+FROM core.activity_entries e
+JOIN core.activity_entry_details x USING (activity_entry_id)
+JOIN core.activity_targets t USING (activity_target_id)
+LEFT JOIN core.activity_documents d USING (activity_document_id)
+WHERE e.source = 'bindingdb'
+ORDER BY 1, 2
+"""
+
+
+def test_load_bindingdb(tmp_path, make_pg_database):
+    linker = make_pg_database()
+    import zipfile
+
+    from linktothevast.ingestion.sources.bindingdb.download import register_bindingdb
+    from linktothevast.ingestion.sources.bindingdb.load import load_bindingdb
+
+    archive = tmp_path / "BindingDB_All_202612_tsv.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.write(BINDINGDB_EXCERPT, "BindingDB_All.tsv")
+    register_bindingdb(tmp_path, archive)
+    result = load_bindingdb(tmp_path / "bindingdb" / "202612", linker)
+    assert result.counts == {
+        "sequences": 8,
+        "reactant_sets": 9,
+        "measurements": 10,
+        "chains": 10,
+    }
+    assert result.by_source["ChEMBL"] == 1
+    assert dict(result.skipped) == {"invalid_sequence": 1, "no_measurement": 1}
+    info = dict(_rows(linker, "SELECT key, value FROM bindingdb_staging.load_info"))
+    assert (info["release"], info["n_reactant_sets"]) == ("202612", "9")
+    assert _rows(
+        linker,
+        "SELECT type, relation, standard_value::float, pchembl_value::float "
+        "FROM bindingdb_staging.measurements WHERE reactant_set_id = 435",
+    ) == [("IC50", ">", 3000.0, None)]
+    # Loading again replaces the schema (no leftover loading schema).
+    load_bindingdb(tmp_path / "bindingdb" / "202612", linker)
+    assert _rows(
+        linker, "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'bindingdb%' ORDER BY 1"
+    ) == [("bindingdb_staging",)]
+
+
+def test_bindingdb_activities(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    linker, chembl = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    chembl_query = (
+        "SELECT chembl_activity_id, activity_entry_id, activity_target_id "
+        "FROM core.activity_entries ORDER BY 1"
+    )
+    chembl_only = _rows(linker, chembl_query)
+    _load_bindingdb(tmp_path, linker)
+
+    result = build_activity(linker, chembl, tmp_path, workers=1)
+
+    # ChEMBL's entries keep their keys; BindingDB's are numbered after them.
+    assert _rows(linker, f"{chembl_query} LIMIT {len(chembl_only)}") == chembl_only
+    entries = [tuple(r) for r in _rows(linker, BINDINGDB_ENTRIES_QUERY)]
+    ids = [r[0] for r in entries]
+    # The ChEMBL row (50000015, and the ChEMBL copy of imatinib) is left out.
+    assert 50000015 not in ids and 90000002 not in ids
+    assert sorted(set(ids)) == [435, 4812, 4962, 19212, 59362, 63816, 90000001]
+    assert [r[1:6] for r in entries if r[0] == 63816] == [
+        ("Kd", "=", 38900.0, "nM", 4.41),
+        ("koff", "=", 1.94, "s-1", None),
+        ("kon", "=", 49900.0, "M-1.s-1", None),
+    ]
+    assert [r[1:] for r in entries if r[0] == 90000001] == [
+        ("Kd", "=", 10.0, "nM", 8.0, 90000001, "SINGLE PROTEIN", None, "10.7270/TEST1")
+    ]
+    assert {r[7] for r in entries if r[0] == 59362} == {"PROTEIN COMPLEX"}
+    assert {r[8] for r in entries if r[0] == 19212} == {"I199F"}
+    assert result.counts["bindingdb_activity_entries"] == len(entries)
+    assert result.counts["bindingdb_chembl_lines_left_out"] == 2
+    skipped = {
+        (r["reactant_set_id"], r["reason"])
+        for r in csv.DictReader(result.reports["bindingdb_skipped"].open())
+    }
+    assert skipped == {("871757", "invalid_sequence"), ("453", "no_measurement")}
+    info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
+    assert info["bindingdb_release"] == "202612"
+
+    # Not merged with ChEMBL's imatinib (D18); documents are BindingDB's curation sets.
+    assert _rows(
+        linker,
+        f"SELECT source FROM core.activity_molecules WHERE inchikey = '{STI_KEY}' ORDER BY 1",
+    ) == [("bindingdb",), ("chembl",)]
+    assert _rows(
+        linker,
+        "SELECT doc_type, doi FROM core.activity_documents "
+        "WHERE bindingdb_entry_doi = '10.7270/TEST1'",
+    ) == [("PUBLICATION", "10.1000/test")]
+
+    # BindingDB's imatinib is identical to STI and links to 1IEP's copies.
+    link_molecules(linker)
+    _fake_identical_matches(linker)
+    link_entries(linker)
+    links = _rows(
+        linker,
+        """SELECT d.pdb_id, d.bindingdb_reactant_set_id, t.name, d.identity::float,
+                  d.is_best_link, d.chembl_activity_id, d.pdbbind_pdb_id
+           FROM derived.entry_link_details d
+           JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+           WHERE d.activity_source = 'bindingdb' ORDER BY 1, 2""",
+    )
+    assert [tuple(r) for r in links] == [
+        ("1IEP", 90000001, "identical", 100.0, True, None, None),
+        ("1IEP", 90000001, "identical", 100.0, True, None, None),  # both imatinib copies
+    ]
+
+    # Without BindingDB (`--no-bindingdb`), the build is ChEMBL's alone.
+    without = build_activity(linker, chembl, tmp_path, workers=1, include_bindingdb=False)
+    assert "bindingdb_activity_entries" not in without.counts
+    assert _rows(linker, chembl_query) == chembl_only
+
+    # Sample (D14): a row is in the sample with the complex BindingDB lists for it.
+    sample = next(n for n in range(1000, 2000) if not in_sample(STI_KEY, n))
+    build_activity(
+        linker, chembl, tmp_path, workers=1, sample=sample, extras=SampleExtras(pdb_ids=("1IEP",))
+    )
+    assert (90000001,) in _rows(
+        linker,
+        "SELECT bindingdb_reactant_set_id FROM core.activity_entries WHERE source = 'bindingdb'",
+    )
+
+    # Downgrading 0015 drops the BindingDB rows and keeps ChEMBL's.
+    build_activity(linker, chembl, tmp_path, workers=1)
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", linker.replace("%", "%%"))
+    by_source = "SELECT source, COUNT(*) FROM core.{} GROUP BY 1 ORDER BY 1"
+    tables = ("activity_entries", "activity_documents", "activity_targets")
+    before = {table: dict(_rows(linker, by_source.format(table))) for table in tables}
+    assert all("bindingdb" in n for n in before.values())
+    command.downgrade(config, "0014")
+    for table in ("activity_entries", "activity_targets"):
+        assert dict(_rows(linker, by_source.format(table))) == {
+            s: n for s, n in before[table].items() if s != "bindingdb"
+        }
+    # 0014's documents have no source column: all that are left are ChEMBL's.
+    assert _rows(linker, "SELECT COUNT(*) FROM core.activity_documents") == [
+        (before["activity_documents"]["chembl"],)
+    ]
+    command.upgrade(config, "head")

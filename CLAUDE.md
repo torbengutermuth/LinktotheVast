@@ -30,8 +30,10 @@ inside `build activity`). The data are v2020.R1 (`data/pdbbind/2020/index.tar.gz
 downloaded by hand), loaded into `pdbbind_staging` and run on the full data on
 2026-12-03 (`docs/pdbbind-integration-report-2026-12-03.md`). Best links are
 ranked per activity source (D4 step 4); `link entries --selection-only`
-re-ranks existing links in about a minute. The BindingDB adapter is a placeholder; its
-README describes the *planned* design. Don't treat it as existing behaviour.
+re-ranks existing links in about a minute. BindingDB is the third activity source (D18,
+`ingestion/sources/bindingdb/`, `download|load bindingdb`, built inside `build activity`
+without its ChEMBL imports; release 202612 loaded into `bindingdb_staging` and run on the full
+data 2026-12-08, `docs/bindingdb-integration-report-2026-12-08.md`; stereo read as absolute).
 
 ## Commands
 
@@ -50,10 +52,12 @@ uv run linktothevast download chembl [--version N] [--format postgresql|sqlite]
 uv run linktothevast load chembl [--version N] [--runner auto|docker|local] [--replace]
 uv run linktothevast download pdbbind --from PATH [--release 2020]  # hand-downloaded index (D17)
 uv run linktothevast load pdbbind [--release 2020]   # -> schema pdbbind_staging
+uv run linktothevast download bindingdb [--release YYYYMM | --from PATH]   # D18, MD5-checked
+uv run linktothevast load bindingdb [--release YYYYMM]   # -> schema bindingdb_staging
 uv run linktothevast db check
 uv run linktothevast status
 uv run linktothevast build structure [--workers N]   # core.structure_* from pdb_staging
-uv run linktothevast build activity [--version N] [--no-pdbbind]   # core.activity_* from chembl_<v> (+ PDBbind)
+uv run linktothevast build activity [--version N] [--no-pdbbind] [--no-bindingdb]   # + PDBbind, BindingDB
 uv run linktothevast build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
 uv run linktothevast build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
 uv run linktothevast link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
@@ -90,12 +94,18 @@ docs alongside code):
 - `docs/pdbbind-chembl-value-agreement-2026-12-07.md`: PDBbind vs ChEMBL
   values on the same complexes, same-paper matching via the reference entry's
   citation, and agreeing values behind weak links
+- `docs/bindingdb-integration-report-2026-12-08.md`: what BindingDB (D18) adds,
+  validation against its own complexes (D9), overlap with ChEMBL (same papers;
+  patents ChEMBL imported from BindingDB, Q12), and why `|r|` is ignored
 - `docs/status-report-2026-12-03.md`: state after the first full run, dataset
   overview, comparison with ActivityFinder and BioChemGraph, issues found
+- `docs/comparison-activityfinder-biochemgraph-2026-12-08.md`: the same
+  comparison with all three activity sources (source-independent units)
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
-- `docs/decisions.md`: accepted/proposed decisions D1–D16 and open questions
-  (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods). Check
+- `docs/decisions.md`: accepted/proposed decisions D1–D18 and open questions
+  (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods;
+  Q12: BindingDB patent rows that ChEMBL imported). Check
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
 - `docs/architecture.md`: storage layers (raw → staging → core → derived), component boundaries
@@ -108,7 +118,7 @@ docs alongside code):
 ## Architecture (implemented parts)
 
 ```
-cli.py (typer)            download pdb|chembl, load pdb|chembl, db check, status
+cli.py (typer)            download|load pdb|chembl|pdbbind|bindingdb, build, link, db check, status
 config.py                 Settings (pydantic-settings, env/.env): DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL
 db/engine.py              make_engine(search_path=), with_database, redact, admin_engine; schema names
 db/models.py              declarative Base (naming convention) for core/derived tables
@@ -144,6 +154,11 @@ ingestion/sources/pdbbind/ D17: index.py (pure parsers, ChEMBL-style normalizati
                           hand-downloaded archive/folder, no network), load.py (pdbbind_staging),
                           entries.py (stage/fill inside build_activity: CCD ligand, entry's
                           protein sequences as target, skip reports)
+ingestion/sources/bindingdb/ D18: download.py (release from the download page, MD5 check,
+                          --from), tsv.py (pure: columns by header name, measurements the ChEMBL
+                          way, sequences), load.py (3 parallel COPYs -> bindingdb_staging),
+                          entries.py (non-ChEMBL rows; target per name + sequence set; one
+                          entry per measurement; documents per BindingDB Entry DOI)
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links
 molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms or the
@@ -214,15 +229,19 @@ Key invariants to preserve when touching ingestion:
   (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
   bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
-- **Activity sources (D17):** activity-side rows have a `source` (`chembl`,
-  `pdbbind`). Molecules are unique per (source, InChIKey), never merged across
+- **Activity sources (D17, D18):** activity-side rows have a `source` (`chembl`,
+  `pdbbind`, `bindingdb`). Molecules are unique per (source, InChIKey), never merged across
   sources (source IDs `pdbbind:<comp_id>` in the shared standardization step;
   `insert_molecules(..., by_source=True)`). PDBbind rows are numbered after
   ChEMBL's, in the same build, and only reach `pdbbind_staging` through temp
   tables, so `build activity` works without it. Adding PDBbind changes the
   activity sequence set: `link sequences` must search again, not
   `--reload-only`. Linking refuses a structure build from another PDB release
-  than the activity build's PDBbind rows (`linking/sides.py`).
+  than the activity build's PDBbind rows (`linking/sides.py`). BindingDB rows
+  (`bindingdb:<monomer_id>`) leave out `Curation/DataSource = ChEMBL`; BindingDB
+  SMILES are ChemAxon CXSMILES, read with absolute stereo
+  (`standardize.CXSMILES`); their `|r|` flag carries no information in
+  BindingDB (D18, report §6) and is ignored, as RDKit does.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
   `not_in_ccd` codes never match.
@@ -297,6 +316,6 @@ join across databases, so new data that must be joined belongs in a schema of
   layer (`docs/architecture.md`, "Boundaries").
 - "Keep everything, filter later": record metadata (method, resolution, source
   flags) rather than dropping records at ingestion.
-- Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, PDBbind may not be
-  redistributed (keep exports with PDBbind rows private), and PDBbind can't be
+- Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, BindingDB is CC BY 4.0
+  (its ChEMBL imports CC BY-SA 3.0), PDBbind may not be redistributed (keep exports with PDBbind rows private), and PDBbind can't be
   fetched by script.

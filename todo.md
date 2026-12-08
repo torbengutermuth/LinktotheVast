@@ -1,5 +1,152 @@
 # To do
 
+## BindingDB as a third activity source (D18)
+
+**Status 2026-12-08: done.** Tasks 1–11 are complete. Release 202612 is
+loaded, migration 0015 applied, and the sample and full runs are done on
+`linker_sample` and `linker`. The report is
+`docs/bindingdb-integration-report-2026-12-08.md`, the cases are 14 and 15 in
+`docs/cases.md`. Nothing is committed yet.
+
+**Open for the owner:**
+
+- **Q12, BindingDB's patent rows that ChEMBL imported.** 875,240 BindingDB
+  activities (55 %) are the same measurement as a ChEMBL activity from ChEMBL
+  source 37 (`BINDINGDB`). They give 4 new PDB entries. Suggested: leave out
+  BindingDB rows whose patent is in ChEMBL source 37. Until decided, both are
+  kept.
+- **Stereo, confirm.** BindingDB stereo is read as absolute, as planned below,
+  and ChemAxon's `|r|` flag is ignored. The first full run had read `|r|` as
+  relative. That was wrong: the drawing matches the name's CIP label for
+  98.3 % of `|r|` monomers, and enantiomer pairs got merged (case 15). The
+  second full run uses the absolute reading.
+
+Differences from the plan below:
+
+- **Targets:** one per (target name, sequence set), not per sequence set, so
+  the named mutation stays visible (`activity_targets.mutation`).
+- **Mutations:** about 600 of the 850 non-ChEMBL (name, sequence) pairs that
+  name a mutation carry all of it in the sequence; the others are wild type,
+  numbered differently, or mutated on another chain. Linking uses the
+  sequence as given.
+- No `--limit` for `download bindingdb`: it is a single file (resumable).
+
+**Decided (owner, 2026-12-07):**
+
+- **Leave out BindingDB's ChEMBL rows** (`Curation/DataSource = ChEMBL`, about
+  half of BindingDB). They are already in ChEMBL 37. Following "keep
+  everything, filter later", load them into staging and exclude them in the
+  build.
+- **Same paper curated by both BindingDB and ChEMBL: keep both for now.**
+  They are told apart by `source`. No deduplication or duplicate marking yet;
+  the open `measurement_duplicates` question in `docs/data-model.md` stays
+  open.
+- **Don't fix the chiral flag problem (§1) for now.** Consequence to keep in
+  mind: BindingDB gives SMILES, which have no chiral flag, so its stereo will
+  be read as absolute (like the CCD), while ChEMBL flag-0 compounds stay `&1`.
+  The same compound can therefore be `identical` via BindingDB but
+  `set_subset` via ChEMBL. Note this in D18 and in the run report.
+
+**Facts checked 2026-12-07** (bindingdb.org download and info pages, TSV
+format PDF of 2025-07-07):
+
+- Licence: data curated by BindingDB staff are CC BY 4.0 (cite BindingDB);
+  ChEMBL-imported data are CC BY-SA 3.0. Free download, no login, md5 per
+  file, so it can be scripted (unlike PDBbind). PubChem, PDSP Ki and CSAR
+  rows have no explicit licence statement: check before publishing them.
+- Release 202612: 3,251,093 measurements, 1,451,627 compounds, 11,527 targets
+  (1.6M measurements, 784K compounds curated by BindingDB itself).
+  `BindingDB_All_202612_tsv.zip` is 567 MB; there are also TSVs per source
+  (articles 17 MB, patents 164 MB, PubChem 22 MB, PDSP Ki 5 MB, ChEMBL 329 MB,
+  …) and `BindingDB_Assays_*_tsv.zip` with assay descriptions (not in the main
+  TSV). Archived quarterly releases: library.ucsd.edu.
+- TSV: one row per measurement.
+  - Columns `Ki (nM)`, `IC50 (nM)`, `Kd (nM)`, `EC50 (nM)` (values sometimes
+    `>X`), `kon`, `koff`, `pH`, `Temp (C)`.
+  - `Curation/DataSource`, `Article DOI`, `PMID`, `PubChem AID`,
+    `Patent Number`.
+  - Ligand SMILES, InChI and InChIKey, `BindingDB MonomerID`, `ChEMBL ID of
+    Ligand` (no ChEMBL activity ID).
+  - `Ligand HET ID in PDB`, `PDB ID(s) for Ligand-Target Complex` (85 %
+    identity).
+  - `Number of Protein Chains in Target`, then one block per chain: full
+    chain sequence, PDB IDs, UniProt names and IDs. So the column count varies
+    per row.
+
+**Tasks:**
+
+1. **Download** the real TSV first and look at it, especially:
+   - the actual header;
+   - the `Curation/DataSource` values and their counts;
+   - how `<`/`>` values are written;
+   - **whether chain sequences contain the mutations and truncations named in
+     `Target Name`** (e.g. `[262-930, L692P]`). That decides whether
+     binding-site mutation detection works for BindingDB.
+2. **D18** in `docs/decisions.md`: the decisions above, plus which other
+   sources to include (articles, patents, PubChem, PDSP Ki, CSAR, …;
+   suggestion: all except ChEMBL) and how to treat EC50, kon/koff, pH and
+   temperature.
+3. **`download bindingdb`** (`ingestion/sources/bindingdb/download.py`):
+   - through `ingestion/http.py` (resume, retries), release `YYYYMM`,
+     manifest, md5 check;
+   - `--limit`-style partial runs recorded as `partial`.
+4. **Parser** (`bindingdb/tsv.py`, pure):
+   - variable chain blocks;
+   - one measurement per non-empty activity column;
+   - `>`/`<` relations;
+   - ChEMBL-style normalization (nM, pChEMBL only for `=`, ChEMBL's
+     UO/QUDT/BAO IDs) as in `pdbbind/index.py`.
+
+   Unit tests on a real excerpt in `tests/fixtures/bindingdb/`.
+5. **`load bindingdb`** into `bindingdb_staging`:
+   - COPY into `bindingdb_staging_loading`, then a schema swap;
+   - tables for measurements, chain sequences (deduplicated), and documents;
+   - `load_info`.
+6. **Migration 0015** (models + Alembic; `test_migrations_match_the_models`):
+   - `activity_entries`: the check "exactly one of `chembl_activity_id` /
+     `pdbbind_pdb_id`" must allow a BindingDB ID (`bindingdb_reactant_set_id`,
+     or generalize to `source` + source ID).
+   - `activity_documents`: `chembl_doc_id` is required and unique. Needs a
+     non-ChEMBL path (DOI, PMID, patent), which later also gives PDBbind
+     documents.
+   - `activity_targets.sequence_set_md5` is unique across sources, so a
+     BindingDB and a PDBbind target with the same chains collide. Share the
+     target, or add `source` to the key.
+   - `activity_molecule_sources`: BindingDB monomer ID.
+   - The `source` values and documentation (`docs/data-model.md`).
+7. **Build** (`bindingdb/entries.py`, staged and filled inside
+   `build activity` after PDBbind; `--no-bindingdb`):
+   - molecules standardized from SMILES, unique per (source, InChIKey), not
+     merged with ChEMBL or PDBbind (D17 rule);
+   - targets from the chain-sequence set (one target per sequence set, like
+     PDBbind), `SINGLE PROTEIN` / `PROTEIN COMPLEX` by chain count;
+   - measurements in ChEMBL's fields;
+   - skip reports in `DATA_DIR/builds/activity/`;
+   - the 1/10 sample rule on the InChIKey (`entries.sample_condition`).
+
+   Check that ChEMBL's and PDBbind's keys stay unchanged.
+8. **Linking:** best links are already per source. Check `entry_links.py`,
+   `selection.py` and `sides.py` for two-source assumptions. Record
+   `bindingdb_release` in `build_info`.
+9. **Integration tests** (`tests/integration/test_core_build.py`, postgres)
+   and a CLI test.
+10. **Run on the sample first (D14), then the full data:**
+    - `build activity`, `link molecules`, `link sequences` (a new search, not
+      `--reload-only`), `link targets`, `link entries`;
+    - expected about 3–4 h in total, plus about 30–45 min of standardization
+      for ~0.8M compounds.
+11. **Report** (as for PDBbind):
+    - what BindingDB adds (structures, activities, high quality);
+    - validation against BindingDB's own `PDB ID(s) for Ligand-Target
+      Complex` (D9);
+    - same-paper overlap with ChEMBL (counted, not removed);
+    - the chiral-flag consequence above.
+
+    Update `CLAUDE.md`, `README.md` (roadmap), `ingestion/README.md`,
+    `docs/architecture.md` and `docs/cases.md`.
+
+---
+
 Found on 2026-12-07 while comparing PDBbind with ChEMBL
 ([`docs/pdbbind-chembl-value-agreement-2026-12-07.md`](docs/pdbbind-chembl-value-agreement-2026-12-07.md),
 §5.4). Nothing here is fixed yet. Numbers are from the full run of 2026-12-03
@@ -67,6 +214,13 @@ as second class. The high-quality definition (level ≤ 3) is not affected.
   about 3,100 compounds, so not enough on its own; at most a tie-breaker.
 
 Either way, also check `set_subset` / `equal` (33 with `same_inchi`).
+
+**Also an argument (2026-12-08):** with flag 0, separated enantiomers merge on
+the ChEMBL side. In `docs/cases.md` case 15 (1ZS0/1ZVX, MMP-8), CHEMBL202932
+(R) and CHEMBL382201 (S) are both `&1` with one CXSMILES, so Ki 0.6 nM and
+700 nM link to both structures as `set_subset`. Option A doesn't separate
+them, B does. BindingDB has the same pair; it was the reason BindingDB's
+`|r|` is read as absolute (D18), and there the two are now separated.
 
 ## 2. Explicit imine hydrogen breaks `set_subset` / `stereo_different` (molecule linking bug)
 

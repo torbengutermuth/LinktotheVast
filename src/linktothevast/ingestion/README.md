@@ -238,6 +238,40 @@ uv run linktothevast load pdbbind      # -> schema pdbbind_staging in linker
 PDBbind's licence does not allow redistribution: keep exports that contain
 PDBbind rows private.
 
+## BindingDB (`sources/bindingdb/`, decision D18)
+
+BindingDB publishes one release a month (`YYYYMM`) without a login. We take
+the full TSV, `BindingDB_All_<YYYYMM>_tsv.zip` (about 600 MB, 9 GB unpacked,
+3.2 million lines in 202612):
+
+```bash
+uv run linktothevast download bindingdb            # newest release on bindingdb.org
+uv run linktothevast download bindingdb --from PATH/BindingDB_All_202609_tsv.zip  # archived
+uv run linktothevast load bindingdb                # -> schema bindingdb_staging in linker
+```
+
+- `download bindingdb` ([`download.py`](sources/bindingdb/download.py)) reads
+  the newest release from the download page (or takes `--release`), streams
+  the archive into `DATA_DIR/bindingdb/<release>/` (resumable, SHA-256) and
+  checks it against BindingDB's published `.md5`; on a mismatch the file is
+  deleted and the release stays incomplete. `--from` registers a
+  hand-downloaded archive (only the SHA-256 then).
+- `load bindingdb` ([`load.py`](sources/bindingdb/load.py)) reads the TSV
+  straight from the zip, parses it ([`tsv.py`](sources/bindingdb/tsv.py):
+  columns by header name, measurements the ChEMBL way, chain sequences
+  upper-cased) and streams it with three parallel `COPY`s into
+  `bindingdb_staging_loading`, then swaps it in (about 6 minutes). Every line
+  is kept, ChEMBL's imports included; unusable lines carry a `skip_reason`
+  (`no_smiles`, `invalid_sequence`, `no_measurement`, `unparsed_line`),
+  unparsed values `unparsed_value`.
+- `build activity` includes BindingDB whenever `bindingdb_staging` exists
+  (`--no-bindingdb` to leave it out), without the rows whose
+  `Curation/DataSource` is `ChEMBL`; see below.
+
+Licence: data curated by BindingDB are CC BY 4.0, its ChEMBL imports CC BY-SA
+3.0; rows from PubChem, PDSP Ki, and CSAR have no explicit licence statement,
+so check before publishing exports that contain them.
+
 ## Building `core` (`entries.py`, `sources/pdb/entries.py`, `sources/chembl_entries.py`)
 
 After `load pdb` and `load chembl`, and once `alembic upgrade head` has
@@ -275,8 +309,15 @@ Rules (decisions D1, D3, D5, D10; tables in
   COMPLEX`). Unusable lines are written to
   `DATA_DIR/builds/activity/pdbbind_skipped.csv` with the reason; ligands not
   among the entry's ligand instances to `pdbbind_ligand_not_in_entry.csv`.
+- **BindingDB** (D18, [`bindingdb/entries.py`](sources/bindingdb/entries.py)):
+  staged and filled in the same build, after PDBbind's rows. Only the
+  non-ChEMBL rows; the ligand is the monomer's SMILES (stereo absolute,
+  ChemAxon's `|r|` flag ignored), the target one per (target name, distinct chain sequences), one
+  entry per (reactant set, measurement), documents per `BindingDB Entry DOI`.
+  Unusable rows are written to `DATA_DIR/builds/activity/bindingdb_skipped.csv`.
 - **Molecules:** standardized, one per InChIKey (on the activity side one per
-  source and InChIKey: PDBbind's are not merged with ChEMBL's, D17). Each build writes
+  source and InChIKey: PDBbind's and BindingDB's are not merged with ChEMBL's, D17,
+  D18). Each build writes
   `DATA_DIR/builds/<side>/molecule_duplicates.csv` (InChIKeys shared by
   several source molecules, flagging different InChIs) and
   `standardization_failures.csv`, and prints the counts.
@@ -284,8 +325,8 @@ Rules (decisions D1, D3, D5, D10; tables in
 `core.build_info` records the source release, tool versions, and row counts
 of the current build of each side.
 
-## Not yet implemented
+## Licences
 
-The BindingDB adapter (placeholder in `sources/`). Licence terms differ per
-source; ChEMBL is CC BY-SA 3.0, PDB data is CC0, and PDBbind may not be
-redistributed. Check the current terms before publishing derived data.
+Licence terms differ per source: PDB data is CC0, ChEMBL is CC BY-SA 3.0,
+BindingDB is CC BY 4.0 (its ChEMBL imports CC BY-SA 3.0), and PDBbind may not
+be redistributed. Check the current terms before publishing derived data.

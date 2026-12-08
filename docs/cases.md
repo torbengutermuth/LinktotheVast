@@ -709,3 +709,77 @@ FROM core.structure_molecule_sources s
 JOIN core.structure_molecule_parts p USING (structure_molecule_id)
 WHERE s.comp_id = '745';
 ```
+
+## 14. BindingDB 47565 and 4ZXA: the "complex" column lists ligand entries (D18)
+
+Found 2026-12-08 on `linker_sample` while validating BindingDB's links against
+its own PDB columns (D9). Reactant set **47565** (carbonic anhydrase 2, ligand
+`H8N`) names **4ZXA** in `PDB ID(s) for Ligand-Target Complex`. But 4ZXA's
+chains (168 and 339 residues, `GPGSMSNVAV…`, `MAMLESAVDS…`) are not carbonic
+anhydrase. The column lists PDB entries that contain the *ligand*, whatever
+the protein; the target's entries are in `PDB ID(s) of Target Chain <n>`. So
+the molecule link to 4ZXA's H8N exists and the target link is rightly
+missing.
+
+- In the 1/10 sample 2,194 linked BindingDB reactant sets name a "complex";
+  only 638 link to one of them. 1,550 of the misses have the molecule link but
+  no target link; for 1,445 BLAST finds no hit between the two proteins.
+- A complex is an entry in both lists (ligand and target chain): 382 reactant
+  sets have one, and 363 of them (95 %) link to it, 354 as `identical`, 316 as
+  the best link of the ligand copy.
+- Consequence: validate against the intersection of the two columns, never
+  the "complex" column alone.
+
+**Look it up.**
+
+```sql
+SELECT r.reactant_set_id, r.target_name, r.ligand_het_id, r.complex_pdb_ids,
+       c.chain_number, c.pdb_ids AS target_chain_pdb_ids
+FROM bindingdb_staging.reactant_sets r
+JOIN bindingdb_staging.chains c USING (reactant_set_id)
+WHERE r.reactant_set_id = 47565;
+```
+
+## 15. 1ZS0 and 1ZVX: an enantiomer pair, BindingDB's `|r|` and ChEMBL's chiral flag (D18)
+
+Found 2026-12-08 in the first full run with BindingDB. **1ZS0** (ligand
+`EIN`) and **1ZVX** (`FIN`) are MMP-8 (neutrophil collagenase) with the two
+enantiomers of [1-(4-methoxybiphenyl-4-sulfonylamino)-2-methylpropyl]phosphonic
+acid. The (R) enantiomer binds tightly, the (S) one weakly:
+
+| PDB | CCD | Enantiomer | BindingDB monomer | Ki (BindingDB, PDBbind) |
+| --- | --- | --- | --- | --- |
+| 1ZVX | FIN | (R) | 12072 (CHEMBL202932) | 0.6 nM |
+| 1ZS0 | EIN | (S) | 12073 (CHEMBL382201) | 700 nM |
+
+- **BindingDB** names the monomers "(R)-…" and "(S)-…" and draws them that
+  way, but writes both SMILES with ChemAxon's `|r|` flag ("all stereocentres
+  relative"). Read as relative (first run), the two are the same `&1`
+  molecule: both link to both structures as `set_subset`, both as best
+  links, so each structure got 0.6 *and* 700 nM. Read as absolute (D18 since
+  the second run), 1ZS0 links `identical` only to 12073 (700 nM) and 1ZVX
+  only to 12072 (0.6 nM); the other enantiomer is `stereo_different`. That
+  agrees with PDBbind.
+- The flag is no exception here: where a BindingDB name has a CIP label, the
+  drawing agrees with it for 98.3 % of `|r|` monomers and 98.5 % of the
+  others (`docs/bindingdb-integration-report-2026-12-08.md` §6).
+- **ChEMBL** has the same problem through its chiral flag (`todo.md` §1):
+  both compounds have chiral flag 0, so both are `&1` with one CXSMILES, and
+  ChEMBL's values (0.6 to 810 nM) link to both structures as `set_subset`. A
+  third ChEMBL molecule without stereo (IC50 2.97 nM) also links as
+  `set_subset`.
+
+**Look it up.**
+
+```sql
+SELECT d.pdb_id, d.comp_id, d.activity_source, x.bindingdb_monomer_id,
+       t.name AS level, d.is_best_link, x.standard_type, x.standard_value
+FROM derived.entry_link_details d
+JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+JOIN core.activity_entry_details x USING (activity_entry_id)
+WHERE d.pdb_id IN ('1ZS0', '1ZVX') AND t.name <> 'scaffold'
+ORDER BY 1, 3, 4;
+
+SELECT DISTINCT monomer_id, smiles, ligand_name
+FROM bindingdb_staging.reactant_sets WHERE monomer_id IN (12072, 12073);
+```

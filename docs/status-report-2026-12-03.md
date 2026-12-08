@@ -230,6 +230,10 @@ those PDB entries (15,575) also have a best link inside the core.
 
 ## 4. Comparison with ActivityFinder
 
+*The comparison with all three activity sources (ChEMBL, PDBbind, BindingDB)
+is in [`comparison-activityfinder-biochemgraph-2026-12-08.md`](comparison-activityfinder-biochemgraph-2026-12-08.md).
+This section is the ChEMBL-only comparison of 2026-12-03.*
+
 ActivityFinder's numbers are from the paper (ChEMBL 35, PDB of 2025-04-25,
 X-ray only, ≥ 80 % identity). Its five ligand levels are:
 
@@ -394,6 +398,9 @@ The comparison is still approximate:
   canonicalize to the same tautomer.
 
 ## 5. Comparison with BioChemGraph
+
+*With all three activity sources: see
+[`comparison-activityfinder-biochemgraph-2026-12-08.md`](comparison-activityfinder-biochemgraph-2026-12-08.md) §4.*
 
 ### 5.1 The two datasets
 

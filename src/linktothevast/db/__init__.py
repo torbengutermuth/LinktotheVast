@@ -1,6 +1,7 @@
 """PostgreSQL connectivity and shared persistence helpers."""
 
 from linktothevast.db.engine import (
+    BINDINGDB_STAGING_SCHEMA,
     CORE_SCHEMA,
     DERIVED_SCHEMA,
     PDB_STAGING_SCHEMA,
@@ -20,6 +21,7 @@ __all__ = [
     "DERIVED_SCHEMA",
     "PDB_STAGING_SCHEMA",
     "PDBBIND_STAGING_SCHEMA",
+    "BINDINGDB_STAGING_SCHEMA",
     "DatabaseNotConfiguredError",
     "admin_engine",
     "database_exists",
