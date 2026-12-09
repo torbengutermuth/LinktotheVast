@@ -44,26 +44,31 @@ Details:
 - **Experimental methods** *(Proposed)*: structures from all methods are ingested, with method and
   resolution recorded for filtering (see Q11).
 
-### D2. Molecule link types: Accepted (revised 2026-12-01, scaffold cutoff 2026-12-03)
+### D2. Molecule link types: Accepted (revised 2026-12-01, scaffold cutoff 2026-12-03, renamed 2026-12-09)
 
-The link types are `identical`, `parent`, `set_subset`, `stereo_different`,
-and `scaffold` (table `derived.molecule_link_types`). Every rule is a string
-comparison of representations the builds precompute (D11, D13), between a
-structure molecule and an activity molecule:
+The link types are `identical`, `processed_identical`, `stereo_subset`,
+`stereo_different`, and `scaffold` (table `derived.molecule_link_types`).
+Until 2026-12-09 `processed_identical` was called `parent` and
+`stereo_subset` was called `set_subset` (renamed by the project owner;
+migration 0016, same IDs and ranks; documents written before keep the old
+names). Every rule is an equality of representations the builds precompute
+(D11, D13, D19), between a structure molecule and an activity molecule. Since
+2026-12-09 (D19, sample only so far) the first two types compare RDKit
+registration hashes instead of CXSMILES and InChI:
 
 | Type | Rule |
 | --- | --- |
-| `identical` | The whole molecules (salts and isotopes as recorded) have the same canonical CXSMILES and standard InChI. |
-| `parent` | A pair of linkable parts (mixtures split, isotopes removed, neutralized; D11, D12) has the same CXSMILES and InChI. |
-| `set_subset` | Linkable parts with the same stereo-free SMILES, where the enumerated stereoisomers of one are a subset of the other's. Both directions count; `subset_direction` says which (`structure_in_activity`, `activity_in_structure`, or `equal`). |
-| `stereo_different` | Linkable parts with the same stereo-free SMILES and any other stereo relation (enantiomers, diastereomers, E/Z isomers, partly overlapping stereo sets). |
+| `identical` | The whole molecules (salts and isotopes as recorded) have the same registration hash (D19: canonical-tautomer CXSMILES with stereo groups, plus layers derived from it). Before D19: the same canonical CXSMILES and standard InChI. |
+| `processed_identical` | A pair of linkable parts (mixtures split, isotopes removed, neutralized; D11, D12) has the same registration hash. Before D19: the same CXSMILES and InChI. |
+| `stereo_subset` | Linkable parts with the same stereo-free SMILES, where the enumerated stereoisomers of one are a subset of the other's. Both directions count; `subset_direction` says which (`structure_in_activity`: the structure's isomers are among the activity's, `activity_in_structure`, or `equal`). |
+| `stereo_different` | Linkable parts with the same stereo-free SMILES and any other stereo relation (enantiomers, diastereomers, E/Z isomers, partly overlapping stereo sets). `tautomeric_stereo_only` (2026-12-09) records whether the parts' stereo differs only at tautomeric atoms and bonds (the same tautomer hash v2 layer of the registration, D19), e.g. (R)/(S)-bupropion, whose centre racemizes through the enol; the type stays `stereo_different` (`docs/cases.md` case 17, option 1). |
 | `scaffold` | Linkable parts with the same Bemis–Murcko scaffold SMILES, if the scaffold has at least 7 heavy atoms or is allow-listed (sugar rings) [Q7]. |
 
 How the types combine and are computed:
 
 - **Most specific type [Q5]:** each molecule pair has one row, with its most
-  specific type in the order `identical` > `parent` > `set_subset` >
-  `stereo_different` > `scaffold`.
+  specific type in the order `identical` > `processed_identical` >
+  `stereo_subset` > `stereo_different` > `scaffold`.
 - **Parts:** apart from `identical`, linkable parts are compared; a molecule
   pair is linked if any of their part pairs is, and the matching parts are
   stored. Whether a molecule is a mixture is on the molecule
@@ -72,7 +77,9 @@ How the types combine and are computed:
   SMILES are written from RDKit's canonical tautomer (D13), so structures
   drawn as different tautomers compare equal. Standard InChI merges mobile-H
   tautomers by itself; `same_inchi` on each link records whether the compared
-  structures share their InChI.
+  structures share their InChI. Since D19 the InChI is no longer part of any
+  rule: tautomers the canonical tautomer merges but InChI keeps apart (case 16)
+  are `identical`.
 - **Scaffolds [Q7]:** the Bemis–Murcko scaffold (RDKit `MurckoScaffold`, atom
   types and bond orders kept, no stereo) is the full ring system with linkers.
   Parts without rings have no scaffold and get no scaffold links.
@@ -180,7 +187,7 @@ are linked **and** their targets are linked. Each entry link records:
 - **Best link per ligand copy** (decided and implemented 2026-12-03,
   `linking/selection.py`). All links are kept; the best is annotated:
   1. **Molecule:** only the links with the copy's most specific molecule link
-     type (`identical` > `parent` > `set_subset` > `stereo_different` >
+     type (`identical` > `processed_identical` > `stereo_subset` > `stereo_different` >
      `scaffold`) take part.
   2. **Target:** their activity targets are ranked by higher `site_coverage`;
      no binding-site mutation; more matched activity sequences; higher
@@ -358,8 +365,15 @@ from ([`molecules/representations.py`](../src/linktothevast/molecules/representa
 - **Bemis–Murcko scaffold** of each part: RDKit `MurckoScaffold`, canonical
   SMILES **without** stereo, NULL for acyclic parts (D2).
 
-Molecules merged by InChIKey take their representations from one source
-molecule (the first by source ID). Representation failures do not drop a
+*D19 (Proposed, 2026-12-09; the core builds use it since then, run on the
+sample only) replaces this: RDKit's registration instead of
+`chembl_structure_pipeline` (parts neutralized by RDKit's `Uncharger`),
+ChEMBL stereo read as absolute instead of from the chiral flag, and molecules
+deduplicated by registration hash instead of InChIKey. Mixture annotation,
+parts, CXSMILES and scaffolds stay as described here.*
+
+Molecules merged by InChIKey (by registration hash since D19) take their
+representations from one source molecule (the first by source ID). Representation failures do not drop a
 molecule; they are reported in `DATA_DIR/builds/<side>/representation_failures.csv`.
 
 ### D12. Counter-ions and unwanted ligands in parts: Accepted (2026-12-01)
@@ -412,7 +426,7 @@ builds add ([`molecules/representations.py`](../src/linktothevast/molecules/repr
   centres and double bonds take both configurations, an AND/OR group both of
   its relative forms as a unit, absolute centres stay fixed. Parts with more
   than 1,024 possible isomers are not enumerated (`stereo_capped`); they can
-  be `stereo_different` but not `set_subset`.
+  be `stereo_different` but not `stereo_subset`.
 - All compared SMILES columns have hash indexes.
 
 ### D14. Sample for fast iteration: Accepted (2026-12-01)
@@ -689,6 +703,258 @@ Consequences: the activity sequence set changes, so `link sequences` must run
 a new search (not `--reload-only`). Values BindingDB and ChEMBL both took from
 one paper appear twice (once per source), as with PDBbind. So do BindingDB's
 patent measurements that ChEMBL imported from BindingDB (Q12).
+
+### D19. Molecule registry and ChEMBL stereo without the chiral flag: Proposed (2026-12-09; core builds switched on the sample)
+
+An experiment on the 1/10 sample only (`linker_sample`, branch `lwreg`); the
+full `linker` database is unchanged (Alembic 0015, old pipeline's build). Since
+the second step (below) the code builds `core` with the registration. Decided by the
+project owner (2026-12-09): register molecules with RDKit's registration hash
+in lwreg's table layout instead of `chembl_structure_pipeline`; don't split
+mixtures, but register the whole molecule and each part; keep the canonical
+tautomer (D13); give each entry a scaffold made of its parts' scaffolds; read
+ChEMBL stereo as absolute.
+
+*Proposed (technical):*
+
+- **Registry** (`registry build`, schema `registry`, created by our code, not
+  Alembic): lwreg 0.2.0's tables (`registration_metadata`, `hashes`,
+  `orig_data`, `molblocks`; `hashes.fullhash` unique, `molregno` our key) hold
+  whole molecules, parts and scaffolds alike. Our own tables relate them:
+  `source_molecules` (each source ID → registered molecule, with InChI and
+  ChEMBL's `chirality` and chiral flag), `mixture_parts` (with D12's flags),
+  `part_stereoisomers`, `scaffolds` (`part` and `entry`), and
+  `structure_properties` (canonical-tautomer CXSMILES, heavy atoms, organic).
+  Hashing and standardization run in our worker pool
+  ([`molecules/registration.py`](../src/linktothevast/molecules/registration.py));
+  lwreg's own `register()` would split mixtures (its `fragment`, `charge` and
+  `super` options keep the largest fragment) and is much slower. A registry
+  with another standardization, RDKit version, tautomer-hash version or
+  tautomer limit is refused unless `--replace`. `molregno`s are stable when
+  the command runs again.
+- **Standardization:** RDKit `RemoveHs`, also of hydrogens that define
+  double-bond stereo (the imine `[H]/N=` of `docs/cases.md` case 13 loses its
+  H and its C=N stereo; C=C stereo is kept), `Normalize`, the charge-balancing
+  `Uncharger`; no fragment step, no metal disconnection. Parts: isotopes
+  removed and neutralized (RDKit's `Uncharger`). The registered form is the
+  canonical tautomer (D13 settings), so its `canonical_smiles` layer is the
+  canonical-tautomer CXSMILES; the tautomer hash (v2) is a further layer.
+  InChIs stay computed on the drawn form, so ChEMBL's `standard_inchi_key`
+  still matches and D12's lists (keyed by InChIKey) apply unchanged.
+- **Inputs are SMILES on every side:** CCD stereo SMILES (also for PDBbind),
+  BindingDB's CXSMILES (explicit stereo groups kept, `|r|` ignored as in
+  D18), and ChEMBL's `compound_structures.canonical_smiles` instead of the
+  molfile (the same RDKit structure for 5,783 of 5,783 compounds checked).
+- **ChEMBL stereo** (revises D11's reading of the chiral flag): drawn stereo is
+  **absolute**, like the CCD's and BindingDB's and like ChEMBL's own standard
+  InChIKey. Only ChEMBL's curated `molecule_dictionary.chirality = 0` (dosed as
+  a racemate) puts the drawn centres into an AND group. The molfile flag is
+  read in SQL from the counts line and stored as a column, not used:
+  - ChEMBL's molfiles are V2000 without enhanced stereo, and ChEMBL documents
+    no meaning for the flag; its pipeline passes the flag through unchanged.
+  - Curated single stereoisomers with drawn stereo have flag 0 2,979 times and
+    flag 1 2,339 times (morphine, tacrolimus, amphotericin B and ergotamine:
+    flag 0). Curated racemates have flag 1 165 times, flag 0 151 times.
+  - The flag follows the depositor: the share of flag 1 among compounds with
+    drawn stereo is 25 % (literature), 24 % (BindingDB), 6 % (patents),
+    77 % (MMV), 92 % (PubChem).
+  - `chirality` is curated for about 14,500 compounds only (−1 for 2,883,273
+    of 2,897,819), so it is a refinement, not a replacement.
+  - Centres without drawn stereo stay undefined and enumerate both
+    configurations, as before. ChEMBL compounds drawn with stereo but meant
+    as racemates without `chirality = 0` are read as one enantiomer, and
+    curated single stereoisomers with undefined drawn centres still enumerate
+    them (549 of 5,339 curated single stereoisomers); neither is addressed.
+- **Entry scaffold:** the sorted, distinct Bemis–Murcko scaffolds of the
+  molecule's parts joined with `.`, registered like any structure.
+- **Links compared** (`registry compare`, temp tables only): `identical` =
+  same registered molecule, `processed_identical` = a shared linkable part, `tautomer` =
+  same tautomer hash but different stereo-free canonical-tautomer SMILES (the
+  hash drops the stereo of every atom and bond in a tautomeric system, so it
+  must not decide between `stereo_subset` and `stereo_different`), then
+  `stereo_subset`, `stereo_different` and `scaffold` as D2.
+
+**Sample run (2026-12-09).** 284,474 source molecules (ChEMBL 198,937,
+BindingDB 79,647, PDB 4,634, PDBbind 1,256) give 228,923 distinct molecules,
+227,552 parts and 132,384 scaffolds (360,144 structures), no errors, in 14
+minutes with 10 workers (13 of them registering). 7,644 source molecules are
+mixtures. Results against the current links (`docs/cases.md` case 17):
+
+- The registry finds every current link.
+- ChEMBL `set_subset` (1,285): 636 move up (550 `identical`, 86 `parent`),
+  all with flag 0; 160 move down to `stereo_different` (ChEMBL drew the
+  other enantiomer).
+- The imine-H fix turns 38 ChEMBL `scaffold` links into `identical` (22),
+  `parent` (6), `set_subset` (4) or `stereo_different` (6). 13 pairs had no
+  link at all (ChEMBL 10, BindingDB 3); the 6 that become `identical` are
+  imine-H cases (`ALG`, `LVO`, `4HX`, `ZRG`; acyclic `ALG` has no scaffold).
+- The `tautomer` level adds nothing on the sample: the canonical tautomer
+  already merges every tautomer pair the hash finds.
+- PDBbind is unchanged. BindingDB, after a fresh sample activity build
+  (2026-12-09, `|r|` read as absolute as in D18; the first comparison ran on
+  an older build): 4 of 133 `stereo_subset` links become `identical` (the
+  tautomer group of case 16, e.g. `8E1`, `HYM`), 5 `scaffold` links move up
+  and 3 pairs without a link appear (imine H); everything else stays.
+- `stereo_different` pairs whose stereo differs only at tautomeric atoms
+  (option 1 of case 17): 9 in the registry, 7 in `derived.molecule_links`
+  (the registry also removes the imine H).
+
+**Second step (2026-12-09, owner: "option B"): the `core` builds register.**
+Instead of only comparing, the builds and `link molecules` now use the registration:
+
+- `build structure|activity` register every source molecule
+  (`registration.build_record` in the worker pool; a molecule without an InChI
+  counts as not registered); `chembl_structure_pipeline` is used only for its
+  salt and solvent lists (D12), whose keys are also computed by the registration.
+  `molecules/standardize.py` and the molfile path of `representations.py` are gone.
+- ChEMBL is read from `canonical_smiles` with `chirality` (kind
+  `chembl_racemic_smiles` for `chirality = 0`); the molfile is no longer copied.
+- Molecules are **deduplicated by registration hash** (per source on the activity
+  side), not InChIKey. Migration 0017 adds `registration_hash` to
+  `*_molecules` (unique per side or source) and `registration_hash` (indexed) and
+  `tautomer_hash` to `*_molecule_parts`; the InChIKey is no longer unique (a
+  racemate and one enantiomer share it). `build_info.standardization` records the
+  chain; `link molecules` refuses builds without it or with different ones
+  (`MUST_MATCH`).
+- `link molecules`: `identical` = same molecule hash, `processed_identical` = same
+  part hash (D2); InChI only fills `same_inchi`. `tautomeric_stereo_only` compares
+  the parts' tautomer layers in SQL (it ignores stereo groups only where the
+  centre is tautomeric).
+- Part stereo-free SMILES are the registration's no-stereo layer; CXSMILES,
+  stereoisomers and scaffolds come from the same canonical tautomer as before.
+
+Sample rebuild (structure 19 s, activity 16 min with 10 workers, link molecules
+3 s; links compared by source IDs with the previous build):
+
+| | before | after |
+| --- | ---: | ---: |
+| `identical` | 3,026 | 3,603 |
+| `processed_identical` | 125 | 209 |
+| `stereo_subset` | 1,420 | 652 |
+| `stereo_different` | 722 | 872 |
+| `scaffold` | 78,286 | 78,393 |
+| `tautomeric_stereo_only` | 7 | 11 |
+| entry links | 71,242 | 71,281 |
+
+- No pair loses its link. ChEMBL: 552 `stereo_subset` → `identical`, 84 →
+  `processed_identical`, 167 → `stereo_different` (the stereo rule), 21
+  `stereo_different` → `stereo_subset` (CCD ligands with an undefined centre and
+  ChEMBL compounds drawn fully with flag 0: before an AND group partly outside the
+  CCD's set, now one isomer inside it), 38 `scaffold` links move up (imine H),
+  10 new pairs. BindingDB: 4 `stereo_subset` → `identical` (case 16), 5 `scaffold`
+  up, 3 new. PDBbind: unchanged except `DOU` → `APC`, two CCD codes with one InChIKey
+  that the old dedup merged (now `stereo_subset`; `APC` → `APC` stays `identical`).
+- Deduplication: 932 activity hashes are shared by 1,970 source molecules (the old
+  InChIKey dedup merged most of them too); 93 of these groups have different
+  InChIKeys. 10 are tautomers that standard InChI keeps apart (case 16). **83 differ
+  only in the InChIKey's stereo layer: the canonical tautomer moves a double bond
+  and drops the stereo on it**, so E/Z isomers or enantiomers become one molecule:
+  Z/E 5-benzylidene thiohydantoins (CHEMBL1956800, CHEMBL3623270), Z/E
+  dehydroamino-acid amides (CHEMBL1419423, CHEMBL1560234), and deuterated (R)/(S)
+  bupropion (CHEMBL5219205, CHEMBL5220856, where the deuterium is there to slow
+  racemization). The old rule kept them apart through the InChI. Among links this
+  shows in only 8 `identical` links with different InChIs, all tautomer cases like
+  case 16 (`8E1`, `HYM`, `XIN`, `ENS`, `SNJ`, `A1CBY`, `5BM`). Resolved by the
+  third step below.
+- `registry compare` on the rebuilt sample agrees with `derived.molecule_links` on
+  every pair but 2: `Y60` ((R)-bupropion) against the merged deuterated (R)/(S)
+  bupropions (CHEMBL5219205/CHEMBL5220856 with CHEMBL5220410/CHEMBL5219762). Their
+  whole molecules share a hash (stereo lost), but their parts (deuterium removed)
+  keep it, and `core` stores only the representative's part, (S): `stereo_different`
+  in `core`, `processed_identical` in the registry. The same cause as above
+  (resolved by the third step).
+
+**Third step (2026-12-09): the drawn form when the canonical tautomer loses
+stereo.** The owner chose to keep stereoisomers apart. Each molecule and each part
+is registered on its canonical tautomer unless that tautomer has fewer defined
+stereo elements than the standardized drawn form (`Chem.FindPotentialStereo`,
+counting `Specified` elements); then the drawn form is hashed
+(`registered_drawn_form` on molecules and parts, `STANDARDIZATION` ends in
+`|drawn_if_tautomer_loses_stereo`). The skeleton (`smiles_without_stereo`,
+stereoisomers, scaffold) and `tautomer_hash` stay the canonical tautomer's, so the
+stereo levels compare as before. Migration 0017 was amended (the sample got the
+column by hand). Sample rebuild, compared with the second step:
+
+| | second step | third step |
+| --- | ---: | ---: |
+| `identical` | 3,603 | 3,597 |
+| `processed_identical` | 209 | 211 |
+| `stereo_subset` | 652 | 667 |
+| `stereo_different` | 872 | 874 |
+| `scaffold` | 78,393 | 78,433 |
+| `tautomeric_stereo_only` | 11 | 13 |
+| entry links | 71,281 | 71,281 |
+
+- Activity merges: 839 hashes shared by 1,781 source molecules; 5 with different
+  InChIKeys (was 93): 4 tautomers as in case 16, and BindingDB 704137/704138, an
+  (R)/(S) cyclohexene where the tautomer rules shift the ring double bond, so the
+  centre keeps defined stereo but R becomes S. The count check can't see that;
+  it is a known edge case. Structure side: 14 merged hashes, all with one
+  InChIKey (CCD SMILES without stereo).
+- Links by source pair: 13 `identical` and 1 `processed_identical` become
+  `stereo_subset` (equal sets): `100`, `5BM` (3), `7YY` (3), `8E1` (2), `ENS`,
+  `HYM`, `MQY`, `OLP`, `XIN`, ligands with stereo at a tautomeric bond that are now
+  hashed as drawn on one or both sides (case 18). Bupropion: `Y60` ↔ deuterated (R) is
+  `processed_identical`, deuterated (S) `stereo_different`. The other count changes
+  come from the split molecules (more rows for the same source pairs).
+- Entry links 71,281 (`identical` 41,229, `processed_identical` 1,339,
+  `stereo_subset` 6,348, `stereo_different` 3,819, `scaffold` 18,546); best links
+  37,228.
+- `registry compare` agrees with `derived.molecule_links` on every pair
+  (`tautomeric_stereo_only` 13 = 13). Registry: 229,091 molecules, 227,717 parts,
+  132,387 scaffolds, no errors, registration 799 s.
+
+**Full run (2026-12-09).** The full `linker` was migrated (0015 → 0017) and
+rebuilt with the third step's registration: `build structure` 2 min 41 s,
+`build activity` 2 h 54 min (registration of 2,734,237 activity source molecules
+2 h 19 min with 10 workers; 113 min before D19), `link molecules` 9.5 min,
+`link sequences` 28 min (a new BLAST search: the activity sequence set changed with
+the kept activities, 86,435 × 23,115 sequences), `link targets` 16 s, `link entries`
+26 min; 4 h 1 min in all. Target links are unchanged (552,436).
+
+| | molecules before | after |
+| --- | ---: | ---: |
+| structure | 47,338 | 47,350 |
+| ChEMBL | 1,921,215 | 1,920,741 |
+| BindingDB | 789,910 | 790,069 |
+| PDBbind | 12,520 | 12,522 |
+
+Molecule links (ChEMBL / BindingDB / PDBbind; before with the old names):
+
+| | before | after |
+| --- | --- | --- |
+| `identical` | 11,918 / 5,712 / 12,508 | 17,469 / 5,793 / 12,513 |
+| `processed_identical` (`parent`) | 1,283 / 46 / 2 | 2,108 / 47 / 2 |
+| `stereo_subset` (`set_subset`) | 12,723 / 1,577 / 43 | 5,416 / 1,545 / 39 |
+| `stereo_different` | 5,134 / 1,325 / 1,052 | 6,523 / 1,332 / 1,058 |
+| `scaffold` | 6,620,202 / 1,053,675 / 228,376 | 6,618,680 / 1,053,745 / 228,658 |
+
+By (CCD code, source molecule) pair, 46,219 of the 54,293 non-scaffold pairs keep
+their type (54,927 after). The stereo rule moves ChEMBL `stereo_subset` pairs to
+`identical` (5,432), `processed_identical` (777) and `stereo_different` (1,549), as
+the sample predicted at about ten times the scale; 208 `stereo_different` become
+`stereo_subset`; 656 pairs are new (367 `identical`) and 22 drop to `scaffold` or no
+link.
+
+| entry links | all, before | after | best, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| `identical` | 483,266 | 588,716 | 293,094 | 363,624 |
+| `processed_identical` | 11,571 | 15,106 | 1,003 | 1,880 |
+| `stereo_subset` | 198,670 | 89,013 | 112,574 | 27,639 |
+| `stereo_different` | 35,485 | 41,181 | 7,165 | 6,215 |
+| `scaffold` | 2,713,725 | 2,713,149 | 522,763 | 515,113 |
+
+3,447,165 entry links; 914,471 best links for 99,184 ligand copies (ChEMBL 720,556,
+BindingDB 126,059, PDBbind 67,856).
+
+Merges by registration hash: on the structure side 168 hashes are shared by 344 CCD
+codes, 22 with different InChIKeys; on the activity side 8,904 by 18,924 source
+molecules, 455 with different InChIKeys. Most of the latter differ in the InChIKey's
+first block: tautomers standard InChI keeps apart (keto/enol, CHEMBL1337 with
+CHEMBL23996 and CHEMBL4567229; oxime/nitroso, CHEMBL1420 with CHEMBL4303284; `5XT`
+with `7FY`, `A1BT4` with `YYI`), as intended (case 16). 15 groups (2 structure, 13
+activity) differ only in the stereo layer, and some of these are stereoisomers the
+canonical tautomer merges (below).
 
 ## Open questions
 

@@ -8,9 +8,10 @@ import pandas as pd
 import streamlit as st
 
 from common import (
-    LINK_TYPES,
     fmt,
     licensed,
+    link_types,
+    link_types_key,
     pdbbind_hidden_note,
     query,
     selected_row,
@@ -44,7 +45,13 @@ molecule = (
     .strip()
 )
 c = st.columns([3, 2, 1, 1, 1])
-types = c[0].multiselect("Molecule link types", LINK_TYPES, default=LINK_TYPES, key="el_types")
+type_names = link_types(db)
+types = c[0].multiselect(
+    "Molecule link types",
+    type_names,
+    default=type_names,
+    key=link_types_key("el_types", db, type_names),
+)
 source_options = ["chembl", "bindingdb"] + (["pdbbind"] if licensed() else [])
 sources = c[1].multiselect(
     "Activity sources",

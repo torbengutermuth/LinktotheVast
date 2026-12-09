@@ -10,11 +10,12 @@ import pandas as pd
 import streamlit as st
 
 from common import (
-    LINK_TYPES,
     bar_chart,
     fmt,
     histogram,
     licensed,
+    link_types,
+    link_types_key,
     metric,
     pdbbind_hidden_note,
     query,
@@ -76,7 +77,13 @@ ligand_codes = query(
     P,
 ).c.tolist()
 ligand = c[0].selectbox("Linked ligand", ["all", *ligand_codes], key="pdb_ligand")
-types = c[1].multiselect("Molecule link types", LINK_TYPES, default=LINK_TYPES, key="pdb_types")
+type_names = link_types(db)
+types = c[1].multiselect(
+    "Molecule link types",
+    type_names,
+    default=type_names,
+    key=link_types_key("pdb_types", db, type_names),
+)
 best = c[2].checkbox("Best links only", key="pdb_best")
 
 where = ["d.pdb_id = :p", "lt.name = ANY(:types)"]

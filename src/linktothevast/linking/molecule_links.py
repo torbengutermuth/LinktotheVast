@@ -1,32 +1,39 @@
-"""Link structure molecules to activity molecules (decisions D2 and D13).
+"""Link structure molecules to activity molecules (decisions D2, D13 and D19).
 
-Every comparison is a string comparison in SQL over columns the builds
-precompute from the canonical tautomer (``molecules/representations.py``).
-Types, most specific first; each molecule pair keeps only its most specific
-type, because the statements run in this order and ``ON CONFLICT DO NOTHING``
-skips pairs that are already linked:
+Every comparison is an equality in SQL over columns the builds precompute when
+they register each molecule and part (``molecules/registration.py``, D19: RDKit's
+registration hash over the canonical tautomer). Types, most specific first; each
+molecule pair keeps only its most specific type, because the statements run in
+this order and ``ON CONFLICT DO NOTHING`` skips pairs that are already linked:
 
-1. ``identical``: whole molecules with the same CXSMILES and standard InChI
-   (salts and isotopes as recorded).
-2. ``parent``: a pair of linkable parts (split, isotope-free, neutralized)
-   with the same CXSMILES and InChI.
-3. ``set_subset``: linkable parts with the same stereo-free SMILES whose
-   enumerated stereoisomers are a subset of the other's, in either direction
-   (``subset_direction``). Parts with too many stereoisomers to enumerate
-   (``stereo_capped``) never get this type.
+1. ``identical``: whole molecules with the same registration hash (canonical-tautomer
+   CXSMILES with stereo groups, salts and isotopes as recorded). Until 2026-12-09:
+   the same CXSMILES and standard InChI.
+2. ``processed_identical`` (``parent`` until 2026-12-09): a pair of linkable
+   parts (split, isotope-free, neutralized) with the same registration hash.
+3. ``stereo_subset`` (``set_subset`` until 2026-12-09): linkable parts with the
+   same stereo-free SMILES whose enumerated stereoisomers are a subset of the
+   other's, in either direction (``subset_direction``: ``structure_in_activity``,
+   ``activity_in_structure`` or ``equal``). Parts with too many stereoisomers to
+   enumerate (``stereo_capped``) never get this type.
 4. ``stereo_different``: linkable parts with the same stereo-free SMILES and
-   any other stereo relation.
+   any other stereo relation. ``tautomeric_stereo_only`` records whether their
+   stereo differs only at tautomeric atoms: the same tautomer hash layer (v2)
+   of the registration, e.g. bupropion's (R)/(S) (``docs/cases.md`` case 17).
 5. ``scaffold``: linkable parts with the same Bemis–Murcko scaffold SMILES,
    if the scaffold has at least ``min_scaffold_atoms`` heavy atoms (default 7)
    or is on the allow-list (sugar rings; ``molecules/scaffolds.py``).
 
 Only linkable parts are compared (D12); a molecule pair is linked if any of
 their part pairs is, and the matching parts are stored. ``same_inchi`` records
-whether the compared parts (or molecules) have the same standard InChI.
+whether the compared parts (or molecules) have the same standard InChI; it is no
+longer part of any condition (tautomers the canonical tautomer merges but InChI
+keeps apart are identical, ``docs/cases.md`` case 16).
 
 The links refer to the current builds' keys, so both sides must come from
-the same kind of build (full or the same sample, and the same tautomer limit,
-:data:`MUST_MATCH`) and a new build empties the table (``TRUNCATE ... CASCADE``).
+the same kind of build (full or the same sample, the same tautomer limit and
+standardization, :data:`MUST_MATCH`), built with the registration (D19), and a
+new build empties the table (``TRUNCATE ... CASCADE``).
 """
 
 from __future__ import annotations
@@ -45,6 +52,7 @@ from linktothevast.linking.sides import (
     LinkError,
     require_matching_builds,
 )
+from linktothevast.molecules.registration import STANDARDIZATION
 from linktothevast.molecules.scaffolds import ScaffoldRule
 from linktothevast.sequences.search import record_run_info
 
@@ -58,18 +66,19 @@ WORK_MEM = "512MB"
 #: Component name in ``derived.run_info``.
 COMPONENT = "molecule_links"
 
-#: (molecule_link_type_id, name), as seeded by migration 0007.
+#: (molecule_link_type_id, name), as seeded by migration 0007 and renamed by 0016.
 LINK_TYPES = {
     1: "identical",
-    2: "parent",
-    3: "set_subset",
+    2: "processed_identical",
+    3: "stereo_subset",
     4: "stereo_different",
     5: "scaffold",
 }
 
 COLUMNS = (
     "structure_molecule_id, activity_molecule_id, molecule_link_type_id, "
-    "structure_molecule_part_id, activity_molecule_part_id, subset_direction, same_inchi"
+    "structure_molecule_part_id, activity_molecule_part_id, subset_direction, same_inchi, "
+    "tautomeric_stereo_only"
 )
 
 #: Linkable part pairs, as ``ps`` (structure) and ``pa`` (activity).
@@ -89,7 +98,8 @@ SELECT ps.structure_molecule_id, pa.activity_molecule_id,
        ps.structure_molecule_part_id, pa.activity_molecule_part_id,
        ps.part_index AS structure_part_index, pa.part_index AS activity_part_index,
        ps.n_stereoisomers AS n_structure, pa.n_stereoisomers AS n_activity,
-       ps.inchi = pa.inchi AS same_inchi
+       ps.inchi = pa.inchi AS same_inchi,
+       ps.tautomer_hash = pa.tautomer_hash AS tautomeric_stereo_only
 {PART_PAIRS.format(join="pa.smiles_without_stereo = ps.smiles_without_stereo")}
 """
 
@@ -112,20 +122,22 @@ STATEMENTS = [
         "identical",
         f"""
         INSERT INTO {D}.molecule_links ({COLUMNS})
-        SELECT s.structure_molecule_id, a.activity_molecule_id, 1, NULL, NULL, NULL, true
+        SELECT s.structure_molecule_id, a.activity_molecule_id, 1, NULL, NULL, NULL,
+               s.inchi = a.inchi, NULL
         FROM {C}.structure_molecules s
-        JOIN {C}.activity_molecules a ON a.smiles = s.smiles AND a.inchi = s.inchi
+        JOIN {C}.activity_molecules a ON a.registration_hash = s.registration_hash
         ON CONFLICT DO NOTHING
         """,
     ),
     (
-        "parent",
+        "processed_identical",
         f"""
         INSERT INTO {D}.molecule_links ({COLUMNS})
         SELECT DISTINCT ON (ps.structure_molecule_id, pa.activity_molecule_id)
                ps.structure_molecule_id, pa.activity_molecule_id, 2,
-               ps.structure_molecule_part_id, pa.activity_molecule_part_id, NULL, true
-        {PART_PAIRS.format(join="pa.smiles = ps.smiles AND pa.inchi = ps.inchi")}
+               ps.structure_molecule_part_id, pa.activity_molecule_part_id, NULL,
+               ps.inchi = pa.inchi, NULL
+        {PART_PAIRS.format(join="pa.registration_hash = ps.registration_hash")}
         {PER_PAIR}
         ON CONFLICT DO NOTHING
         """,
@@ -133,7 +145,7 @@ STATEMENTS = [
     ("same skeleton", SAME_SKELETON),
     ("shared stereoisomers", SHARED_STEREOISOMERS),
     (
-        "set_subset",
+        "stereo_subset",
         f"""
         INSERT INTO {D}.molecule_links ({COLUMNS})
         SELECT DISTINCT ON (k.structure_molecule_id, k.activity_molecule_id)
@@ -142,7 +154,7 @@ STATEMENTS = [
                CASE WHEN x.n_shared = k.n_structure AND x.n_shared = k.n_activity THEN 'equal'
                     WHEN x.n_shared = k.n_structure THEN 'structure_in_activity'
                     ELSE 'activity_in_structure' END,
-               k.same_inchi
+               k.same_inchi, NULL
         FROM tmp_same_skeleton k
         JOIN tmp_shared x USING (structure_molecule_part_id, activity_molecule_part_id)
         WHERE x.n_shared = k.n_structure OR x.n_shared = k.n_activity
@@ -156,7 +168,8 @@ STATEMENTS = [
         INSERT INTO {D}.molecule_links ({COLUMNS})
         SELECT DISTINCT ON (k.structure_molecule_id, k.activity_molecule_id)
                k.structure_molecule_id, k.activity_molecule_id, 4,
-               k.structure_molecule_part_id, k.activity_molecule_part_id, NULL, k.same_inchi
+               k.structure_molecule_part_id, k.activity_molecule_part_id, NULL, k.same_inchi,
+               k.tautomeric_stereo_only
         FROM tmp_same_skeleton k
         ORDER BY 1, 2, k.structure_part_index, k.activity_part_index
         ON CONFLICT DO NOTHING
@@ -169,7 +182,7 @@ STATEMENTS = [
         SELECT DISTINCT ON (ps.structure_molecule_id, pa.activity_molecule_id)
                ps.structure_molecule_id, pa.activity_molecule_id, 5,
                ps.structure_molecule_part_id, pa.activity_molecule_part_id, NULL,
-               ps.inchi = pa.inchi
+               ps.inchi = pa.inchi, NULL
         {PART_PAIRS.format(join="pa.scaffold_smiles = ps.scaffold_smiles")}
           AND ps.scaffold_smiles IN (SELECT scaffold_smiles FROM tmp_linked_scaffolds)
         {PER_PAIR}
@@ -222,6 +235,11 @@ def link_molecules(database_url: str, *, scaffold_rule: ScaffoldRule | None = No
     try:
         with engine.connect() as conn:
             structure = require_matching_builds(conn, MUST_MATCH)
+            if structure.get("standardization") != STANDARDIZATION:
+                raise LinkError(
+                    "The core tables were not built with the current registration "
+                    f"({STANDARDIZATION}, D19); run build structure and build activity again."
+                )
             result = LinkResult(
                 structure["sample"],
                 max_tautomers=structure.get("max_tautomers"),
@@ -252,6 +270,9 @@ def link_molecules(database_url: str, *, scaffold_rule: ScaffoldRule | None = No
                     )
                 ).all()
             )
+            counts["tautomeric_stereo_only"] = conn.execute(
+                text(f"SELECT COUNT(*) FROM {D}.molecule_links WHERE tautomeric_stereo_only")
+            ).scalar_one()
             result.counts = counts
             record_run_info(
                 conn,

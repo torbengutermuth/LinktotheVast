@@ -3,23 +3,15 @@
 This package registers molecules and links them to each other. See decision
 D2 in [`../../../docs/decisions.md`](../../../docs/decisions.md).
 
-## Planned responsibilities
+Link types and their keys:
 
-- Standardize source molecules (from ChEMBL, BindingDB, PDBbind, and the CCD
-  for PDB ligands) with RDKit and `chembl_structure_pipeline`, and register
-  them in `molecules`.
-- Compute linking keys per molecule: structure key, parent key (salts,
-  solvents, and isotopes removed), constitution key, stereo descriptor, and
-  Bemis–Murcko scaffold key.
-- Derive molecule links by joining on those keys:
-
-  | Link type | Derived from |
-  | --- | --- |
-  | `identical` | Same structure key |
-  | `parent` | Same parent key |
-  | `set_subset` | Same constitution key, compatible stereo descriptors |
-  | `stereo_different` | Same constitution key, conflicting stereo descriptors |
-  | `scaffold` | Same scaffold key |
+| Link type | Derived from |
+| --- | --- |
+| `identical` | Same registration hash of the whole molecule |
+| `processed_identical` | Same registration hash of a linkable part |
+| `stereo_subset` | Same stereo-free SMILES, one part's stereoisomers inside the other's |
+| `stereo_different` | Same stereo-free SMILES, any other stereo relation |
+| `scaffold` | Same Bemis–Murcko scaffold (≥ 7 heavy atoms or allow-listed) |
 
 ## Design notes
 
@@ -27,32 +19,43 @@ D2 in [`../../../docs/decisions.md`](../../../docs/decisions.md).
   result dataclass out) so they can be unit tested without a database.
 - Use CCD chemistry for PDB ligands; don't perceive bond orders from
   coordinates.
-- Normalize charges and compare on standard InChIKeys, which also merges
-  common tautomers.
-- Record RDKit and `chembl_structure_pipeline` versions in each run.
+- Record the RDKit version and the standardization label (`STANDARDIZATION`) in
+  each build (`core.build_info`); linking refuses builds that differ.
 
-## Implemented: standardization
+## Implemented: registration (D19)
 
-[`standardize.py`](standardize.py) turns a ChEMBL molfile or a CCD stereo
-SMILES into a standard InChI and InChIKey: `chembl_structure_pipeline`
-`standardize_molblock` (no `get_parent`, so salts and mixtures are kept), then
-`MolBlockToInchi` on the standardized molfile, as ChEMBL computes its
-`standard_inchi`. SMILES go through an RDKit molfile first, so both sources
-take the same path. When the InChI library rejects the molfile because of
-dative metal–ligand bonds, they are removed and the InChI is generated again
-(D10). The functions are pure and run in worker processes during `build
-structure|activity`; the molecules land in `core.structure_molecules` and
-`core.activity_molecules`.
+[`registration.py`](registration.py) registers a source molecule (since
+2026-12-09; before, `standardize.py` ran `chembl_structure_pipeline` on molfiles):
 
-## Implemented: representations (D11)
+- **Inputs** are SMILES on every side (`KINDS`): the CCD's stereo SMILES (also
+  for PDBbind), BindingDB's CXSMILES, ChEMBL's `canonical_smiles`. Drawn stereo is
+  absolute; only ChEMBL's curated `chirality = 0` puts it into an AND group
+  (`chembl_kind`). The molfile chiral flag is not used (`docs/cases.md` case 17).
+- **Standardization:** RDKit `RemoveHs` (also hydrogens that define double-bond
+  stereo), `Normalize`, the charge-balancing `Uncharger`; salts and mixtures kept.
+- **Registration:** the canonical tautomer (D13) of the molecule and of each
+  distinct part (isotopes removed, neutralized), with RDKit's `RegistrationHash`
+  layers (tautomer hash v2) and full hash; each part also gets its stereoisomers
+  and Bemis–Murcko scaffold. If the canonical tautomer has fewer defined stereo
+  elements than the drawn form (it moved a double bond that carried E/Z, or the H
+  of a defined centre), the **drawn form** is hashed instead
+  (`registered_drawn_form`), so stereoisomers keep apart; the part's stereo-free
+  SMILES, tautomer hash, stereoisomers and scaffold still come from the canonical
+  tautomer (`Part.skeleton`).
+- **InChI** is generated from the standardized drawn form (not the tautomer), so
+  it matches ChEMBL's `standard_inchi_key`. [`inchi.py`](inchi.py) holds the
+  InChI generation with the dative-bond fallback (D10).
 
-[`representations.py`](representations.py) reads the standardized molfile
-again, with the chiral flag turned into enhanced-stereo groups (CCD: always
-absolute), and derives the molecule's canonical CXSMILES and its parts: each
-distinct fragment with isotope labels removed, neutralized, its own standard
-InChI, CXSMILES, and Bemis–Murcko scaffold (no stereo), flagged organic if it
-contains carbon. [`inchi.py`](inchi.py) holds the shared InChI generation with
-the dative-bond fallback. The parts land in `core.*_molecule_parts`.
+`build_record` is the pool function of `build structure|activity`; molecules
+without an InChI count as not registered. The molecules land in
+`core.*_molecules`, deduplicated by hash, and their parts in
+`core.*_molecule_parts`. `registry build|compare` (`../registry/`) writes the
+same registrations into lwreg's table layout, as a cross-check.
+
+## Implemented: representations (D11, D13)
+
+[`representations.py`](representations.py) holds the helpers the registration
+shares: canonical tautomer, enhanced-stereo CXSMILES, stereoisomers, scaffold.
 
 [`counterions.py`](counterions.py) (D12) builds the reference keys of parts
 excluded from linking: ChEMBL's salt and solvent lists, and the structures of
@@ -61,8 +64,9 @@ counter-ion depends on the rest of the molecule and is decided in SQL during
 the build (`ingestion/entries.py`).
 
 For molecule linking (D13) every part also gets, from RDKit's canonical
-tautomer (stereo kept): its stereo-free SMILES and all stereoisomers its
-stereo description allows (up to 1,024; `stereo_capped` above). The tautomer
+tautomer (stereo kept): its stereo-free SMILES (the registration's no-stereo
+layer) and all stereoisomers its stereo description allows (up to 1,024;
+`stereo_capped` above). The tautomer
 search is limited to 100 tautomers and transformations by default
 (`set_max_tautomers`, `build ... --max-tautomers N`); worker processes set it
 in their pool initializer. The links
@@ -72,4 +76,4 @@ themselves are computed in SQL by `linking/molecule_links.py`.
 at least 7 heavy atoms, or on `resources/scaffold_allow_list.toml` (pyranose
 and furanose rings). It is applied at link time, so it needs no rebuild.
 
-`registry.py` is still a placeholder.
+

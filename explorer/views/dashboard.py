@@ -8,11 +8,11 @@ from rdkit import Chem
 from rdkit.Chem import Descriptors
 
 from common import (
-    LINK_TYPES,
     bar_chart,
     fmt,
     histogram,
     licensed,
+    link_types,
     metric,
     pdbbind_hidden_note,
     query,
@@ -174,7 +174,7 @@ with left:
     bar_chart(
         mol_links,
         "link_type",
-        sort=LINK_TYPES,
+        sort=link_types(db),
         log=True,
         title="Molecule links by type (log scale)",
     )
@@ -201,18 +201,30 @@ with mid:
         title="Best entry links by link type",
     )
 with right:
+    # Both are percentages up to 100 inclusive; least() puts 100 % into the last bin
+    # (99–100, 98–100) instead of a bin of its own that would end at 101 or 102.
     ident = query(
         db,
-        """SELECT floor(best_identity)::float AS bin, count(*) AS n
+        """SELECT least(floor(best_identity), 99)::float AS bin, count(*) AS n
            FROM derived.target_links GROUP BY 1 ORDER BY 1""",
     )
-    histogram(ident, "best sequence identity (%)", 1, title="Target links: identity")
+    histogram(
+        ident,
+        "best sequence identity (%), last bin 99–100 includes 100",
+        1,
+        title="Target links: identity",
+    )
     cov = query(
         db,
-        """SELECT floor(best_coverage / 2) * 2::float AS bin, count(*) AS n
+        """SELECT least(floor(best_coverage / 2) * 2, 98)::float AS bin, count(*) AS n
            FROM derived.target_links GROUP BY 1 ORDER BY 1""",
     )
-    histogram(cov, "coverage of the shorter sequence (%)", 2, title="Target links: coverage")
+    histogram(
+        cov,
+        "coverage of the shorter sequence (%), last bin 98–100 includes 100",
+        2,
+        title="Target links: coverage",
+    )
 
 # --------------------------------------------------------------------------- targets
 st.subheader("Targets")

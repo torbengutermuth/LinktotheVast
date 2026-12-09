@@ -1,5 +1,101 @@
 # To do
 
+(`processed_identical` and `stereo_subset` were `parent` and `set_subset` until
+2026-12-09; older sections use the old names.)
+
+## Next session (2026-12-10): start here
+
+1. **Decide the tautomer stereo fix** (`docs/cases.md` case 19). The canonical
+   tautomer merges 14 groups of stereoisomers on the full data (D/L-ribose,
+   aldohexoses, and cyclohex-1-enyl enantiomer and diastereomer pairs from
+   BindingDB and ChEMBL), and gives the affected molecules wrong stereoisomer
+   sets. Proposed: in `representations.canonical_tautomer`, when the tautomer set
+   holds the canonical skeleton in several stereo forms, take the one whose bonds
+   agree most with the drawn form (tautomers keep the drawn atom numbering), not
+   the alphabetical tie-break. Cost: the correct cis-4,5-diaryl-2-imidazoline and
+   H-phosphinate merges are lost (as before D19); one more tautomer enumeration per
+   molecule with defined stereo. Alternative: document as a known issue.
+   - If fixed: unit tests (704137/704138, D/L-erythrose, cis/trans
+     1,4-cyclohexanes stay apart, alanine), sample rebuild and `registry compare`,
+     then full rebuild (~4 h, script in the scratchpad was `rebuild_full.sh`:
+     alembic upgrade, `build structure`, `build activity`, `link molecules`,
+     `link sequences --reload-only` or a new search, `link targets`,
+     `link entries`). Measure the extra registration time.
+   - The sample checks (`ambiguity_check.py`, flip test) are described in case 19.
+2. **Update D19 and case 19** with the result; D19's "Full run" section holds the
+   numbers of 2026-12-09 to compare against.
+3. **Paper** (`paper/`): bring it to D19 (postponed by the owner on 2026-12-09).
+   Methods: "Standardization and Representations" (registration hash instead of
+   `chembl_structure_pipeline` + InChI; ChEMBL stereo absolute unless
+   `chirality = 0`; drawn-form fallback), the molecule-link table (`identical`,
+   `processed_identical`, `stereo_subset`, `stereo_different`), the 1/N sample
+   description, Discussion (chiral flag no longer read as racemic). Results and
+   comparisons: `numbers.tex` comes from the 2026-12-08 run, so `compare.py` and
+   `diversity.py` (data/builds/comparison_2026-12-08/) must be rerun on the
+   final build and `make_diversity_numbers.py` regenerated. Do this after item 1,
+   so the numbers are final.
+4. **Stable public IDs** (next section), then D20.
+
+## Stable public IDs (`VASTM…`, `VASTT…`, `VASTA…`), planned for 2026-12-10
+
+**Status 2026-12-09: agreed in principle by the owner, not started.** First
+step: write it down as **D20** in `docs/decisions.md`. Once IDs are published,
+the allocation rules can't easily be changed.
+
+**Why:** the keys in `core` (`structure_molecule_id`, ...) are regenerated on
+every build (`TRUNCATE ... CASCADE`). So they can't be cited, bookmarked or
+compared between releases. Prefixing them would only make them look citable.
+Public IDs must stay **stable across rebuilds**, as ChEMBL's `chembl_id` does
+next to its internal `molregno`.
+
+**Plan:**
+
+1. **Persistent allocation tables** in a new schema (e.g. `ids`, managed by
+   Alembic) that the builds never truncate. Each maps an identity to a number
+   that is never reused:
+   - molecules: registration hash → number (as lwreg's `molregno` with
+     `ON CONFLICT (fullhash) DO NOTHING`);
+   - targets: the sorted set of sequence MD5s, plus the source target for
+     named activity targets (D16) → number;
+   - activities: (source, source activity ID) → number.
+2. **Builds look up each identity's ID and allocate only new ones** (a join
+   plus `INSERT ... ON CONFLICT`). `core` rows get a public-ID column with a
+   foreign key into `ids`. That foreign key is safe: `TRUNCATE core ... CASCADE`
+   only reaches tables that reference `core`, not those `core` references. The
+   internal `<table>_id` keys stay for joins (CLAUDE.md convention); never add
+   a bare `id`.
+3. **Store integers and add the prefix only for display and export**
+   (`'VASTM' || n`): upper case, no zero-padding, e.g. `VASTM12345`.
+4. Explorer and exports show the public IDs. Update `docs/data-model.md`,
+   `README.md` and `CLAUDE.md`.
+
+**Agreed choices:**
+
+- **One molecule ID for both sides:** one `VASTM` per registration hash,
+  shared by structure and activity molecules. An `identical` link is then
+  "same `VASTM`". It doesn't conflict with D17: the per-source rows stay
+  separate and only share the ID.
+- **Separate prefixes per type** (`M`/`T`/`A`), one counter each.
+- **Identity changes:** the IDs hang on the registration hash, which depends
+  on the standardization and the RDKit version (the drawn-form fallback of
+  2026-12-09 changed a few hashes). Old IDs are kept, marked obsolete with a
+  successor, and never reused, as PDB and ChEMBL do.
+- **Only the full `linker`'s IDs are public.** `linker_sample` allocates its
+  own numbers.
+- **Order:** molecules and targets first. Activities already have stable
+  source IDs, so `VASTA` mainly gives one uniform handle across the three
+  sources.
+
+**Effort:** about a day: migration, allocation steps in both builds,
+explorer/export, D20 and docs. Build time hardly changes.
+
+**Related, optional:** views in schema `registry` (sample only) that show the
+joins to `core` through `registration_hash = registry.hashes.fullhash`. There
+are no foreign keys between the two on purpose: builds truncate `core`, and
+`registry` doesn't exist in the full `linker`. 4 of 278,901 sample activity
+molecules have no registry match, probably because the registry was built
+before the drawn-form fallback; `registry build --replace` should fix it.
+
 ## BindingDB as a third activity source (D18)
 
 **Status 2026-12-08: done.** Tasks 1–11 are complete. Release 202612 is
@@ -154,6 +250,13 @@ Found on 2026-12-07 while comparing PDBbind with ChEMBL
 
 ## 1. ChEMBL's chiral flag: we read it differently from how ChEMBL uses it
 
+**Status (2026-12-09):** tried on the sample as part of the molecule registry
+(`docs/decisions.md` D19, Proposed; `docs/cases.md` case 17): ChEMBL stereo
+read from `canonical_smiles` as absolute (option B), with an AND group only for
+`chirality = 0` (option D as refinement). On the sample, 636 of 1,285 ChEMBL
+`set_subset` links become `identical`/`parent`, 160 `stereo_different`. The
+`core` builds still use D11 until the owner decides.
+
 **Current treatment (D11, Accepted).**
 `molecules/representations.py::read_standardized` turns a ChEMBL molfile
 with chiral flag 0 into an AND group (`&1`, "racemic or relative"), and one
@@ -223,6 +326,13 @@ them, B does. BindingDB has the same pair; it was the reason BindingDB's
 `|r|` is read as absolute (D18), and there the two are now separated.
 
 ## 2. Explicit imine hydrogen breaks `set_subset` / `stereo_different` (molecule linking bug)
+
+**Status (2026-12-09):** fixed in the registry experiment only (D19,
+`molecules/registration.py::_remove_hs`: `RemoveHs` with
+`removeDefiningBondStereo`, so the H and its C=N stereo go; C=C stereo stays).
+On the sample, 38 ChEMBL `scaffold` links move up and 10 missing ones appear
+(`docs/cases.md` case 17). `molecules/standardize.py` and the `core` builds
+still have the bug.
 
 Case 13 in `docs/cases.md` (1U6Q, CCD `745`).
 

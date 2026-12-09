@@ -8,7 +8,7 @@ target, ChEMBL activity ID), and ``activity_entry_details`` (everything else).
 Which activities (decided 2026-12-01): every activity that could possibly be
 linked to a structure entry, i.e.
 
-- its compound has a structure (a molfile) that can be standardized, and
+- its compound has a structure (``canonical_smiles``) that can be registered, and
 - its assay's target has at least one protein sequence: a ChEMBL target with
   protein components, or a variant with a sequence.
 
@@ -30,11 +30,15 @@ only, never to the original target; variants without a sequence (ChEMBL's
 
 ChEMBL lives in another database, so rows are streamed with ``COPY ... TO
 STDOUT`` into temporary tables of the ``linker`` session and joined there
-(decision D6a). Molecules are standardized like the structure side's.
+(decision D6a). Molecules are registered like the structure side's (D19), from
+``canonical_smiles`` (the molfile's structure) with drawn stereo read as absolute;
+only a curated racemate (``molecule_dictionary.chirality = 0``) gets an AND group.
+The molfile's chiral flag is not used: it follows the depositor, not the chemistry
+(``docs/cases.md`` case 17).
 
 PDBbind (decision D17), if ``pdbbind_staging`` is loaded, is the second source
 of the same build: its targets join ChEMBL's in ``tmp_targets``, its ligands
-are standardized in the same pass, and its rows are filled after ChEMBL's in
+are registered in the same pass, and its rows are filled after ChEMBL's in
 the same transaction (:mod:`linktothevast.ingestion.sources.pdbbind.entries`).
 BindingDB (D18), if ``bindingdb_staging`` is loaded, is the third, in the same
 way and numbered after PDBbind
@@ -74,8 +78,8 @@ from linktothevast.ingestion.entries import (
 )
 from linktothevast.ingestion.sources.bindingdb import entries as bindingdb
 from linktothevast.ingestion.sources.pdbbind import entries as pdbbind
+from linktothevast.molecules.registration import chembl_kind
 from linktothevast.molecules.representations import DEFAULT_MAX_TAUTOMERS
-from linktothevast.molecules.standardize import MOLFILE
 
 logger = logging.getLogger(__name__)
 
@@ -372,7 +376,7 @@ LEFT JOIN data_validity_lookup dv ON dv.data_validity_comment = a.data_validity_
 WHERE a.assay_id IN ({LINKABLE_ASSAYS})
   AND EXISTS (
       SELECT 1 FROM compound_structures cs
-      WHERE cs.molregno = a.molregno AND cs.molfile IS NOT NULL)
+      WHERE cs.molregno = a.molregno AND cs.canonical_smiles IS NOT NULL)
   /*SAMPLE*/
 """
 
@@ -442,10 +446,10 @@ WHERE d.doc_id IN (SELECT doc_id FROM assays WHERE assay_id IN ({LINKABLE_ASSAYS
 """
 
 MOLECULES_QUERY = f"""
-SELECT cs.molregno, md.chembl_id, cs.molfile
+SELECT cs.molregno, md.chembl_id, cs.canonical_smiles, md.chirality::integer
 FROM compound_structures cs
 JOIN molecule_dictionary md ON md.molregno = cs.molregno
-WHERE cs.molfile IS NOT NULL
+WHERE cs.canonical_smiles IS NOT NULL
   AND cs.molregno IN (SELECT molregno FROM activities WHERE assay_id IN ({LINKABLE_ASSAYS}))
   /*SAMPLE*/
 """
@@ -471,7 +475,8 @@ SELECT a.activity_id, a.assay_id, a.doc_id, m.activity_molecule_id, at.activity_
 FROM tmp_activities a
 JOIN tmp_assay_targets at ON at.assay_id = a.assay_id AND at.activity_target_id IS NOT NULL
 JOIN tmp_standardized std ON std.source_id = a.molregno::text AND std.inchikey IS NOT NULL
-JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey AND m.source = '{SOURCE}'
+JOIN {C}.activity_molecules m
+  ON m.registration_hash = std.registration_hash AND m.source = '{SOURCE}'
 """
 
 FILL = [
@@ -481,7 +486,8 @@ FILL = [
     SELECT row_number() OVER (ORDER BY t.source_id::bigint), '{SOURCE}', t.source_id::bigint,
            t.label, m.activity_molecule_id
     FROM tmp_standardized t
-    JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey AND m.source = t.source
+    JOIN {C}.activity_molecules m
+      ON m.registration_hash = t.registration_hash AND m.source = t.source
     WHERE t.source = '{SOURCE}'
     """,
     KEPT,
@@ -697,7 +703,8 @@ def _stage(
         )
     )
     records = (
-        (str(molregno), chembl_id, MOLFILE, molfile) for molregno, chembl_id, molfile in rows
+        (str(molregno), chembl_id, chembl_kind(chirality), smiles)
+        for molregno, chembl_id, smiles, chirality in rows
     )
     standardize_into_temp(
         conn,
@@ -827,7 +834,8 @@ def build_activity(
                     "max_tautomers": max_tautomers,
                     **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
-                    "duplicate_inchikeys": result.duplicate_inchikeys,
+                    "duplicate_molecules": result.duplicate_molecules,
+                    "merged_different_inchikeys": result.merged_different_inchikeys,
                     "merged_molecules": result.merged_molecules,
                     "standardization_failures": result.standardization_failures,
                     "representation_failures": result.representation_failures,

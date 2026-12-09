@@ -57,11 +57,11 @@ measurement context are kept.
 
 ### 2. Molecule registry and molecule linking
 
-`src/linktothevast/molecules/` standardizes source molecules
-(`standardize.py`, implemented: standard InChI after `chembl_structure_pipeline`
-standardization). Planned: it computes per-molecule keys (structure, parent,
-constitution, stereo, scaffold) and derives molecule links of the types in
-decision D2 by joining on those keys. Structure logic is pure Python over RDKit
+`src/linktothevast/molecules/` registers source molecules (`registration.py`,
+D19: RDKit standardization, canonical tautomer, RDKit's registration hash for the
+molecule and each part, standard InChI on the drawn form) and computes the keys
+the molecule links of decision D2 join on (hashes, stereo-free SMILES,
+stereoisomers, scaffolds); `linking/molecule_links.py` joins on them in SQL. Structure logic is pure Python over RDKit
 objects; a thin layer handles persistence.
 
 ### 3. Sequences and target linking

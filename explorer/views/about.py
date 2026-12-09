@@ -13,7 +13,7 @@ st.markdown(
     """
 LinktotheVast links **activity entries** (measured affinities from ChEMBL, BindingDB and
 PDBbind) to **structure entries** (ligands in PDB structures). A pair is linked when the
-molecules are linked (identical, parent, salt/mixture subset, stereo-different or shared
+molecules are linked (identical, processed identical, stereo subset, stereo-different or shared
 scaffold) **and** the targets are linked (BLAST, at least 90 % identity over 70 % of the
 shorter sequence). For each link the binding site is compared residue by residue, so
 mutations near the ligand are visible.

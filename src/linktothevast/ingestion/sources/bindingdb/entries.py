@@ -54,7 +54,7 @@ from linktothevast.ingestion.entries import (
     sample_condition,
 )
 from linktothevast.ingestion.sources.bindingdb.tsv import CHEMBL_SOURCE
-from linktothevast.molecules.standardize import CXSMILES
+from linktothevast.molecules.registration import CXSMILES
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,8 @@ SELECT b.reactant_set_id, b.monomer_id, b.entry_doi, m.activity_molecule_id,
        t.activity_target_id
 FROM tmp_bindingdb b
 JOIN tmp_standardized std ON std.source_id = '{SOURCE_PREFIX}' || b.monomer_id
-JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey AND m.source = '{SOURCE}'
+JOIN {C}.activity_molecules m
+  ON m.registration_hash = std.registration_hash AND m.source = '{SOURCE}'
 JOIN tmp_bindingdb_targets t
   ON t.sequence_set_md5 = b.sequence_set_md5 AND t.target_key = b.target_key
 WHERE b.skip_reason IS NULL
@@ -193,7 +194,8 @@ FILL = [
            '{SOURCE}', split_part(t.source_id, '{SOURCE_SEPARATOR}', 2)::bigint,
            m.activity_molecule_id
     FROM tmp_standardized t
-    JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey AND m.source = t.source
+    JOIN {C}.activity_molecules m
+      ON m.registration_hash = t.registration_hash AND m.source = t.source
     WHERE t.source = '{SOURCE}'
     """,
     f"""

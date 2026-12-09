@@ -5,8 +5,8 @@ ligand copy of a structure entry and **every activity source separately**
 (ChEMBL, PDBbind; decided 2026-12-03 with D17), in two steps:
 
 1. **Molecule:** keep the links with the most specific molecule link type
-   (``identical`` > ``parent`` > ``set_subset`` > ``stereo_different`` >
-   ``scaffold``; the type's ID is its rank).
+   (``identical`` > ``processed_identical`` > ``stereo_subset`` >
+   ``stereo_different`` > ``scaffold``; the type's ID is its rank).
 2. **Target:** rank the activity targets those links reach by, in order:
    higher ``site_coverage``; no binding-site mutation; more matched activity
    sequences; higher merged bit score; higher merged identity; the more

@@ -10,8 +10,8 @@
   InChIKey.
 
 Both are computed exactly like molecule parts (isotopes removed,
-neutralized; :func:`~linktothevast.molecules.representations.describe_part`),
-so they compare with ``*_molecule_parts.inchikey``. When a part counts as a
+neutralized; :mod:`~linktothevast.molecules.registration`, D19), so they
+compare with ``*_molecule_parts.inchikey``. When a part counts as a
 counter-ion depends on the rest of the molecule and is decided in SQL during
 the build (``ingestion/entries.py``).
 """
@@ -25,8 +25,7 @@ from pathlib import Path
 import chembl_structure_pipeline
 from rdkit import Chem
 
-from linktothevast.molecules.representations import describe_part
-from linktothevast.molecules.standardize import StandardizationError, from_smiles
+from linktothevast.molecules import registration as reg
 
 DATA_DIR = Path(chembl_structure_pipeline.__file__).parent / "data"
 LIST_FILES = ("salts.smi", "solvents.smi")
@@ -49,8 +48,7 @@ def counterion_keys() -> dict[str, str]:
             mol = Chem.MolFromSmiles(smiles)
             if mol is None:
                 continue
-            for fragment in Chem.GetMolFrags(mol, asMols=True):
-                part = describe_part(fragment)
+            for part in reg.register_molecule(mol).parts:
                 if part.inchikey:
                     keys.setdefault(part.inchikey[:14], name)
     return keys
@@ -61,8 +59,8 @@ def unwanted_keys(structures: Iterable[tuple[str, str | None]]) -> dict[str, str
     keys: dict[str, str] = {}
     for code, smiles in structures:
         try:
-            parts = from_smiles(smiles or "").representations.parts
-        except StandardizationError:
+            parts = reg.register_molecule(reg.read_input(reg.SMILES, smiles)).parts
+        except Exception:  # unparsable or unusual structures: no key
             continue
         for part in parts:
             if part.inchikey:

@@ -53,7 +53,7 @@ from linktothevast.ingestion.entries import (
     sample_condition,
 )
 from linktothevast.ingestion.sources.pdb.entries import PROTEIN_SEQUENCES, SEQUENCE_SETS
-from linktothevast.molecules.standardize import SMILES
+from linktothevast.molecules.registration import SMILES
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,8 @@ INSERT INTO tmp_pdbbind_kept
 SELECT p.line_number, p.pdb_id, p.comp_id, m.activity_molecule_id, et.activity_target_id
 FROM tmp_pdbbind p
 JOIN tmp_standardized std ON std.source_id = '{SOURCE_PREFIX}' || p.comp_id
-JOIN {C}.activity_molecules m ON m.inchikey = std.inchikey AND m.source = '{SOURCE}'
+JOIN {C}.activity_molecules m
+  ON m.registration_hash = std.registration_hash AND m.source = '{SOURCE}'
 JOIN tmp_pdbbind_entry_targets et ON et.entry_id = p.pdb_id
 WHERE p.skip_reason IS NULL
 """
@@ -193,7 +194,8 @@ FILL = [
                + row_number() OVER (ORDER BY t.source_id),
            '{SOURCE}', split_part(t.source_id, '{SOURCE_SEPARATOR}', 2), m.activity_molecule_id
     FROM tmp_standardized t
-    JOIN {C}.activity_molecules m ON m.inchikey = t.inchikey AND m.source = t.source
+    JOIN {C}.activity_molecules m
+      ON m.registration_hash = t.registration_hash AND m.source = t.source
     WHERE t.source = '{SOURCE}'
     """,
     f"""

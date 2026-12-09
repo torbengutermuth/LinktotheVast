@@ -6,16 +6,16 @@ Guidance for Claude Code when working in this repository.
 
 LinktotheVast (package and CLI `linktothevast`) links **activity entries** (ChEMBL, BindingDB, PDBbind) to
 **structure entries** (PDB, PDBbind). A pair is linked only when their
-molecules are linked (RDKit-based registry: `identical` / `parent` /
-`set_subset` / `stereo_different` / `scaffold`) **and** their targets are linked
+molecules are linked (RDKit-based registry: `identical` / `processed_identical` /
+`stereo_subset` / `stereo_different` / `scaffold`; `parent` and `set_subset` before 2026-12-09) **and** their targets are linked
 (BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10).
 
 **Status:** early. Implemented: downloading PDB and ChEMBL, loading them into
 PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
-(`structure_*`, `activity_*`: molecules as standard InChI with CXSMILES and
-parts, targets as protein sequences, entries; decisions D10, D11,
-`docs/data-model.md`). Molecule
-standardization lives in `molecules/standardize.py`. Molecule links
+(`structure_*`, `activity_*`: molecules identified by RDKit registration hash, with
+standard InChI, CXSMILES and parts, targets as protein sequences, entries; decisions D10,
+D11, D19, `docs/data-model.md`). Molecule
+registration lives in `molecules/registration.py`. Molecule links
 (`derived.molecule_links`, D2/D13, `linking/molecule_links.py`) are
 implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
 links (`linking/target_links.py`, `link targets`, D3/D15) are implemented and
@@ -34,6 +34,14 @@ re-ranks existing links in about a minute. BindingDB is the third activity sourc
 `ingestion/sources/bindingdb/`, `download|load bindingdb`, built inside `build activity`
 without its ChEMBL imports; release 202612 loaded into `bindingdb_staging` and run on the full
 data 2026-12-08, `docs/bindingdb-integration-report-2026-12-08.md`; stereo read as absolute).
+Molecule registration (D19, Proposed, branch `lwreg`, sample and full data 2026-12-09): the `core`
+builds register molecules with RDKit's registration hash instead of `chembl_structure_pipeline`
+(ChEMBL from `canonical_smiles`, stereo absolute unless `chirality = 0`; molecules deduplicated
+by hash, migration 0017), and `link molecules` joins `identical`/`processed_identical` on the
+hashes; the full `linker` is at 0017 with this build (D19 "Full run"). Known issue: the canonical
+tautomer can merge stereoisomers (14 groups on the full data, `docs/cases.md` case 19; fix
+proposed in `todo.md`). `registry build|compare` (schema `registry`, lwreg's tables, sample
+only) is the cross-check (`docs/cases.md` case 17).
 
 ## Commands
 
@@ -64,6 +72,8 @@ uv run linktothevast link molecules [--min-scaffold-atoms 7]   # derived.molecul
 uv run linktothevast link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
 uv run linktothevast link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
 uv run linktothevast link entries [--selection-only]  # derived.entry_links + entry_link_details (D4)
+uv run linktothevast registry build --database-url <linker_sample URL> [--replace]  # D19, sample only
+uv run linktothevast registry compare --database-url <linker_sample URL>  # vs derived.molecule_links
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -141,16 +151,14 @@ ingestion/sources/
                           REPLACED_INDEXES (B-tree too large for PG12+) are skipped and rebuilt as hash;
                           organize_schemas moves tables into topic schemas (SCHEMAS) + search_path
 resources/unwanted_ligands.csv   package data, loaded into the unwanted_ligands table
-molecules/standardize.py  pure: molfile/SMILES → chembl_structure_pipeline → standard InChI(Key);
-                          no get_parent (salts kept); calls representations on the same molfile
 molecules/inchi.py        InChI from molfile; dative bonds removed only if InChI fails
-molecules/representations.py  D11: chiral flag → enhanced stereo CXSMILES (CCD = absolute),
-                          parts (fragments: isotopes removed, neutralized, InChI, scaffold);
-                          canonical tautomer (limit set_max_tautomers, per worker process)
+molecules/representations.py  shared helpers: canonical tautomer (limit set_max_tautomers, per
+                          worker process), enhanced-stereo CXSMILES, stereoisomers, scaffold
 molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwanted ligands;
                           FLAG_PARTS in ingestion/entries.py sets is_counterion/is_unwanted/is_linkable
-ingestion/entries.py      shared build steps: spawn pool standardization, COPY helpers,
-                          InChIKey dedup + reports (DATA_DIR/builds/<side>/), core.build_info
+ingestion/entries.py      shared build steps: spawn pool registration (registration.build_record),
+                          COPY helpers, dedup by registration hash + reports
+                          (DATA_DIR/builds/<side>/), core.build_info
 ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
 ingestion/sources/chembl_entries.py build_activity: define_targets (one variant target per
                           variant sequence, <name>_variant<n>, D16), COPY from
@@ -166,7 +174,8 @@ ingestion/sources/bindingdb/ D18: download.py (release from the download page, M
                           entries.py (non-ChEMBL rows; target per name + sequence set; one
                           entry per measurement; documents per BindingDB Entry DOI)
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
-                          ON CONFLICT DO NOTHING into derived.molecule_links
+                          ON CONFLICT DO NOTHING into derived.molecule_links; then
+                          tautomeric_stereo_only for stereo_different (tautomer hash, Python)
 molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms or the
                           allow-list resources/scaffold_allow_list.toml (sugar rings)
 linking/sides.py          require_matching_builds: both sides from comparable builds (D13, D14)
@@ -183,6 +192,16 @@ sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, r
 sequences/rules.py        storage thresholds and the identity rule of D3
 sequences/btop.py         btop trace-back -> residue positions (for binding-site differences)
 sequences/search.py       search_sequences: export, blastp per chunk, COPY hits into derived
+molecules/registration.py D19 (pure), used by the core builds: SMILES inputs (KINDS; ChEMBL
+                          stereo absolute unless chirality = 0, chembl_kind), RemoveHs (incl.
+                          imine H)/Normalize/Uncharger, canonical tautomer (the drawn form is
+                          hashed if the tautomer loses defined stereo; skeleton stays the
+                          tautomer's), RegistrationHash layers for molecule, parts and
+                          scaffolds, InChI on the drawn form
+registry/build.py         D19 cross-check: schema registry (lwreg tables + source_molecules,
+                          mixture_parts, part_stereoisomers, scaffolds); inputs from the current
+                          core build; refuses the full data unless --allow-full
+registry/compare.py       D19: registry link levels vs derived.molecule_links (temp tables only)
 ```
 
 Key invariants to preserve when touching ingestion:

@@ -83,7 +83,30 @@ def side_colors() -> dict[str, str]:
     return {k: palette_color(v) for k, v in SIDE_POSITIONS.items()}
 
 
-LINK_TYPES = ["identical", "parent", "set_subset", "stereo_different", "scaffold"]
+def link_types(database: str) -> list[str]:
+    """The molecule link type names, most specific first, as the database names them
+    (``parent`` and ``set_subset`` became ``processed_identical`` and ``stereo_subset``
+    with migration 0016, so databases at different revisions use different names).
+
+    Not cached: the pages filter on these names, and a name cached from before a rename
+    matches no row. The table has five rows."""
+    df = run(
+        database,
+        "SELECT name FROM derived.molecule_link_types ORDER BY molecule_link_type_id",
+    )
+    return df["name"].tolist()
+
+
+def link_types_key(prefix: str, database: str, names: list[str]) -> str:
+    """Widget key for a link type filter: a new key when the names change, so a
+    selection kept in the session from before a rename is not reused."""
+    return f"{prefix}_{database}_{','.join(names)}"
+
+
+def has_column(database: str, schema: str, table: str, column: str) -> bool:
+    """Whether ``schema.table`` (as this session sees it, public views included) has ``column``."""
+    df = query(database, f"SELECT * FROM {schema}.{table} LIMIT 0")
+    return column in df.columns
 
 
 # --------------------------------------------------------------------------- database
@@ -297,9 +320,22 @@ def parse_molecule(representation: str):
     return mol
 
 
+#: Highlight for atoms and bonds that differ between two drawn molecules (RGBA).
+DIFFERENCE_COLOR = (1.0, 0.45, 0.35, 0.55)
+
+
 @lru_cache(maxsize=50_000)
-def draw_svg(representation: str | None, width: int = 260, height: int = 180) -> str | None:
-    """SVG drawing of a SMILES/CXSMILES, molfile, or InChI; None if it can't be parsed."""
+def draw_svg(
+    representation: str | None,
+    width: int = 260,
+    height: int = 180,
+    atoms: tuple[int, ...] = (),
+    bonds: tuple[int, ...] = (),
+) -> str | None:
+    """SVG drawing of a SMILES/CXSMILES, molfile, or InChI; None if it can't be parsed.
+
+    ``atoms`` and ``bonds`` (indices as :func:`parse_molecule` reads the representation)
+    are highlighted in :data:`DIFFERENCE_COLOR`."""
     if not representation or not isinstance(representation, str):
         return None
     try:
@@ -311,26 +347,47 @@ def draw_svg(representation: str | None, width: int = 260, height: int = 180) ->
         opts.addStereoAnnotation = True
         opts.clearBackground = True
         opts.padding = 0.08
-        rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol, kekulize=False)
+        rdMolDraw2D.PrepareAndDrawMolecule(
+            drawer,
+            mol,
+            kekulize=False,
+            highlightAtoms=list(atoms),
+            highlightBonds=list(bonds),
+            highlightAtomColors={i: DIFFERENCE_COLOR for i in atoms},
+            highlightBondColors={i: DIFFERENCE_COLOR for i in bonds},
+        )
         drawer.FinishDrawing()
         return drawer.GetDrawingText()
     except Exception:  # noqa: BLE001 - a bad structure should not break the page
         return None
 
 
-def data_uri(representation: str | None, width: int = 260, height: int = 180) -> str | None:
-    svg = draw_svg(representation, width, height)
+def data_uri(
+    representation: str | None,
+    width: int = 260,
+    height: int = 180,
+    atoms: tuple[int, ...] = (),
+    bonds: tuple[int, ...] = (),
+) -> str | None:
+    svg = draw_svg(representation, width, height, atoms, bonds)
     if svg is None:
         return None
     return svg_uri(svg)
 
 
-def show_molecule(representation: str | None, width: int = 360, height: int = 260, caption=None):
-    svg = draw_svg(representation, width, height)
-    if svg is None:
+def show_molecule(
+    representation: str | None,
+    width: int = 360,
+    height: int = 260,
+    caption=None,
+    atoms: tuple[int, ...] = (),
+    bonds: tuple[int, ...] = (),
+):
+    uri = data_uri(representation, width, height, atoms, bonds)
+    if uri is None:
         st.caption("(no drawing)")
     else:
-        st.image(data_uri(representation, width, height), caption=caption)
+        st.image(uri, caption=caption)
 
 
 def detect_molecule(t: str) -> str:

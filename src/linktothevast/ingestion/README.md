@@ -315,12 +315,14 @@ Rules (decisions D1, D3, D5, D10; tables in
   ChemAxon's `|r|` flag ignored), the target one per (target name, distinct chain sequences), one
   entry per (reactant set, measurement), documents per `BindingDB Entry DOI`.
   Unusable rows are written to `DATA_DIR/builds/activity/bindingdb_skipped.csv`.
-- **Molecules:** standardized, one per InChIKey (on the activity side one per
-  source and InChIKey: PDBbind's and BindingDB's are not merged with ChEMBL's, D17,
-  D18). Each build writes
-  `DATA_DIR/builds/<side>/molecule_duplicates.csv` (InChIKeys shared by
-  several source molecules, flagging different InChIs) and
-  `standardization_failures.csv`, and prints the counts.
+- **Molecules:** registered (D19, `molecules/registration.py`), one per registration
+  hash (on the activity side one per source and hash: PDBbind's and BindingDB's are
+  not merged with ChEMBL's, D17, D18). ChEMBL compounds are read from
+  `compound_structures.canonical_smiles` with `molecule_dictionary.chirality`
+  (drawn stereo absolute, an AND group only for `chirality = 0`). Each build writes
+  `DATA_DIR/builds/<side>/molecule_duplicates.csv` (hashes shared by several source
+  molecules, flagging different InChIKeys) and `standardization_failures.csv`, and
+  prints the counts.
 
 `core.build_info` records the source release, tool versions, and row counts
 of the current build of each side.

@@ -10,6 +10,10 @@ and linked with all four `link` commands (`linker`, or `linker_sample` for the
 1/10 sample, D14). 3QRJ and CHEMBL1862 are sample extras
 (`resources/sample_extras.toml`), so case 1 is in every sample.
 
+The molecule link types `processed_identical` and `stereo_subset` were called
+`parent` and `set_subset` until 2026-12-09 (D2, migration 0016); cases written
+before use the old names, and their queries need the new ones.
+
 ---
 
 ## 1. 3QRJ: an engineered mutation in the binding site (T315I)
@@ -783,3 +787,397 @@ ORDER BY 1, 3, 4;
 SELECT DISTINCT monomer_id, smiles, ligand_name
 FROM bindingdb_staging.reactant_sets WHERE monomer_id IN (12072, 12073);
 ```
+
+## 16. `set_subset` with direction `equal`: why not `parent`? (molecule linking, D2)
+
+**Question (2026-12-08).** `set_subset` links can have `subset_direction =
+'equal'`: both parts enumerate the same set of stereoisomers. Shouldn't these
+be `parent`?
+
+**Answer.** Not under the rule as written. `parent` needs the part's
+CXSMILES **and** its standard InChI to be equal; `set_subset` only compares
+the stereo-free SMILES and the enumerated stereoisomers. Of the 14,343
+`set_subset` molecule pairs on the full data (second run of 2026-12-08), 493
+are `equal` (ChEMBL 339, BindingDB 136, PDBbind 18). They fall into three
+groups:
+
+| Group | Pairs | Same CXSMILES | Same InChI | Example |
+| --- | --- | --- | --- | --- |
+| Tautomers: same canonical tautomer, InChI of the drawn form differs | 409 | yes | no | `22E` (4AW2) / CHEMBL5209373, `A1ADG` (8VQY) / CHEMBL1972381 |
+| CCD absolute, ChEMBL flag 0 (`&1`), one isomer each | 33 | no (`a` vs `&1` only) | yes | varenicline `QMR` (4AFG) / CHEMBL1076903; `A1AZC` (9CM3) / CHEMBL5965059 |
+| Undefined stereo on one side, racemic (`&1`) on the other | 51 | no | no | `O7Z` (6Y1E) / CHEMBL1256718, `DO0` (7SZC) / CHEMBL5846532 |
+
+- **Tautomers (409).** Both sides write the same SMILES because SMILES come
+  from RDKit's canonical tautomer (D13), but standard InChI is computed on the
+  drawn structure and only merges some mobile-H tautomers (keto–enol,
+  1,3-shifts across carbon, exocyclic methylene are not merged). 94 of them
+  have more than one stereoisomer: the tautomer removes a stereocentre the
+  InChI still has (thiazolidinediones, e.g. a troglitazone analogue). D2 says
+  "structures drawn as different tautomers compare equal", but the SQL of
+  `parent` (and of `identical`) also requires the InChI, so they drop to
+  `set_subset`. `same_inchi` is false on these links.
+- **Absolute against `&1` (33).** The CCD writes the stereo absolute (`a`),
+  ChEMBL with chiral flag 0 as `&1`; both enumerate the same single isomer,
+  and the InChI is equal. Only the enhanced-stereo label in the CXSMILES
+  differs.
+- **Undefined vs racemic (51).** The CCD gives no stereo (both
+  configurations possible), ChEMBL marks the centre `&1` (racemic or
+  relative); both enumerate the same two isomers. "Unknown" and "racemate"
+  are different statements, so `set_subset`/`equal` is a fair description.
+
+Tautomer examples (InChI of the CCD component, then of the activity molecule;
+the part SMILES is the same on both sides):
+
+- `040` / CHEMBL1829214, keto against enol (ChEMBL draws the enol):
+  `…/h2-5H,6H2,1H3,(H,14,15)` against `…/h2-6,13H,1H3,(H,14,15)/b10-6-`.
+- `55E` / CHEMBL501724: the CCD puts a CH2 into the pyrimidinone ring
+  (`10H2`), ChEMBL has the aromatic NH form (`(H,18,19,21)`).
+- `22E` (4AW2) / CHEMBL5209373: the CCD has an H on ring carbon 21 instead of
+  the indole NH (`h3-12,21H` against `h3-12,26H`).
+- `Y8L` / BindingDB 81441: the CCD has a CH2 in the aniline ring and no NH
+  (`h3,5-8,20H,4,9-12H2`), BindingDB the aminopyrimidine
+  (`h3-8,20H,9-12H2,…,(H,21,22,23)`).
+- `A1ADG` (8VQY) / CHEMBL1972381: here ChEMBL has the odd form, an exocyclic
+  methylene with NH (`h3-10,17H,2H2,1H3`) against 2-methylquinazolinone
+  (`h3-10H,1-2H3`).
+- `TDZ` / PDBbind `GD4` (troglitazone): `/t19-,24-` against `/t19-,24+`.
+  C19 is the thiazolidinedione's C5, which the enol tautomer removes; the two
+  epimers interconvert in solution, and the canonical tautomer makes them one.
+
+Several of these are CCD definitions with an sp3 carbon in an aromatic ring,
+which the canonical tautomer repairs. They are unrelated to the explicit
+imine H defect of case 13: there the InChIKey is equal and the SMILES differ.
+
+**Effect.** Small: levels 2 and 3 are both in the high-quality subset; only
+the best-link step 1 (most specific level per copy) can prefer another
+activity molecule with a real `parent` link. Changing it is a change to D2
+(owner's decision); options:
+
+1. `parent` on equal stereoisomer sets plus equal InChI (catches the
+   absolute-against-`&1` group);
+2. `parent` on equal CXSMILES alone, keeping `same_inchi` as the flag
+   (catches the tautomer group, as D2's text on tautomers intends).
+
+Since D19 (registration hash, 2026-12-09) these groups no longer describe the
+equal sets: case 18.
+
+**Look it up.**
+
+```sql
+SELECT ps.smiles = pa.smiles AS same_smiles, ps.inchi = pa.inchi AS same_inchi,
+       ps.n_stereoisomers, count(*)
+FROM derived.molecule_links l
+JOIN core.structure_molecule_parts ps USING (structure_molecule_part_id)
+JOIN core.activity_molecule_parts pa USING (activity_molecule_part_id)
+WHERE l.molecule_link_type_id = 3 AND l.subset_direction = 'equal'
+GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+```
+
+## 17. ChEMBL's chiral flag 0 is not "racemic": morphine, and the registry on the sample (D19)
+
+**Question (2026-12-09).** D11 reads a ChEMBL molfile with chiral flag 0 as an
+AND group (`&1`, "racemic or relative"). Is that how ChEMBL means it, and could
+`molecule_dictionary.chirality` replace reading the molfiles?
+
+**Answer.** No to both. ChEMBL's molfiles are V2000 without enhanced stereo,
+ChEMBL documents no meaning for the flag, and its value follows the depositor:
+
+| | flag 0 | flag 1 |
+| --- | --- | --- |
+| curated single stereoisomer (`chirality = 1`), stereo drawn | 2,979 | 2,339 |
+| curated racemate (`chirality = 0`), stereo drawn | 151 | 165 |
+
+Morphine, tacrolimus, amphotericin B and ergotamine are single natural
+stereoisomers with flag 0, so D11 makes them "racemic"; butaclamol, iloprost
+and misoprostol are racemates with flag 1. Among compounds with drawn stereo,
+flag 1 is set for 25 % of literature compounds, 24 % from BindingDB, 6 % from
+patents, 77 % from MMV and 92 % from PubChem. ChEMBL's own standard InChIKey
+ignores the flag. `chirality` is curated only for drugs and clinical
+candidates (−1, "unchecked", for 2,883,273 of 2,897,819 compounds).
+
+D19 therefore reads ChEMBL's drawn stereo as absolute and uses only
+`chirality = 0` for an AND group; the flag becomes a column. In the sample's
+registry, 9 ChEMBL molecules get an AND group (the current build: 38,167
+linkable parts).
+
+**Effect on the sample** (`registry compare`, ChEMBL pairs, current type →
+registry level):
+
+| Current | → identical | → parent | → set_subset | → stereo_different | → scaffold |
+| --- | --- | --- | --- | --- | --- |
+| identical (1,196) | 1,196 | | | | |
+| parent (115) | 2 | 113 | | | |
+| set_subset (1,285) | 550 | 86 | 489 | 160 | |
+| stereo_different (496) | | | 21 | 475 | |
+| scaffold (66,437) | 22 | 6 | 4 | 6 | 66,399 |
+| no link | 4 | | 3 | | 3 |
+
+(Rows and columns use the names of the time: `parent` is `processed_identical`,
+`set_subset` is `stereo_subset`. After the fresh sample activity build of
+2026-12-09 the ChEMBL numbers are the same; BindingDB moves only 4
+`stereo_subset` tautomer pairs to `identical` and 8 imine-H pairs, see D19.)
+
+- **Up (636):** all flag 0; 573 with `chirality = −1`, 63 curated single
+  stereoisomers. Same compound, same stereo, only `&1` against absolute.
+- **Down (160):** ChEMBL drew the other enantiomer of the CCD ligand, which
+  `&1` used to hide. Example: `A1C7A` ("Bupivacaine", drawn (R) in the CCD)
+  against CHEMBL1200749 (levobupivacaine hydrochloride, (S), flag 0, curated
+  single stereoisomer): enantiomers, now `stereo_different`. Also `Y27`
+  ((R)-Y-27632) against CHEMBL540097 (drawn (S)) and `SLQ` ((2S)) against
+  CHEMBL518800 ((R)).
+- **From `scaffold` and no link (48):** mostly the imine-H fix of D19 (case
+  13), e.g. `ALG` (`[H]/N=C(\N)/NCCCC(=O)O`) and CHEMBL21157
+  (`N=C(N)NCCCC(=O)O`), `LVO` and CHEMBL467058 (laninamivir octanoate),
+  `4HX` and CHEMBL427286, and amidines and guanidines in `10V`, `QKK`, `27I`,
+  `A1E6D`.
+- **Tautomer hash:** before the fix of D19, 36 pairs reached the `tautomer`
+  level only because RDKit's tautomer hash drops stereo at tautomeric atoms:
+  bupropion's (R) `Y60` and (S) CHEMBL249669 (alpha-amino ketone), the E/Z
+  isomers of `2CR`'s cyano-diene, the nitrile alpha-carbon of `ZGW`. With
+  the level restricted to different skeletons, nothing is left: the canonical
+  tautomer already merges every tautomer pair the hash finds on the sample.
+
+**Follow-up question (2026-12-09): aren't (R)- and (S)-bupropion the same
+molecule?** Chemically, close to it. The centre carries an acidic H alpha to
+the ketone and racemizes through the enol in water (racemization; with one
+centre it is not an epimerization), which is why bupropion is given and
+mostly tested as the racemate. An "(S)" value is measured on a mixture that
+equilibrates, and the (R) form in `Y60` is the one the protein selected.
+`stereo_different` understates that link.
+
+The tautomer hash is still not the right test for it. It drops the stereo
+of every atom and bond in a tautomeric system, whether the centre is labile
+or not: the E/Z isomers of `2CR` are not interconverting, and with RDKit's
+defaults the same reasoning removes the stereo of amino-acid alpha-carbons
+and of ibuprofen (D13), which are configurationally stable on assay time
+scales. Whether a centre is labile depends on how acidic its C–H is
+(1,3-dicarbonyl, alpha-aryl/alpha-amino ketone, thiazolidinedione C5 as in
+`TDZ`/`GD4` of case 16, glutarimide C3 as in thalidomide) and on the
+conditions. Options (D2/D13 change, owner's decision):
+
+1. keep `stereo_different` and record on the link that the stereo differs
+   only at tautomeric atoms (9 pairs on the sample: 7 ChEMBL, 2 BindingDB);
+2. a curated SMARTS list of labile centres, set to undefined before the
+   stereoisomers are enumerated, so such pairs become `set_subset`.
+
+**Decided (2026-12-09): option 1.** `derived.molecule_links.tautomeric_stereo_only`
+(migration 0016, filled by `link molecules`) is true for `stereo_different`
+links whose compared parts have the same RDKit tautomer hash (v2), false for
+the others, NULL for the other types. The hash keeps the stereo of amino
+acids, ibuprofen and stilbene apart, but also flags non-labile E/Z bonds in a
+conjugated system (`2CR`), so it is a filter, not a merge. The explorer's
+*Molecule links* page filters on it. Since the core builds register (D19,
+second step) the flag compares the parts' stored tautomer layers; on the
+rebuilt sample 11 links have it.
+
+**Second follow-up (2026-12-09): hash instead of CXSMILES and InChI.** The owner
+chose to build `core` with the registration (D19, "option B"): molecules are one
+per registration hash, and `identical`/`processed_identical` join on the hashes.
+Dropping InChI from the rule alone changes about 10 sample links (tautomers
+standard InChI keeps apart, case 16); the rest of the shift comes from the
+stereo rule and the imine H (numbers in D19). The rebuild showed a side effect:
+the hash is computed on the canonical tautomer, and where that tautomer moves a
+double bond, the bond's stereo (or that of a centre next to it) is gone, so
+stereoisomers merge. On the sample this merges 83 groups of activity compounds,
+e.g. CHEMBL1956800/CHEMBL3623270 (Z/E benzylidene thiohydantoin), CHEMBL1419423/
+CHEMBL1560234 (Z/E dehydroamino-acid amide, `C(=O)N/C(=C/Ar)` becomes the
+N-acyl imine), CHEMBL5219205/CHEMBL5220856 (deuterated (R)/(S)-bupropion).
+Before, the InChI (from the drawn form) kept them apart. The owner chose to
+keep them apart: where the canonical tautomer has fewer defined stereo elements
+than the drawn form, the drawn form is hashed (`registered_drawn_form`; the
+skeleton and stereoisomers stay the tautomer's). That leaves 5 merges with
+different InChIKeys (4 tautomers, and BindingDB 704137/704138, a cyclohexene
+whose ring double-bond shift turns R into S), and 14 ligand pairs with stereo at
+a tautomeric bond (`5BM`, `7YY`, `8E1`, ...) drop from `identical` or
+`processed_identical` to `stereo_subset` with equal sets (D19, third step).
+
+```sql
+-- in linker_sample: the merged sources of CHEMBL1956800 (no row since the third step)
+SELECT m.activity_molecule_id, m.smiles, string_agg(s.chembl_id, ' ')
+FROM core.activity_molecules m JOIN core.activity_molecule_sources s USING (activity_molecule_id)
+WHERE m.source = 'chembl'
+GROUP BY 1, 2 HAVING COUNT(*) > 1 AND m.activity_molecule_id IN (
+    SELECT activity_molecule_id FROM core.activity_molecule_sources WHERE chembl_id = 'CHEMBL1956800');
+```
+
+**Look it up** (in `linker_sample`; the flag and `chirality` of each ChEMBL
+source molecule, and the registered form):
+
+```sql
+SELECT sm.label, sm.chembl_chiral_flag, sm.chembl_chirality, sp.smiles
+FROM registry.source_molecules sm
+JOIN registry.structure_properties sp USING (molregno)
+WHERE sm.source = 'chembl' AND sm.label IN ('CHEMBL1200749', 'CHEMBL249669');
+
+-- in chembl_37: flag and curated chirality of morphine
+SELECT md.chembl_id, md.chirality,
+       btrim(substring(split_part(cs.molfile, E'\n', 4) from 13 for 3)) AS chiral_flag
+FROM molecule_dictionary md JOIN compound_structures cs USING (molregno)
+WHERE md.chembl_id = 'CHEMBL70';
+```
+
+## 18. `stereo_subset` with direction `equal` under the registration hash (molecule linking, D2, D19)
+
+**Question (2026-12-09).** After the switch to the registration hash (D19, with
+the drawn form registered where the canonical tautomer loses stereo), why are
+there still `stereo_subset` links whose two parts enumerate the same set of
+stereoisomers?
+
+**Answer.** The two levels compare different things:
+
+- `identical` and `processed_identical` compare registration hashes, i.e. the
+  description as written: which centres and double bonds carry stereo, whether
+  it is absolute or in an AND/OR group, and, where the canonical tautomer would
+  lose defined stereo, the drawn tautomer.
+- `stereo_subset` needs the same stereo-free skeleton and compares the sets of
+  concrete stereoisomers, enumerated from the **canonical tautomer**
+  (unspecified centres and bonds expanded, AND/OR groups expanded into their
+  members).
+
+"Equal" therefore means: the hashes differ, but the enumeration cannot tell
+the two descriptions apart. There are two ways this happens.
+
+**1. Stereo that only the drawn tautomer has.** The hash is computed on the
+drawn form, the stereoisomers on the canonical tautomer, which does not have
+that stereo element. On the sample (`linker_sample`, third step of D19) this is
+the cause of all 14 equal pairs of 667 `stereo_subset` links: 9 with one side
+hashed as drawn, 5 with both.
+
+| Ligand | Activity molecules | Hashed as drawn | Isomers |
+| --- | --- | --- | ---: |
+| `100` | CHEMBL473489 | both | 1 |
+| `5BM` | CHEMBL100473, CHEMBL34704, CHEMBL95758 | both | 3 |
+| `MQY` | CHEMBL1762153 | both | 1 |
+| `7YY` | BDBM513874, BDBM749380, CHEMBL5183847 | activity | 1 |
+| `ENS` | CHEMBL459141 | activity | 4 |
+| `8E1` | CHEMBL1794055, BDBM7744 | structure | 2 |
+| `HYM` | BDBM59103 | structure | 1 |
+| `OLP` | BDBM50113707 | structure | 1 |
+| `XIN` | CHEMBL2136735 | structure | 2 |
+
+- `8E1` / CHEMBL1794055: the CCD draws an enamine with a Z double bond
+  (`N/C=C2\C(=O)N…`), ChEMBL the imine/hydroxyindole tautomer without stereo
+  (`N=Cc2c(O)[nH]…`). The canonical tautomer is ChEMBL's form, so the CCD side
+  would lose its Z and is hashed as drawn: different hashes. In the canonical
+  tautomer the former C=C is single and the new C=N has unspecified E/Z, so
+  both sides enumerate the same two imine isomers.
+- `100` / CHEMBL473489: both draw the same Z enol, with the tetrazole H on
+  different nitrogens. Both are hashed as drawn (different hashes); the
+  canonical tautomer is the diketone without stereo, one isomer each.
+- `5BM` / three ChEMBL compounds: two enamine double bonds; the ligand gives
+  E/Z on one, the ChEMBL compounds on both, in different combinations. In the
+  canonical tautomer they become imines with two sp3 CH centres; all four
+  enumerate the same 3 isomers.
+- `MQY` / CHEMBL1762153: the CCD has (R) at the hydantoin's C5, ChEMBL (S). The
+  canonical tautomer makes the ring aromatic (a hydroxy-imidazolone), the
+  centre disappears, one "isomer" each.
+
+Here "equal" means "equal once the tautomer has erased the stereo the two
+drawings disagree about". For `MQY` and `5BM` the drawings disagree (opposite
+configurations, different E/Z combinations); the stereo level cannot see it,
+because it judges stereo on a structure without those elements, and only the
+hash keeps the pair apart. These are the pairs that dropped from `identical` or
+`processed_identical` to `stereo_subset` with the drawn-form rule (D19, third
+step). The owner decided (2026-12-09) not to flag them.
+
+**2. Different notations for the same set.** Alanine written three ways has
+three hashes and one set of two isomers:
+
+| Written | Meaning | Hash (end) | Isomers |
+| --- | --- | --- | --- |
+| `CC(N)C(=O)O` | undefined | …661938c084 | (R), (S) |
+| `C[C@H](N)C(=O)O \|&1:1\|` | racemic mixture (AND) | …aef714a0c8 | (R), (S) |
+| `C[C@H](N)C(=O)O \|o1:1\|` | one of the two, unknown which (OR) | …3822236d47 | (R), (S) |
+
+The statements differ ("unknown", "mixture", "one of two"), the enumeration
+does not. Such pairs were common while ChEMBL's chiral flag 0 was read as
+racemic (case 16: 51 undefined against `&1`). Now ChEMBL stereo is absolute,
+an AND group comes only from `chirality = 0` (curated racemates), and
+BindingDB's `|r|` is ignored, so the sample has none.
+
+The tautomer group of case 16 (same canonical tautomer, different standard
+InChI) is gone: those pairs share a hash and are `identical` or
+`processed_identical`.
+
+**Look it up** (in `linker_sample`):
+
+```sql
+SELECT (SELECT min(trim(comp_id)) FROM core.structure_molecule_sources x
+         WHERE x.structure_molecule_id = l.structure_molecule_id) AS ligand,
+       (SELECT string_agg(coalesce(chembl_id, 'BDBM' || bindingdb_monomer_id, comp_id), ' ')
+          FROM core.activity_molecule_sources x
+         WHERE x.activity_molecule_id = l.activity_molecule_id) AS activity,
+       ps.registered_drawn_form AS structure_drawn, pa.registered_drawn_form AS activity_drawn,
+       ps.smiles AS structure_smiles, pa.smiles AS activity_smiles, ps.n_stereoisomers
+FROM derived.molecule_links l
+JOIN derived.molecule_link_types t USING (molecule_link_type_id)
+JOIN core.structure_molecule_parts ps USING (structure_molecule_part_id)
+JOIN core.activity_molecule_parts pa USING (activity_molecule_part_id)
+WHERE t.name = 'stereo_subset' AND l.subset_direction = 'equal'
+ORDER BY 1, 2;
+```
+
+## 19. BindingDB 704137 and 704138: the canonical tautomer merges two enantiomers (D13, D19)
+
+Found in the full run of 2026-12-09 (`docs/decisions.md` D19, "Full run"). Among
+the molecules merged by registration hash, 15 groups have InChIKeys that differ
+only in the stereo layer. 14 of them are stereoisomers that should stay apart.
+
+![The tautomer path that turns 704138 (R) into 704137 (S)](images/case19-cyclohexene-tautomer.png)
+
+BindingDB 704137 and 704138 are the (S) and (R) enantiomers of a
+4-(aminomethyl)-4-methylcyclohex-1-enyl pyrazolopyrazine, measured as a pair. The
+figure shows three tautomers from RDKit's enumeration of 704138, with the same atom
+numbering and layout:
+
+1. **As drawn:** the ring double bond is on one side of the cyclohexene, and the
+   quaternary carbon is a stereocentre (R) only because the two ring arms differ.
+2. **A tautomer:** the pyrazole N–H hydrogen moves to the ring carbon, and the
+   double bond becomes exocyclic (to the pyrazine, which turns quinoid). Both ring
+   arms are now CH₂–CH₂, so the quaternary carbon is not a stereocentre.
+3. **Back into the ring, on the other side:** a hydrogen moves back to the
+   pyrazole. Because we keep the drawn stereo through the enumeration (D13:
+   `tautomerRemoveSp3Stereo = False`, so that the α-carbon of amino acids keeps
+   its configuration), the centre keeps its chiral tag. With the double bond on
+   the other side, the same tag is the mirror image: (S), which is 704137.
+
+So the tautomer set of each enantiomer contains the other one with the same score.
+RDKit picks the canonical tautomer by score, then by the alphabetically first SMILES,
+so both enantiomers get `C[C@@]1(CN)CC=C(…)CC1` (S) and one registration hash.
+In reality the double bond doesn't move: carbon–hydrogen shifts across five bonds
+are not tautomerism under assay conditions.
+
+Before D19 the two stayed apart, because `identical` also required the same
+standard InChI, which neither moves hydrogens on carbon nor drops the drawn stereo.
+The drawn-form fallback of D19's third step doesn't catch it: the canonical
+tautomer has as many defined stereo elements as the drawing (one), only their
+meaning flipped. The same affects the stereoisomer sets, which come from the
+canonical tautomer: 704138 enumerates as (S).
+
+**All 15 groups on the full data:**
+
+| group | what it is | correct? |
+| --- | --- | --- |
+| CCD `RB5`/`ROR` (D/L-ribose, open chain), `3BU`/`AOS` (open-chain aldohexoses) | the C=O walks along the sugar chain to the other end (aldose → enediol → ketose → … → aldose); read from the other end, the kept tags are the mirror image | no |
+| BindingDB 704137/704138, 624356/624357, 665223/665224, 665124/665125, 665250/665251, 665260/665261, 217287/217288, 230987/230988, 484921/484923, 484922/484924; ChEMBL CHEMBL3895412/CHEMBL3962125, CHEMBL3970873/CHEMBL4108736 | 4-substituted cyclohex-1-enyl (hetero)aryls, enantiomer or diastereomer pairs: the ring double bond moves through the aryl to an N–H (as in the figure) | no |
+| BindingDB 3158/3159 | one drawing with an undefined centre and a bridgehead-N tag | not an enantiomer pair |
+
+On the sample, testing every input with a defined stereocentre whose tautomer set
+holds the canonical skeleton in more than one stereo form (820 inputs), and
+flipping each centre and all of them: 14 inputs share their registration hash
+with another stereoisomer. 4 are wrong (704137/704138, and BindingDB 98622 = ChEMBL
+2007601, a 7-oxanorbornadiene whose enantiomer would merge). 10 are right and
+should stay merged: 8 cis-4,5-diaryl-2-imidazolines (ChEMBL 299883 and others,
+where the real amidine N–H tautomerism makes (4R,5S) and (4S,5R) one compound) and
+the H-phosphinates `BR3` and `PM4` (the P is not a real stereocentre).
+
+**Proposed fix (not decided):** when the tautomer set holds the canonical skeleton
+in several stereo forms, take the form whose bonds agree most with the drawn form
+(tautomers keep the drawn atom numbering) instead of the alphabetical tie-break.
+This fixes the identity and the stereoisomer sets; the imidazoline and phosphinate
+merges then depend on the drawing again, as before D19.
+
+**Look it up** (in `linker`): the merges are listed in
+`data/builds/activity/molecule_duplicates.csv` and
+`data/builds/structure/molecule_duplicates.csv` (`different_inchikey = True`,
+same first InChIKey block).

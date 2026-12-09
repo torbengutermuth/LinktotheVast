@@ -27,7 +27,7 @@ rather than guessed at.
 **Stereo of the ligand SMILES:** BindingDB writes ChemAxon CXSMILES. Stereo is
 read as absolute, also with the flag ``|r|`` (all stereocentres relative): in
 BindingDB the drawn configuration matches the name's CIP label as often with
-it as without it (``molecules.standardize.CXSMILES``, D18). The SMILES is
+it as without it (``molecules.registration.CXSMILES``, D18). The SMILES is
 stored as given, flag included.
 """
 

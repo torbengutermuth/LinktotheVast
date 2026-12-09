@@ -9,9 +9,9 @@ Rules (decisions D1 and D5 in ``docs/decisions.md``):
 - **Ligands:** every non-polymer ligand instance, except CCD codes with status
   ``exclude`` on the unwanted-ligand list. ``review`` codes are kept (Q10).
   All experimental methods are kept (Q11).
-- **Molecules:** the CCD component's stereo SMILES, standardized without
-  splitting mixtures (:mod:`linktothevast.molecules.standardize`), one
-  row per InChIKey. Components that cannot be standardized are reported and
+- **Molecules:** the CCD component's stereo SMILES (absolute), registered without
+  splitting mixtures (:mod:`linktothevast.molecules.registration`, D19), one
+  row per registration hash. Components that cannot be registered are reported and
   produce no entries.
 - **Targets:** all protein chains of the PDB entry. A target is the set of
   their distinct SEQRES sequences; entries with the same set share a target.
@@ -52,8 +52,8 @@ from linktothevast.ingestion.entries import (
     standardize_into_temp,
     table_counts,
 )
+from linktothevast.molecules.registration import SMILES
 from linktothevast.molecules.representations import DEFAULT_MAX_TAUTOMERS
-from linktothevast.molecules.standardize import SMILES
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,8 @@ FILL = [
     f"""
     INSERT INTO {C}.structure_molecule_sources (comp_id, structure_molecule_id)
     SELECT t.source_id, m.structure_molecule_id
-    FROM tmp_standardized t JOIN {C}.structure_molecules m ON m.inchikey = t.inchikey
+    FROM tmp_standardized t
+    JOIN {C}.structure_molecules m ON m.registration_hash = t.registration_hash
     """,
     f"""
     INSERT INTO {C}.structure_sequences (structure_sequence_id, sequence, length, sequence_md5)
@@ -287,7 +288,8 @@ def build_structure(
                     "max_tautomers": max_tautomers,
                     **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
-                    "duplicate_inchikeys": result.duplicate_inchikeys,
+                    "duplicate_molecules": result.duplicate_molecules,
+                    "merged_different_inchikeys": result.merged_different_inchikeys,
                     "merged_molecules": result.merged_molecules,
                     "standardization_failures": result.standardization_failures,
                     "representation_failures": result.representation_failures,

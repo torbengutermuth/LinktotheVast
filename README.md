@@ -54,9 +54,9 @@ these types:
 | Link type | Meaning | Example |
 | --- | --- | --- |
 | `identical` | Same molecule | — |
-| `parent` | Same after salt, solvent, and isotope removal | Drug hydrochloride ↔ free base; deuterated ↔ non-deuterated |
-| `set_subset` | Same constitution; one has undefined stereochemistry where the other defines it | Undefined stereocentre ↔ R enantiomer |
-| `stereo_different` | Same constitution; defined stereochemistry differs | R enantiomer ↔ S enantiomer |
+| `processed_identical` | Same after salt, solvent, and isotope removal | Drug hydrochloride ↔ free base; deuterated ↔ non-deuterated |
+| `stereo_subset` | Same constitution; one's possible stereoisomers are among the other's (`subset_direction` says which) | Undefined stereocentre or racemate ↔ R enantiomer |
+| `stereo_different` | Same constitution; defined stereochemistry differs (`tautomeric_stereo_only` if only at tautomeric atoms) | R enantiomer ↔ S enantiomer |
 | `scaffold` | Same Bemis–Murcko scaffold | Two analogs that differ only in side chains |
 
 ### Target links
@@ -91,7 +91,10 @@ ChEMBL Ki measurement for carazolol on the human β2 adrenergic receptor. The
 target link comes from BLAST identity between the receptor part of the 2RH1
 chain and the ChEMBL target sequence. The molecule link type depends on how each
 source records carazolol's stereochemistry, for example `identical` or
-`set_subset`.
+`stereo_subset`.
+
+`processed_identical` and `stereo_subset` were called `parent` and `set_subset`
+until 2026-12-09 (decision D2); older reports use those names.
 
 ## Components
 
@@ -271,10 +274,11 @@ README). Both loads build into a temporary schema or database and switch
 over only when finished, so an interrupted load never replaces good data.
 
 `build structure` and `build activity` fill the `core` schema with one set of
-tables per side: molecules (standard InChI after `chembl_structure_pipeline`
-standardization, salts kept, one per InChIKey, with a CXSMILES with enhanced
-stereo and its parts: fragments without isotopes, neutralized, each with its
-own InChI and Bemis–Murcko scaffold), targets made of protein
+tables per side: molecules (registered with RDKit's registration hash, D19:
+standardized with RDKit, salts kept, one per hash, with the standard InChI, a
+canonical-tautomer CXSMILES with enhanced stereo and its parts: fragments without
+isotopes, neutralized, each with its own hash, InChI and Bemis–Murcko scaffold;
+before D19 `chembl_structure_pipeline` and one molecule per InChIKey), targets made of protein
 sequences, and entries (`structure_entries`: PDB ID + molecule + target;
 `activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
 assay, and document in `activity_entry_details`). PDBbind's binding data
@@ -283,11 +287,11 @@ CCD ligand, all protein sequences of the PDB entry as the target, and the
 measurement normalized as ChEMBL's; every activity-side row has a `source`,
 and PDBbind molecules are not merged with ChEMBL's. Each build replaces its side in one transaction and reports, in
 `DATA_DIR/builds/<side>/`, which source molecules were merged because they
-share an InChIKey and which could not be standardized. See
+share a registration hash and which could not be registered. See
 [`docs/data-model.md`](docs/data-model.md).
 
 `link molecules` links structure molecules to activity molecules with the
-types `identical`, `parent`, `set_subset`, `stereo_different`, and `scaffold`
+types `identical`, `processed_identical`, `stereo_subset`, `stereo_different`, and `scaffold`
 (decision D2), all as string comparisons of precomputed SMILES (canonical
 tautomer, stereo-free, enumerated stereoisomers, scaffold; D13). Run it again
 after every build. Scaffold links are only made for Bemis–Murcko scaffolds with

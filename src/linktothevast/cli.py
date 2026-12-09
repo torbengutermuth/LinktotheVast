@@ -28,8 +28,13 @@ app.add_typer(load_app, name="load")
 link_app = typer.Typer(
     help="Link structure and activity data (schema derived).", no_args_is_help=True
 )
+registry_app = typer.Typer(
+    help="Molecule registry experiment (schema registry, RDKit registration hash).",
+    no_args_is_help=True,
+)
 app.add_typer(build_app, name="build")
 app.add_typer(link_app, name="link")
+app.add_typer(registry_app, name="registry")
 app.add_typer(db_app, name="db")
 
 
@@ -424,20 +429,20 @@ def _print_build(result: object) -> None:
     for table, count in result.counts.items():
         typer.echo(f"  {table}: {count}")
     typer.echo(
-        f"Molecules merged by InChIKey: {result.duplicate_inchikeys} InChIKeys shared by "
-        f"{result.duplicate_inchikeys + result.merged_molecules} source molecules"
+        f"Molecules merged by registration hash: {result.duplicate_molecules} hashes shared by "
+        f"{result.duplicate_molecules + result.merged_molecules} source molecules"
         + (
-            f" ({result.inchikey_collisions} with different InChIs)"
-            if result.inchikey_collisions
+            f" ({result.merged_different_inchikeys} with different InChIKeys)"
+            if result.merged_different_inchikeys
             else ""
         )
     )
-    for inchikey, sources in result.duplicate_examples:
-        typer.echo(f"  {inchikey}: {sources}")
-    if result.duplicate_inchikeys > len(result.duplicate_examples):
+    for key, sources in result.duplicate_examples:
+        typer.echo(f"  {key}: {sources}")
+    if result.duplicate_molecules > len(result.duplicate_examples):
         typer.echo("  ...")
-    typer.echo(f"Not standardized: {result.standardization_failures} source molecules")
-    typer.echo(f"Representations incomplete: {result.representation_failures} parts or molecules")
+    typer.echo(f"Not registered: {result.standardization_failures} source molecules")
+    typer.echo(f"Parts without an InChI: {result.representation_failures}")
     typer.echo(
         f"Excluded parts: {result.counterion_parts} counter-ions/solvents, "
         f"{result.unwanted_parts} unwanted ligands; "
@@ -803,3 +808,72 @@ def status(data_dir: DataDir = None) -> None:
         typer.echo(f"{data['source']} {data['release']}: {state}")
         for name, item in sorted(data.get("items", {}).items()):
             typer.echo(f"  {name}: {item.get('status')}")
+
+
+@registry_app.command("build")
+def registry_build_command(
+    database_url: DatabaseUrl = None,
+    chembl_database_url: Annotated[
+        str | None,
+        typer.Option(
+            help="ChEMBL server URL; the database is the activity build's chembl_<version> "
+            "(default: CHEMBL_DATABASE_URL, else DATABASE_URL)."
+        ),
+    ] = None,
+    workers: Workers = None,
+    replace: Annotated[
+        bool, typer.Option(help="Start a new registry if the stored one was made differently.")
+    ] = False,
+    allow_full: Annotated[
+        bool, typer.Option(help="Also run on a full build (meant for the sample, D14).")
+    ] = False,
+) -> None:
+    """Register the source molecules of the current core build into schema registry."""
+    from linktothevast.registry.build import RegistryError, build_registry
+
+    url = _database_url(database_url)
+    server = _database_url(chembl_database_url or get_settings().chembl_server_url)
+    try:
+        result = build_registry(
+            url, server, workers=workers, replace=replace, allow_full=allow_full
+        )
+    except RegistryError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Registered molecules ({result.sample}):")
+    for name, count in result.counts.items():
+        typer.echo(f"  {name}: {count:,}")
+    typer.echo("  " + ", ".join(f"{k} {v:.0f} s" for k, v in result.seconds.items()))
+
+
+@registry_app.command("compare")
+def registry_compare_command(database_url: DatabaseUrl = None) -> None:
+    """Registry-based molecule links against derived.molecule_links (temp tables only)."""
+    from linktothevast.linking.molecule_links import LINK_TYPES
+    from linktothevast.registry.compare import LEVELS, compare_links
+
+    result = compare_links(_database_url(database_url))
+    current_types = [*LINK_TYPES.values(), "none"]
+    levels = [*LEVELS.values(), "none"]
+    for source in sorted({row[0] for row in result.crosstab}):
+        cells = {(c, r): n for s, c, r, n in result.crosstab if s == source}
+        typer.echo(f"\n{source}: current type (rows) x registry level (columns)")
+        widths = [max(len(lvl), 8) + 2 for lvl in levels]
+        typer.echo(f"{'':20s}" + "".join(f"{lvl:>{w}s}" for lvl, w in zip(levels, widths)))
+        for current in current_types:
+            row = [cells.get((current, lvl), 0) for lvl in levels]
+            if any(row):
+                typer.echo(f"{current:20s}" + "".join(f"{n:>{w},}" for n, w in zip(row, widths)))
+    typer.echo(
+        "\nChEMBL stereo_subset pairs that become identical/processed_identical "
+        "(flag, chirality, n):"
+    )
+    for level, flag, chirality, n in result.stereo_rule:
+        typer.echo(f"  {level:19s} chiral flag {flag}  chirality {chirality}: {n:,}")
+    typer.echo(
+        f"\nstereo_different pairs whose stereo differs only at tautomeric atoms: "
+        f"{result.n_tautomeric_stereo_only:,}"
+    )
+    typer.echo(
+        f"\nScaffolds: {result.n_linked_scaffolds:,} of {result.n_shared_scaffolds:,} shared "
+        "ones linked; " + ", ".join(f"{k} {v:.0f} s" for k, v in result.seconds.items())
+    )

@@ -10,6 +10,7 @@ st.html("<style>[data-testid='stMetricValue'] { font-size: 1.75rem; }</style>")
 pages = [
     st.Page("views/dashboard.py", title="Dashboard", icon=":material/dashboard:", default=True),
     st.Page("views/molecules.py", title="Molecules", icon=":material/hub:"),
+    st.Page("views/molecule_links.py", title="Molecule links", icon=":material/join_inner:"),
     st.Page("views/targets.py", title="Targets", icon=":material/genetics:"),
     st.Page("views/pdb_entry.py", title="PDB entry", icon=":material/view_in_ar:"),
     st.Page("views/entry_links.py", title="Entry links", icon=":material/link:"),

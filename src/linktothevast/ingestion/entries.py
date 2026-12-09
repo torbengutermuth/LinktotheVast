@@ -9,14 +9,14 @@ A build runs on a single connection to the ``linker`` database:
    from the temporary tables with SQL. Readers see the previous build until
    it commits; a failed build leaves it in place.
 
-Molecules are standardized in worker processes
-(:mod:`linktothevast.molecules.standardize`) and deduplicated by
-InChIKey within their source: a source ID ``<source>:<id>`` belongs to that
-source, any other to the build's default source (D17: on the activity side,
-PDBbind ligands are ``pdbbind:<comp_id>`` and never merged with ChEMBL
-compounds). Each build writes two reports to ``DATA_DIR/builds/<side>/``:
-which source molecules were merged because they share an InChIKey, and which
-could not be standardized.
+Molecules are registered in worker processes
+(:mod:`linktothevast.molecules.registration`, D19: standardized, then RDKit's
+registration hash) and deduplicated by their **registration hash** within their
+source: a source ID ``<source>:<id>`` belongs to that source, any other to the
+build's default source (D17: on the activity side, PDBbind ligands are
+``pdbbind:<comp_id>`` and never merged with ChEMBL compounds). Each build writes
+reports to ``DATA_DIR/builds/<side>/``: which source molecules were merged because
+they share a registration hash, and which could not be registered.
 """
 
 from __future__ import annotations
@@ -42,9 +42,10 @@ from sqlalchemy import Connection, text
 from linktothevast import __version__
 from linktothevast.db.engine import CORE_SCHEMA
 from linktothevast.ingestion.base import atomic_write_text, utc_now
+from linktothevast.molecules import registration as reg
 from linktothevast.molecules.counterions import counterion_keys, unwanted_keys
+from linktothevast.molecules.registration import build_record, quiet_rdkit
 from linktothevast.molecules.representations import DEFAULT_MAX_TAUTOMERS, set_max_tautomers
-from linktothevast.molecules.standardize import quiet_rdkit, standardize_record
 
 logger = logging.getLogger(__name__)
 
@@ -63,21 +64,22 @@ class CoreTablesMissingError(RuntimeError):
 class BuildResult:
     side: str
     counts: dict[str, int] = field(default_factory=dict)
-    #: InChIKeys shared by more than one source molecule.
-    duplicate_inchikeys: int = 0
-    #: Source molecules merged into another one's row because of a shared InChIKey.
+    #: Registration hashes shared by more than one source molecule.
+    duplicate_molecules: int = 0
+    #: Source molecules merged into another one's row because of a shared hash.
     merged_molecules: int = 0
-    #: InChIKeys whose source molecules have different InChIs (true key collisions).
-    inchikey_collisions: int = 0
+    #: Merged molecules whose source molecules have different InChIKeys (tautomers that
+    #: standard InChI keeps apart, ``docs/cases.md`` case 16).
+    merged_different_inchikeys: int = 0
     standardization_failures: int = 0
-    #: Molecules with an InChI whose representations or parts (partly) failed.
+    #: Molecules with parts that have no InChI.
     representation_failures: int = 0
     #: Source molecules left out because none of their parts is linkable (D12).
     excluded_molecules: int = 0
     #: Parts of the stored molecules flagged as counter-ion/solvent or unwanted ligand.
     counterion_parts: int = 0
     unwanted_parts: int = 0
-    #: The first cases, for the terminal: (inchikey, source labels).
+    #: The first cases, for the terminal: (registration hash, source labels).
     duplicate_examples: list[tuple[str, str]] = field(default_factory=list)
     reports: dict[str, Path] = field(default_factory=dict)
 
@@ -189,9 +191,9 @@ def standardize_all(
     workers: int,
     max_tautomers: int = DEFAULT_MAX_TAUTOMERS,
 ) -> Iterator[tuple[str, Any, str | None]]:
-    """Standardize ``(source_id, kind, text)`` records, in worker processes if ``workers > 1``.
+    """Register ``(source_id, kind, text)`` records, in worker processes if ``workers > 1``.
 
-    Yields ``(source_id, Standardized | None, error)`` (see ``standardize_record``).
+    Yields ``(source_id, Registration | None, error)`` (see ``registration.build_record``).
     ``max_tautomers`` limits the canonical-tautomer search (D13).
 
     Workers are spawned rather than forked, so they never inherit the parent's
@@ -199,11 +201,11 @@ def standardize_all(
     """
     if workers <= 1:
         _init_worker(max_tautomers)
-        yield from map(standardize_record, records)
+        yield from map(build_record, records)
         return
     context = multiprocessing.get_context("spawn")
     with context.Pool(workers, initializer=_init_worker, initargs=(max_tautomers,)) as pool:
-        yield from pool.imap(standardize_record, records, chunksize=CHUNKSIZE)
+        yield from pool.imap(build_record, records, chunksize=CHUNKSIZE)
 
 
 def copy_rows(conn: Connection, table: str, columns: Sequence[str], rows: Iterable[Any]) -> int:
@@ -236,16 +238,18 @@ def transfer(source: Connection, query: str, target: Connection, table: str) -> 
     return count
 
 
-#: One row per part of each standardized source molecule (part columns NULL if it
+#: One row per part of each registered source molecule (part columns NULL if it
 #: has none): a single COPY stream, since one connection cannot run two COPYs.
 RESULTS_DDL = """
 CREATE TEMP TABLE tmp_results (
     source_id text, label text, inchi text, inchikey text, smiles text,
-    n_fragments integer, error text, representation_error text,
+    n_fragments integer, error text, representation_error text, registration_hash text,
+    registered_drawn_form boolean,
     part_index integer, part_inchi text, part_inchikey text, part_smiles text,
     part_scaffold text, part_is_organic boolean, part_n_copies integer,
     part_n_heavy_atoms integer, part_error text, part_smiles_without_stereo text,
-    part_stereoisomers text, part_stereo_capped boolean,
+    part_stereoisomers text, part_stereo_capped boolean, part_registration_hash text,
+    part_tautomer_hash text, part_registered_drawn_form boolean,
     -- Set by FLAG_PARTS (decision D12), not by the COPY.
     part_on_list boolean NOT NULL DEFAULT false,
     part_is_counterion boolean NOT NULL DEFAULT false,
@@ -256,9 +260,11 @@ CREATE TEMP TABLE tmp_results (
 """
 RESULT_COLUMNS = (
     "source_id", "label", "inchi", "inchikey", "smiles", "n_fragments", "error",
-    "representation_error", "part_index", "part_inchi", "part_inchikey", "part_smiles",
-    "part_scaffold", "part_is_organic", "part_n_copies", "part_n_heavy_atoms", "part_error",
-    "part_smiles_without_stereo", "part_stereoisomers", "part_stereo_capped",
+    "representation_error", "registration_hash", "registered_drawn_form", "part_index",
+    "part_inchi", "part_inchikey",
+    "part_smiles", "part_scaffold", "part_is_organic", "part_n_copies", "part_n_heavy_atoms",
+    "part_error", "part_smiles_without_stereo", "part_stereoisomers", "part_stereo_capped",
+    "part_registration_hash", "part_tautomer_hash", "part_registered_drawn_form",
 )  # fmt: skip
 
 #: Reference keys of excluded parts: counter-ions/solvents (InChIKey connectivity
@@ -318,7 +324,8 @@ SOURCE_SEPARATOR = ":"
 STANDARDIZED = """
 CREATE TEMP TABLE tmp_standardized AS
 SELECT DISTINCT ON (r.source_id) r.source_id, r.label, r.inchi, r.inchikey, r.smiles,
-       r.n_fragments, r.error, r.representation_error, c.n_linkable_parts,
+       r.n_fragments, r.error, r.representation_error, r.registration_hash,
+       r.registered_drawn_form, c.n_linkable_parts,
        CASE WHEN strpos(r.source_id, ':') > 0 THEN split_part(r.source_id, ':', 1)
             ELSE {default_source} END AS source
 FROM tmp_results r
@@ -328,29 +335,34 @@ ORDER BY r.source_id, r.part_index
 """
 
 #: The source molecule whose representations a deduplicated molecule gets (the
-#: first by source ID of its source; they share the InChI, so only stereo groups
-#: can differ). Sources are not merged (D17).
+#: first by source ID of its source; they share the registration hash, so only the
+#: InChI can differ, for tautomers it keeps apart). Sources are not merged (D17).
 REPRESENTATIVES = """
 CREATE TEMP TABLE tmp_representatives AS
-SELECT DISTINCT ON (source, inchikey) source, inchikey, source_id
-FROM tmp_standardized WHERE inchikey IS NOT NULL ORDER BY source, inchikey, source_id
+SELECT DISTINCT ON (source, registration_hash) source, registration_hash, source_id
+FROM tmp_standardized WHERE registration_hash IS NOT NULL
+ORDER BY source, registration_hash, source_id
 """
 
 
 #: Part columns per tmp_results row.
-PART_FIELDS = 12
+PART_FIELDS = 15
 STEREOISOMER_SEPARATOR = "\n"
 
 
-def _result_rows(source_id: str, label: str | None, result: Any, error: str | None) -> list:
+def _result_rows(
+    source_id: str, label: str | None, result: reg.Registration | None, error: str | None
+) -> list:
     if result is None:
-        return [(source_id, label, None, None, None, None, error, None) + (None,) * PART_FIELDS]
-    rep = result.representations
+        return [
+            (source_id, label, None, None, None, None, error, None, None, None)
+            + (None,) * PART_FIELDS
+        ]
     molecule = (
-        source_id, label, result.inchi, result.inchikey, rep.smiles, rep.n_fragments, None,
-        rep.error,
+        source_id, label, result.inchi, result.inchikey, result.molecule.smiles,
+        result.n_fragments, None, None, result.molecule.fullhash, result.drawn_form,
     )  # fmt: skip
-    if not rep.parts:
+    if not result.parts:
         return [molecule + (None,) * PART_FIELDS]
     return [
         molecule
@@ -358,19 +370,24 @@ def _result_rows(source_id: str, label: str | None, result: Any, error: str | No
             index,
             p.inchi,
             p.inchikey,
-            p.smiles,
-            p.scaffold_smiles,
-            p.is_organic,
+            p.structure.smiles,
+            p.scaffold.canonical_smiles if p.scaffold else None,
+            p.structure.is_organic,
             p.n_copies,
-            p.n_heavy_atoms,
-            p.error,
-            p.smiles_without_stereo,
+            p.structure.n_heavy_atoms,
+            None if p.inchikey else "no InChI could be generated",
+            # The stereo link types compare canonical tautomers, also for a part
+            # registered as drawn (D19: its canonical tautomer lost stereo).
+            p.skeleton.no_stereo_smiles,
             # One text field: a second COPY stream is not possible on this connection,
             # and SMILES never contain newlines.
             STEREOISOMER_SEPARATOR.join(p.stereoisomers) if p.stereoisomers else None,
             p.stereo_capped,
+            p.structure.fullhash,
+            p.skeleton.tautomer_hash,
+            p.drawn_form,
         )  # fmt: skip
-        for index, p in enumerate(rep.parts, start=1)
+        for index, p in enumerate(result.parts, start=1)
     ]
 
 
@@ -407,12 +424,13 @@ def standardize_into_temp(
     max_tautomers: int = DEFAULT_MAX_TAUTOMERS,
     default_source: str = "",
 ) -> int:
-    """Standardize ``(source_id, label, kind, text)`` records into temporary tables.
+    """Register ``(source_id, label, kind, text)`` records into temporary tables.
 
-    Fills ``tmp_results`` (per part, with the exclusion flags of D12),
-    ``tmp_standardized`` (per source molecule, with ``n_linkable_parts`` and its
-    ``source``: ``default_source`` unless the source ID is ``<source>:<id>``), and
-    ``tmp_representatives`` (per source and InChIKey). ``label`` is what reports
+    ``kind`` is one of :data:`registration.KINDS`. Fills ``tmp_results`` (per part,
+    with the exclusion flags of D12), ``tmp_standardized`` (per source molecule, with
+    ``n_linkable_parts`` and its ``source``: ``default_source`` unless the source ID
+    is ``<source>:<id>``), and ``tmp_representatives`` (per source and registration
+    hash). ``label`` is what reports
     show for the source molecule (CCD code, ChEMBL ID).
     """
     set_max_tautomers(max_tautomers)  # also for the unwanted ligands' parts, in this process
@@ -431,7 +449,7 @@ def standardize_into_temp(
         ):
             done += 1
             if done % 100_000 == 0:
-                logger.info("Standardized %d molecules", done)
+                logger.info("Registered %d molecules", done)
             yield from _result_rows(source_id, labels.pop(source_id, None), result, error)
 
     conn.execute(text(RESULTS_DDL))
@@ -450,7 +468,7 @@ def standardize_into_temp(
         conn.execute(text(f"ANALYZE {table}"))
     count = conn.execute(text("SELECT COUNT(*) FROM tmp_standardized")).scalar_one()
     conn.commit()
-    logger.info("Standardized %d source molecules", count)
+    logger.info("Registered %d source molecules", count)
     return count
 
 
@@ -460,17 +478,18 @@ def _literal(value: str) -> str:
 
 
 def molecule_join(molecule: str, source: str, *, by_source: bool) -> str:
-    """Join condition of a molecule table alias to a temp-table alias with ``inchikey``
-    (and ``source`` on a side that keeps sources apart, D17)."""
-    condition = f"{molecule}.inchikey = {source}.inchikey"
+    """Join condition of a molecule table alias to a temp-table alias with
+    ``registration_hash`` (and ``source`` on a side that keeps sources apart, D17)."""
+    condition = f"{molecule}.registration_hash = {source}.registration_hash"
     return f"{condition} AND {molecule}.source = {source}.source" if by_source else condition
 
 
 def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) -> None:
-    """Fill ``<side>_molecules`` and ``<side>_molecule_parts`` (one molecule per InChIKey,
-    or per source and InChIKey with ``by_source``, which also fills the ``source`` column).
+    """Fill ``<side>_molecules`` and ``<side>_molecule_parts`` (one molecule per
+    registration hash, or per source and hash with ``by_source``, which also fills the
+    ``source`` column).
 
-    Molecules are numbered in InChIKey order; their representations and parts
+    Molecules are numbered in InChIKey order (then hash); their representations and parts
     come from the representative source molecule. Molecules without a
     linkable part (only unwanted ligands, decision D12) are left out, so their
     sources and entries are too.
@@ -481,11 +500,11 @@ def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) ->
         text(
             f"""
             INSERT INTO {CORE_SCHEMA}.{side}_molecules
-                ({side}_molecule_id, inchi, inchikey, smiles, is_mixture, n_fragments, n_parts,
-                 n_organic_parts,
+                ({side}_molecule_id, inchi, inchikey, smiles, registration_hash,
+                 registered_drawn_form, is_mixture, n_fragments, n_parts, n_organic_parts,
                  n_linkable_parts{source_column})
-            SELECT row_number() OVER (ORDER BY s.inchikey, s.source), s.inchi, s.inchikey,
-                   s.smiles,
+            SELECT row_number() OVER (ORDER BY s.inchikey, s.registration_hash, s.source),
+                   s.inchi, s.inchikey, s.smiles, s.registration_hash, s.registered_drawn_form,
                    s.n_fragments > 1, s.n_fragments,
                    (SELECT COUNT(*) FROM tmp_results r
                     WHERE r.source_id = s.source_id AND r.part_index IS NOT NULL),
@@ -505,7 +524,8 @@ def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) ->
                 ({side}_molecule_part_id, {side}_molecule_id, part_index, inchi, inchikey,
                  smiles, scaffold_smiles,
                  is_organic, n_copies, n_heavy_atoms, error, is_counterion, is_unwanted,
-                 is_linkable, excluded_as, smiles_without_stereo, n_stereoisomers, stereo_capped)
+                 is_linkable, excluded_as, smiles_without_stereo, n_stereoisomers, stereo_capped,
+                 registration_hash, tautomer_hash, registered_drawn_form)
             SELECT row_number() OVER (ORDER BY m.{side}_molecule_id, r.part_index),
                    m.{side}_molecule_id, r.part_index,
                    r.part_inchi, r.part_inchikey, r.part_smiles, r.part_scaffold,
@@ -513,7 +533,8 @@ def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) ->
                    r.part_is_counterion, r.part_is_unwanted, r.part_is_linkable,
                    r.part_excluded_as, r.part_smiles_without_stereo,
                    cardinality(string_to_array(NULLIF(r.part_stereoisomers, ''), E'\\n')),
-                   COALESCE(r.part_stereo_capped, false)
+                   COALESCE(r.part_stereo_capped, false),
+                   r.part_registration_hash, r.part_tautomer_hash, r.part_registered_drawn_form
             FROM tmp_representatives rep
             JOIN {CORE_SCHEMA}.{side}_molecules m ON {join}
             JOIN tmp_results r ON r.source_id = rep.source_id AND r.part_index IS NOT NULL
@@ -540,14 +561,15 @@ def insert_molecules(conn: Connection, side: str, *, by_source: bool = False) ->
 
 
 DUPLICATES_QUERY = """
-SELECT t.inchikey, m.{key}, COUNT(*) AS n_sources,
-       COUNT(DISTINCT t.inchi) > 1 AS different_inchi,
-       string_agg(COALESCE(t.label, t.source_id), ' ' ORDER BY COALESCE(t.label, t.source_id))
+SELECT t.registration_hash, m.{key}, COUNT(*) AS n_sources,
+       COUNT(DISTINCT t.inchikey) > 1 AS different_inchikey,
+       string_agg(COALESCE(t.label, t.source_id), ' ' ORDER BY COALESCE(t.label, t.source_id)),
+       string_agg(DISTINCT t.inchikey, ' ') AS inchikeys
 FROM tmp_standardized t
 JOIN {molecules} m ON {join}
-GROUP BY t.inchikey, m.{key}
+GROUP BY t.registration_hash, m.{key}
 HAVING COUNT(*) > 1
-ORDER BY COUNT(*) DESC, t.inchikey
+ORDER BY COUNT(*) DESC, t.registration_hash
 """
 
 FAILURES_QUERY = """
@@ -569,7 +591,7 @@ GROUP BY s.source_id, s.label, s.inchikey
 ORDER BY s.label, s.source_id
 """
 
-#: Molecules that have an InChI but whose representations or parts failed.
+#: Registered molecules with parts that have no InChI.
 REPRESENTATION_FAILURES_QUERY = """
 SELECT r.source_id, r.label, r.inchikey, r.part_index,
        COALESCE(r.representation_error, r.part_error) AS error
@@ -620,9 +642,9 @@ def molecule_reports(
             f"FROM {parts}"
         )
     ).one()
-    result.duplicate_inchikeys = len(duplicates)
+    result.duplicate_molecules = len(duplicates)
     result.merged_molecules = sum(row.n_sources - 1 for row in duplicates)
-    result.inchikey_collisions = sum(1 for row in duplicates if row.different_inchi)
+    result.merged_different_inchikeys = sum(1 for row in duplicates if row.different_inchikey)
     result.standardization_failures = len(failures)
     result.duplicate_examples = [(row[0], row[4]) for row in duplicates[:examples]]
 
@@ -636,7 +658,14 @@ def molecule_reports(
     atomic_write_text(
         paths["molecule_duplicates"],
         csv_text(
-            ("inchikey", f"{side}_molecule_id", "n_sources", "different_inchi", "sources"),
+            (
+                "registration_hash",
+                f"{side}_molecule_id",
+                "n_sources",
+                "different_inchikey",
+                "sources",
+                "inchikeys",
+            ),
             (tuple(row) for row in duplicates),
         ),
     )
@@ -656,10 +685,10 @@ def molecule_reports(
         csv_text(("source_id", "label", "inchikey", "parts"), (tuple(row) for row in excluded)),
     )
     result.reports.update(paths)
-    if result.inchikey_collisions:
-        logger.warning(
-            "%d InChIKeys are shared by different InChIs (merged anyway); see %s",
-            result.inchikey_collisions,
+    if result.merged_different_inchikeys:
+        logger.info(
+            "%d merged molecules have different InChIKeys (tautomers); see %s",
+            result.merged_different_inchikeys,
             paths["molecule_duplicates"],
         )
 
@@ -670,7 +699,10 @@ def record_build_info(conn: Connection, side: str, info: dict[str, Any]) -> None
         "built_at": utc_now(),
         "code_version": __version__,
         "rdkit_version": package_version("rdkit"),
+        # Only its salt and solvent lists are used (D12), not its standardizer.
         "chembl_structure_pipeline_version": package_version("chembl_structure_pipeline"),
+        "standardization": reg.STANDARDIZATION,
+        "tautomer_hash_v2": str(reg.TAUTOMER_HASH_V2),
         **info,
     }
     conn.execute(text(f"DELETE FROM {CORE_SCHEMA}.build_info WHERE side = :side"), {"side": side})

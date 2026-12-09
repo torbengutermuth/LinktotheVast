@@ -16,17 +16,18 @@ A structure entry and an activity entry are linked **only if both** of these exi
 
 [`molecule_links.py`](molecule_links.py) (`linktothevast link molecules`)
 fills `derived.molecule_links`: one row per structure molecule and activity
-molecule with their most specific link type (D2): `identical` (same CXSMILES
-and InChI of the whole molecule), `parent` (same CXSMILES and InChI of a
-linkable part), `set_subset` (same stereo-free SMILES, one part's enumerated
-stereoisomers within the other's, either direction), `stereo_different`
-(same stereo-free SMILES), `scaffold` (same Bemis–Murcko scaffold with at
+molecule with their most specific link type (D2): `identical` (same registration
+hash of the whole molecule, D19; same CXSMILES and InChI before 2026-12-09),
+`processed_identical` (same registration hash of a linkable part), `stereo_subset` (same stereo-free SMILES, one part's
+enumerated stereoisomers within the other's, either direction, recorded in
+`subset_direction`), `stereo_different` (same stereo-free SMILES;
+`tautomeric_stereo_only` if the parts' tautomer hash layers agree), `scaffold` (same Bemis–Murcko scaffold with at
 least 7 heavy atoms, or a sugar ring on the allow-list; `--min-scaffold-atoms`,
 `../molecules/scaffolds.py`). Each type
 is one SQL statement over the representations of D13, run most specific
 first with `ON CONFLICT DO NOTHING`. The links refer to the current builds'
-keys: both sides must come from the same sample (D14), and every build
-empties the table.
+keys: both sides must come from the same sample (D14) and registration (D19;
+`link molecules` refuses older builds), and every build empties the table.
 
 ## Implemented: target links
 

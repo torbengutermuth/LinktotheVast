@@ -24,12 +24,13 @@ source's name (`chembl_activity_id`, `chembl_tid`, `chembl_molregno`,
 
 The structure and activity sides have **separate, parallel tables** (decided
 2026-12-01). They replace the shared registry (`molecules`, `sequences`,
-`targets`) proposed earlier. Linking compares the two sides by InChIKey and,
-later, by BLAST between `structure_sequences` and `activity_sequences`.
+`targets`) proposed earlier. Linking compares the two sides by registration hash
+and further representations (D2, D19), and by BLAST between `structure_sequences`
+and `activity_sequences`.
 
 ```
 structure_molecules ─┐                    ┌─ activity_molecules
-  (one per InChIKey) │                    │    (one per InChIKey)
+  (one per reg. hash)│                    │    (one per source + reg. hash)
   └ structure_molecule_parts              │    └ activity_molecule_parts
 structure_molecule_sources (comp_id)      activity_molecule_sources (molregno)
                      │                    │
@@ -47,14 +48,19 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 ### Molecules
 
 - **`structure_molecules`**, **`activity_molecules`**: `structure_molecule_id`
-  / `activity_molecule_id`, `inchi`, `inchikey` (unique; on the activity side
-  unique per `source`, `chembl` or `pdbbind`, D17: the sources are not merged). The standard InChI of the standardized structure:
-  `chembl_structure_pipeline` standardization of the ChEMBL molfile or of the
-  CCD component's stereo SMILES, **without** splitting salts or mixtures
-  ([`molecules/standardize.py`](../src/linktothevast/molecules/standardize.py)).
-  Also (D11): `smiles` (canonical CXSMILES with enhanced stereo from the
-  molfile's chiral flag), and the mixture annotation `is_mixture`,
-  `n_fragments`, `n_parts`, `n_organic_parts`.
+  / `activity_molecule_id`, `registration_hash` (D19, migration 0017: RDKit's
+  registration hash of the canonical tautomer, or of the drawn form if the tautomer
+  loses defined stereo, `registered_drawn_form`; unique; on the activity side unique
+  per `source`, D17: the sources are not merged), `inchi`, `inchikey` (indexed, no
+  longer unique: a racemate and one enantiomer share it). Registered
+  ([`molecules/registration.py`](../src/linktothevast/molecules/registration.py)):
+  RDKit standardization of the CCD's stereo SMILES, ChEMBL's `canonical_smiles`
+  or BindingDB's CXSMILES, **without** splitting salts or mixtures; the InChI is
+  generated from the standardized drawn form. Also (D11): `smiles` (canonical
+  CXSMILES with enhanced stereo: drawn stereo absolute, an AND group for ChEMBL's
+  curated racemates), and the mixture annotation `is_mixture`, `n_fragments`,
+  `n_parts`, `n_organic_parts`. Until 2026-12-09: `chembl_structure_pipeline`,
+  the ChEMBL molfile with its chiral flag, one molecule per InChIKey.
 - **`structure_molecule_parts`**, **`activity_molecule_parts`** (D11): one row
   per distinct fragment of a molecule (`part_index`, organic parts first,
   larger first; `n_copies`), with isotope labels removed and charges
@@ -158,13 +164,16 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 ## `derived` (molecule, target, and entry links implemented)
 
 - **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
-  rank, most specific first), `name`, `description`: `identical`, `parent`,
-  `set_subset`, `stereo_different`, `scaffold` (D2).
+  rank, most specific first), `name`, `description`: `identical`, `processed_identical`,
+  `stereo_subset`, `stereo_different`, `scaffold` (D2; `parent` and
+  `set_subset` until migration 0016).
 - **`molecule_links`** (implemented, `linktothevast link molecules`):
   one row per (`structure_molecule_id`, `activity_molecule_id`) with its most
   specific `molecule_link_type_id`, the matching parts
   (`structure_molecule_part_id`, `activity_molecule_part_id`; NULL for
-  `identical`), `subset_direction` for `set_subset`, and `same_inchi`.
+  `identical`), `subset_direction` for `stereo_subset`, `same_inchi`, and
+  `tautomeric_stereo_only` for `stereo_different` (stereo differs only at
+  tautomeric atoms; migration 0016).
   Scaffold links only for scaffolds with ≥ 7 heavy atoms or on the sugar
   allow-list (D2); `derived.run_info` (component `molecule_links`) records
   the cutoff. A build of either side empties it (`TRUNCATE ... CASCADE`),

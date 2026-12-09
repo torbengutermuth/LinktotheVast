@@ -1,11 +1,15 @@
 """Reference keys for excluded parts (D12)."""
 
+from linktothevast.molecules import registration as reg
 from linktothevast.molecules.counterions import counterion_keys, unwanted_keys
-from linktothevast.molecules.standardize import from_smiles
+
+
+def _part_key(smiles: str) -> str:
+    return reg.register_molecule(reg.read_input(reg.SMILES, smiles)).parts[0].inchikey
 
 
 def _block(smiles: str) -> str:
-    return from_smiles(smiles).representations.parts[0].inchikey[:14]
+    return _part_key(smiles)[:14]
 
 
 def test_counterion_list_matches_any_stereo_and_charge_form():
@@ -18,4 +22,4 @@ def test_counterion_list_matches_any_stereo_and_charge_form():
 
 def test_unwanted_keys_use_the_full_part_inchikey():
     keys = unwanted_keys([("GOL", "OCC(O)CO"), ("BAD", "not a smiles"), ("NONE", None)])
-    assert keys == {from_smiles("OCC(O)CO").inchikey: "GOL"}
+    assert keys == {_part_key("OCC(O)CO"): "GOL"}

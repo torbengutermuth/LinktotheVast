@@ -109,6 +109,11 @@ class MoleculeRepresentationColumns:
 
     #: Canonical CXSMILES with enhanced stereo of the whole standardized molecule.
     smiles: Mapped[str | None] = mapped_column(Text)
+    #: RDKit registration hash of the whole molecule (D19): its identity, unique per
+    #: side (per source on the activity side); ``identical`` links join on it.
+    registration_hash: Mapped[str | None] = mapped_column(Text)
+    #: The canonical tautomer lost defined stereo, so the hash is of the drawn form (D19).
+    registered_drawn_form: Mapped[bool | None] = mapped_column(Boolean)
     #: More than one disconnected fragment (salt, hydrate, mixture).
     is_mixture: Mapped[bool | None] = mapped_column(Boolean)
     #: Disconnected fragments, counting repeated ones.
@@ -157,6 +162,14 @@ class MoleculePartColumns:
     n_stereoisomers: Mapped[int | None] = mapped_column(Integer)
     #: More than 1,024 possible stereoisomers, so none were enumerated (D13).
     stereo_capped: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    #: RDKit registration hash of the part (D19); ``processed_identical`` links join on it.
+    registration_hash: Mapped[str | None] = mapped_column(Text, index=True)
+    #: The canonical tautomer's tautomer hash layer (v2): stereo of tautomeric atoms
+    #: and bonds removed; sets ``molecule_links.tautomeric_stereo_only``.
+    tautomer_hash: Mapped[str | None] = mapped_column(Text)
+    #: The canonical tautomer lost defined stereo, so the hash is of the drawn form
+    #: (D19); ``smiles_without_stereo`` and the stereoisomers stay the tautomer's.
+    registered_drawn_form: Mapped[bool | None] = mapped_column(Boolean)
 
 
 def _hash_index(table: str, column: str) -> Index:
@@ -193,14 +206,19 @@ class BuildInfo(Base):
 
 
 class StructureMolecule(MoleculeRepresentationColumns, Base):
-    """A standardized ligand: one row per distinct InChIKey."""
+    """A registered ligand: one row per distinct registration hash (D19; per InChIKey
+    before 2026-12-09)."""
 
     __tablename__ = "structure_molecules"
-    __table_args__ = (_hash_index("structure_molecules", "smiles"), SCHEMA)
+    __table_args__ = (
+        _hash_index("structure_molecules", "smiles"),
+        UniqueConstraint("registration_hash"),
+        SCHEMA,
+    )
 
     structure_molecule_id: Mapped[int] = _key()
     inchi: Mapped[str] = mapped_column(Text)
-    inchikey: Mapped[str] = mapped_column(InchiKey, unique=True)
+    inchikey: Mapped[str] = mapped_column(InchiKey, index=True)
 
 
 class StructureMoleculePart(MoleculePartColumns, Base):
@@ -343,16 +361,17 @@ class StructureLigandInstance(Base):
 
 
 class ActivityMolecule(MoleculeRepresentationColumns, Base):
-    """A standardized compound: one row per (source, InChIKey).
+    """A registered compound: one row per (source, registration hash) (D19; per
+    InChIKey before 2026-12-09).
 
     Molecules of different sources are not merged (D17): a PDBbind ligand keeps
-    the CCD's stereo description even if a ChEMBL compound has its InChIKey.
+    the CCD's stereo description even if a ChEMBL compound has the same structure.
     """
 
     __tablename__ = "activity_molecules"
     __table_args__ = (
         _hash_index("activity_molecules", "smiles"),
-        UniqueConstraint("source", "inchikey"),
+        UniqueConstraint("source", "registration_hash"),
         SCHEMA,
     )
 
@@ -667,10 +686,14 @@ class MoleculeLink(Base):
     activity_molecule_part_id: Mapped[int | None] = _core_fk(
         "activity_molecule_parts", nullable=True
     )
-    #: For ``set_subset``: ``structure_in_activity``, ``activity_in_structure``, or ``equal``.
+    #: For ``stereo_subset``: whose stereoisomers are contained in the other's,
+    #: ``structure_in_activity``, ``activity_in_structure``, or ``equal``.
     subset_direction: Mapped[str | None] = mapped_column(Text)
     #: The compared molecules (``identical``) or parts have the same standard InChI.
     same_inchi: Mapped[bool] = mapped_column(Boolean)
+    #: For ``stereo_different``: the parts' stereo differs only at tautomeric atoms and
+    #: bonds (same RDKit tautomer hash v2, e.g. bupropion's (R)/(S)); NULL otherwise.
+    tautomeric_stereo_only: Mapped[bool | None] = mapped_column(Boolean)
 
 
 # --- Derived: sequence alignments and target links (decision D3) ---------------
