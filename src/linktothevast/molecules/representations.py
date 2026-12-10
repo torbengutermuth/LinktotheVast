@@ -10,6 +10,11 @@ and ``molecules/standardize.py`` did, with stereo read from the molfile's chiral
   stereo of centres next to carbonyl groups (every amino acid), so it runs with
   ``tautomerRemoveSp3Stereo`` and ``tautomerRemoveBondStereo`` off; stereo groups
   are kept. The enumeration limit is set per process (:func:`set_max_tautomers`).
+  With stereo kept, a tautomer set can hold the canonical skeleton in more than one
+  stereo form (D-/L-erythrose, BindingDB 704137/704138: a C=O or C=C moved across or
+  around a centre, the centre's tag kept); RDKit's alphabetical tie-break would then
+  give two stereoisomers one form. Among those forms the one closest to the drawn
+  structure is taken (``docs/cases.md`` case 19).
 - **Canonical CXSMILES with enhanced stereo** (D11): only the enhanced-stereo and
   radical fields, no coordinates.
 - **Stereoisomers** (D13): all a part's stereo description allows, as canonical
@@ -82,18 +87,74 @@ def max_tautomers() -> int:
     return _max_tautomers
 
 
+def has_defined_stereo(mol: Chem.Mol) -> bool:
+    """Whether ``mol`` has a tetrahedral centre or a double bond with a given configuration."""
+    tetrahedral = (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+    return any(a.GetChiralTag() in tetrahedral for a in mol.GetAtoms()) or any(
+        b.GetStereo() != Chem.BondStereo.STEREONONE for b in mol.GetBonds()
+    )
+
+
+def _distance(drawn: Chem.Mol, tautomer: Chem.Mol) -> tuple[int, int]:
+    """``(bonds whose order differs, atoms whose H count differs)``.
+
+    Tautomers from the enumeration keep the input's atom numbering.
+    """
+    bonds = sum(
+        1
+        for b in drawn.GetBonds()
+        if tautomer.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()).GetBondType()
+        != b.GetBondType()
+    )
+    hydrogens = sum(
+        1
+        for a, t in zip(drawn.GetAtoms(), tautomer.GetAtoms(), strict=True)
+        if a.GetTotalNumHs() != t.GetTotalNumHs()
+    )
+    return bonds, hydrogens
+
+
+def _closest_stereo_form(mol: Chem.Mol, tautomers, canonical: Chem.Mol) -> Chem.Mol:
+    """The canonical tautomer, or, if ``tautomers`` hold its skeleton in other stereo
+    forms, the form closest to ``mol`` (then the canonical one, then the alphabetically
+    first)."""
+    skeleton = Chem.MolToSmiles(canonical, isomericSmiles=False)
+    canonical_smiles = Chem.MolToSmiles(canonical)
+    forms: dict[str, Chem.Mol] = {canonical_smiles: canonical}
+    for tautomer in tautomers:
+        if Chem.MolToSmiles(tautomer, isomericSmiles=False) == skeleton:
+            forms.setdefault(Chem.MolToSmiles(tautomer), tautomer)
+    if len(forms) < 2:
+        return canonical
+    return min(
+        forms.items(),
+        key=lambda item: (_distance(mol, item[1]), item[0] != canonical_smiles, item[0]),
+    )[1]
+
+
 def canonical_tautomer(mol: Chem.Mol) -> Chem.Mol:
     """RDKit's canonical tautomer, keeping stereocentres and stereo groups.
 
-    Falls back to ``mol`` itself if the enumeration fails.
+    If the tautomer set holds the canonical skeleton in more than one stereo form, the
+    one closest to ``mol`` (case 19). Falls back to ``mol`` itself if the enumeration
+    fails, and to RDKit's choice if the tie-break does. The canonical tautomer itself is
+    ``Canonicalize``'s: ``PickCanonical(Enumerate(mol))`` picks a different one for a
+    few molecules with bond stereo (hydralazine's hydrazone CHEMBL1201214), so the
+    enumeration for the tie-break runs separately, only for molecules with stereo.
     """
     global _TAUTOMERS
     if _TAUTOMERS is None:  # one per (worker) process
         _TAUTOMERS = _tautomer_enumerator()
     try:
-        return _TAUTOMERS.Canonicalize(mol)
+        canonical = _TAUTOMERS.Canonicalize(mol)
     except Exception:
         return mol
+    if not has_defined_stereo(mol):
+        return canonical
+    try:
+        return _closest_stereo_form(mol, _TAUTOMERS.Enumerate(mol).tautomers, canonical)
+    except Exception:
+        return canonical
 
 
 def enhanced_smiles(mol: Chem.Mol) -> str:

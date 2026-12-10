@@ -50,7 +50,6 @@ from linktothevast.ingestion.entries import (
     SOURCE_SEPARATOR,
     SampleExtras,
     csv_text,
-    sample_condition,
 )
 from linktothevast.ingestion.sources.pdb.entries import PROTEIN_SEQUENCES, SEQUENCE_SETS
 from linktothevast.molecules.registration import SMILES
@@ -257,7 +256,7 @@ def _sample_filter(sample: int | None, extras: SampleExtras) -> str:
     if not sample:
         return ""
     return SAMPLE_FILTER.format(
-        condition=sample_condition("k.inchikey", sample),
+        condition=extras.condition("k.inchikey", sample),
         pdb_ids=SampleExtras.sql_list(extras.pdb_ids),
     )
 

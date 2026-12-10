@@ -38,9 +38,13 @@ Molecule registration (D19, Proposed, branch `lwreg`, sample and full data 2026-
 builds register molecules with RDKit's registration hash instead of `chembl_structure_pipeline`
 (ChEMBL from `canonical_smiles`, stereo absolute unless `chirality = 0`; molecules deduplicated
 by hash, migration 0017), and `link molecules` joins `identical`/`processed_identical` on the
-hashes; the full `linker` is at 0017 with this build (D19 "Full run"). Known issue: the canonical
-tautomer can merge stereoisomers (14 groups on the full data, `docs/cases.md` case 19; fix
-proposed in `todo.md`). `registry build|compare` (schema `registry`, lwreg's tables, sample
+hashes (D19 "Full run", 2026-12-09). The canonical tautomer merged 14 groups of
+stereoisomers there (`docs/cases.md` case 19); the fix (D19
+fourth step: among the canonical skeleton's stereo forms the one closest to the drawing) and
+stable public IDs (D20, schema `ids`, migration 0018) with UniProt accessions per VASTTAR (D21,
+SIFTS as fourth PDB part, migration 0019; their UniProt sequences in `uniprot_staging`,
+`download|load uniprot`) are built on the sample and the full `linker` (2026-12-10, at 0019,
+data release `2026.12`; D19 "Full run with the fourth step"). `registry build|compare` (schema `registry`, lwreg's tables, sample
 only) is the cross-check (`docs/cases.md` case 17).
 
 ## Commands
@@ -54,7 +58,7 @@ uv run pytest tests/unit/test_http.py::test_name   # single test
 uv run ruff format .                     # format (ruff formatter, line length 100)
 uv run ruff check .                      # lint (E, F, I, UP)
 
-uv run linktothevast download pdb [--limit N] [--part ccd|seqres|ligands]
+uv run linktothevast download pdb [--limit N] [--part ccd|seqres|ligands|sifts]
 uv run linktothevast load pdb [--release R] [--database-url URL | --sqlite]
 uv run linktothevast download chembl [--version N] [--format postgresql|sqlite]
 uv run linktothevast load chembl [--version N] [--runner auto|docker|local] [--replace]
@@ -62,6 +66,8 @@ uv run linktothevast download pdbbind --from PATH [--release 2020]  # hand-downl
 uv run linktothevast load pdbbind [--release 2020]   # -> schema pdbbind_staging
 uv run linktothevast download bindingdb [--release YYYYMM | --from PATH]   # D18, MD5-checked
 uv run linktothevast load bindingdb [--release YYYYMM]   # -> schema bindingdb_staging
+uv run linktothevast download uniprot    # after the builds: sequences of ids.public_target_accessions (D21)
+uv run linktothevast load uniprot [--release 2026_04]   # -> schema uniprot_staging
 uv run linktothevast db check
 uv run linktothevast status
 uv run linktothevast build structure [--workers N]   # core.structure_* from pdb_staging
@@ -83,9 +89,11 @@ uv run alembic revision --autogenerate -m "..."
 
 cd explorer && uv run streamlit run app.py   # read-only data browser (own uv project, explorer/README.md)
 # Public explorer (EXPLORER_MODE=public): anonymous visitors read PDBbind-free views in
-# pub_core/pub_derived (explorer/deploy/sql/linker_access.sql). Where those exist, a migration
-# that drops or retypes a viewed column fails: DROP SCHEMA pub_core, pub_derived CASCADE first,
-# rerun the file afterwards (also after load pdb|bindingdb|pdbbind, which drop staging grants).
+# pub_core/pub_derived/pub_ids (explorer/deploy/sql/linker_access.sql). Where those exist, a
+# migration that drops or retypes a viewed column fails: DROP SCHEMA pub_core, pub_derived,
+# pub_ids CASCADE first,
+# rerun the file afterwards (also after load pdb|bindingdb|pdbbind|uniprot, which drop staging
+# grants).
 ```
 
 All code is formatted with `ruff format`. Run it (and `ruff check`) before
@@ -119,7 +127,7 @@ docs alongside code):
   comparison with all three activity sources (source-independent units)
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
-- `docs/decisions.md`: accepted/proposed decisions D1–D18 and open questions
+- `docs/decisions.md`: accepted/proposed decisions D1–D21 and open questions
   (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods;
   Q12: BindingDB patent rows that ChEMBL imported). Check
   here before making a design choice. Decisions marked *Accepted* belong to
@@ -142,8 +150,12 @@ migrations/               Alembic; env.py only manages schemas core and derived
 ingestion/base.py         Manifest (manifest.json per release), atomic writes, resolve_release()
 ingestion/http.py         make_client, RetryPolicy, request_with_retry, resumable download_file
 ingestion/sources/
-  pdb/download.py         orchestrates parts ccd, seqres, ligands into DATA_DIR/pdb/<UTC date>/
+  pdb/download.py         orchestrates parts ccd, seqres, ligands, sifts into DATA_DIR/pdb/<UTC date>/
   pdb/ccd.py, seqres.py   parsers (gemmi for CIF) for components.cif.gz / pdb_seqres.txt.gz
+  pdb/sifts.py            D21: EBI's pdb_chain_uniprot.tsv.gz (UniProt per author chain and segment)
+  uniprot/download.py     D21: UniProt REST (accessions endpoint in batches; secondary, deleted via
+                          UniParc, demerged one by one) -> DATA_DIR/uniprot/<UniProt release>/
+  uniprot/load.py         accessions_from_database (ids.public_target_accessions); uniprot_staging
   pdb/ligands.py          RCSB GraphQL QUERY, batched fetch, entry_rows() to table rows
   pdb/load.py             SQLAlchemy Core tables; COPY into pdb_staging_loading, then schema swap
   chembl.py               PostgreSQL dump download + SQLite via chembl-downloader; shared verification
@@ -153,7 +165,8 @@ ingestion/sources/
 resources/unwanted_ligands.csv   package data, loaded into the unwanted_ligands table
 molecules/inchi.py        InChI from molfile; dative bonds removed only if InChI fails
 molecules/representations.py  shared helpers: canonical tautomer (limit set_max_tautomers, per
-                          worker process), enhanced-stereo CXSMILES, stereoisomers, scaffold
+                          worker process; Canonicalize, then the stereo form closest to the
+                          drawing, case 19), enhanced-stereo CXSMILES, stereoisomers, scaffold
 molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwanted ligands;
                           FLAG_PARTS in ingestion/entries.py sets is_counterion/is_unwanted/is_linkable
 ingestion/entries.py      shared build steps: spawn pool registration (registration.build_record),
@@ -202,6 +215,11 @@ registry/build.py         D19 cross-check: schema registry (lwreg tables + sourc
                           mixture_parts, part_stereoisomers, scaffolds); inputs from the current
                           core build; refuses the full data unless --allow-full
 registry/compare.py       D19: registry link levels vs derived.molecule_links (temp tables only)
+ingestion/public_ids.py   D20: allocate VASTMOL/VASTTAR/VASTACT in schema ids (never truncated)
+                          inside each build; ids.public_molecule_sources/_changes follow source
+                          molecules whose ID changes (replaced_by); D21: per side the UniProt
+                          accessions of each VASTTAR's sequences (ids.public_target_accessions:
+                          ChEMBL, BindingDB, SIFTS via pdb_staging.sifts_chain_uniprot)
 ```
 
 Key invariants to preserve when touching ingestion:
@@ -252,7 +270,8 @@ Key invariants to preserve when touching ingestion:
   pass `extras=SampleExtras()`, because the fake ChEMBL contains CHEMBL1862.
   Key columns are `<table singular>_id` and foreign keys reuse that name
   (`structure_entries.structure_molecule_id`; `models.key_name`); never add a
-  bare `id`. Change `core` tables in `db/models.py` plus an Alembic migration;
+  bare `id`. Public IDs (D20) live in schema `ids`, which builds never truncate;
+  `core` rows only point to them, so a rebuild keeps every number. Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
 - **Activity sources (D17, D18):** activity-side rows have a `source` (`chembl`,
   `pdbbind`, `bindingdb`). Molecules are unique per (source, InChIKey), never merged across
@@ -342,5 +361,5 @@ join across databases, so new data that must be joined belongs in a schema of
 - "Keep everything, filter later": record metadata (method, resolution, source
   flags) rather than dropping records at ingestion.
 - Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, BindingDB is CC BY 4.0
-  (its ChEMBL imports CC BY-SA 3.0), PDBbind may not be redistributed (keep exports with PDBbind rows private), and PDBbind can't be
+  (its ChEMBL imports CC BY-SA 3.0), UniProt is CC BY 4.0, PDBbind may not be redistributed (keep exports with PDBbind rows private), and PDBbind can't be
   fetched by script.

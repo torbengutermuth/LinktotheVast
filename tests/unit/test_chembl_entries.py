@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from linktothevast.ingestion.entries import SampleExtras
+from linktothevast.ingestion.entries import SampleExtras, sample_condition
 from linktothevast.ingestion.sources.chembl_entries import (
     Component,
     TargetInfo,
@@ -126,3 +126,28 @@ def test_sample_extras_are_normalized_and_validated(tmp_path):
     assert SampleExtras.sql_list(extras.pdb_ids) == "'1IEP', '3QRJ'"
     with pytest.raises(ValueError):
         SampleExtras(pdb_ids=("1IEP'; DROP TABLE x; --",))
+
+
+def test_packaged_sample_extras_hold_the_case_19_molecules():
+    extras = SampleExtras.load()
+    # D/L-ribose (RB5/ROR) and BindingDB 704137/704138 (docs/cases.md case 19)
+    assert {"PYMYPHUHKUWMLA", "UEXOAIDLXUMQGS"} <= set(extras.inchikey_blocks)
+
+
+def test_inchikey_blocks_widen_the_bucket_rule_on_both_sides(tmp_path):
+    path = tmp_path / "extras.toml"
+    path.write_text('inchikey_blocks = ["pymyphuhkuwmla"]\n')
+    extras = SampleExtras.load(path)
+    assert extras.inchikey_blocks == ("PYMYPHUHKUWMLA",)
+    condition = extras.condition("k.inchikey", 10)
+    assert condition.startswith("((('x' ||") and "% 10 = 0" in condition
+    assert condition.endswith("OR left(k.inchikey, 14) IN ('PYMYPHUHKUWMLA'))")
+    assert '"inchikey_blocks": ["PYMYPHUHKUWMLA"]' in extras.label()
+    with pytest.raises(ValueError):
+        SampleExtras(inchikey_blocks=("PYMYPHUHKUWMLA-LMVFSUKVSA-N",))
+
+
+def test_extras_without_blocks_keep_the_bucket_rule_and_the_old_label():
+    extras = SampleExtras(pdb_ids=("3QRJ",), chembl_targets=("CHEMBL1862",))
+    assert extras.condition("inchikey", 10) == sample_condition("inchikey", 10)
+    assert extras.label() == '{"chembl_targets": ["CHEMBL1862"], "pdb_ids": ["3QRJ"]}'

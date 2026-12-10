@@ -8,7 +8,17 @@ import pandas as pd
 import streamlit as st
 from rdkit import Chem
 
-from common import detect_molecule, query, selected_row, show_molecule, show_table, sidebar
+from common import (
+    detect_molecule,
+    has_column,
+    public_id_sql,
+    public_number,
+    query,
+    selected_row,
+    show_molecule,
+    show_table,
+    sidebar,
+)
 
 db, chembl = sidebar()
 st.title("Molecules")
@@ -16,6 +26,7 @@ st.title("Molecules")
 MODES = [
     "Auto",
     "ChEMBL ID",
+    "VASTMOL ID",
     "Name (ChEMBL)",
     "InChIKey",
     "CCD code",
@@ -29,14 +40,16 @@ c1, c2 = st.columns([3, 1])
 term = c1.text_input(
     "Search",
     key="mol_q",
-    placeholder="CHEMBL941, imatinib, STI, KTUFNOKKBVMGRW-UHFFFAOYSA-N, BDBM13530, a SMILES …",
+    placeholder="CHEMBL941, imatinib, STI, VASTMOL12, KTUFNOKKBVMGRW-UHFFFAOYSA-N, BDBM13530, "
+    "a SMILES …",
 ).strip()
 mode = c2.selectbox("Search by", MODES, key="mol_mode")
 
 
 if not term:
     st.info(
-        "Type an identifier. Auto mode recognizes ChEMBL IDs, InChIKeys, CCD codes (upper case, "
+        "Type an identifier. Auto mode recognizes ChEMBL IDs, public molecule IDs (VASTMOL), "
+        "InChIKeys, CCD codes (upper case, "
         "≤ 5 characters), BindingDB monomer IDs, SMILES, and otherwise searches ChEMBL names."
     )
     st.stop()
@@ -72,6 +85,28 @@ if mode == "Name (ChEMBL)":
     chembl_id = st.selectbox(f"{len(hits)} ChEMBL molecules match", options).split(" · ")[0]
 elif mode == "ChEMBL ID":
     chembl_id = term.upper()
+elif mode == "VASTMOL ID":
+    number = public_number(term, "public_molecule_id")
+    if number is None or not has_column(db, "core", "activity_molecules", "public_molecule_id"):
+        st.error("Not a VASTMOL ID, or this database has no public IDs (built before D20).")
+        st.stop()
+    # The molecule itself and every molecule with it as a part (salts, mixtures).
+    for side in ("activity", "structure"):
+        found = ids(
+            query(
+                db,
+                f"""SELECT {side}_molecule_id FROM core.{side}_molecules
+                    WHERE public_molecule_id = :n
+                    UNION SELECT {side}_molecule_id FROM core.{side}_molecule_parts
+                    WHERE public_molecule_id = :n""",
+                {"n": number},
+            ),
+            f"{side}_molecule_id",
+        )
+        if side == "activity":
+            act_ids = found
+        else:
+            str_ids = found
 elif mode == "InChIKey":
     act_ids = ids(
         query(
@@ -236,7 +271,7 @@ all_act = sorted(set(act_ids) | set(related_act))
 all_str = sorted(set(str_ids) | set(related_str))
 
 ACT_SQL = """
-SELECT m.activity_molecule_id, m.source,
+SELECT m.activity_molecule_id, {vastmol}, m.source,
   (SELECT string_agg(DISTINCT coalesce(s.chembl_id, 'CCD ' || trim(s.comp_id),
                                        'BDBM' || s.bindingdb_monomer_id), ', ')
    FROM core.activity_molecule_sources s
@@ -248,7 +283,7 @@ FROM core.activity_molecules m WHERE m.activity_molecule_id = ANY(:ids)
 ORDER BY m.activity_molecule_id
 """
 STR_SQL = """
-SELECT m.structure_molecule_id,
+SELECT m.structure_molecule_id, {vastmol},
   (SELECT string_agg(trim(s.comp_id), ', ') FROM core.structure_molecule_sources s
    WHERE s.structure_molecule_id = m.structure_molecule_id) AS ccd_codes,
   m.smiles, m.inchikey, m.n_parts, m.n_linkable_parts, m.is_mixture,
@@ -260,17 +295,23 @@ FROM core.structure_molecules m WHERE m.structure_molecule_id = ANY(:ids)
 ORDER BY m.structure_molecule_id
 """
 PARTS_SQL = """
-SELECT part_index, smiles, scaffold_smiles, inchikey, n_heavy_atoms, n_copies, is_organic,
-       is_linkable, is_counterion, is_unwanted, excluded_as, n_stereoisomers, stereo_capped, error,
+SELECT part_index, {vastmol}, smiles, scaffold_smiles, inchikey, n_heavy_atoms, n_copies,
+       is_organic, is_linkable, is_counterion, is_unwanted, excluded_as, n_stereoisomers,
+       stereo_capped, error,
        inchi
 FROM core.{side}_molecule_parts WHERE {side}_molecule_id = :id ORDER BY part_index
 """
 
-act = query(db, ACT_SQL, {"ids": all_act})
+
+def vastmol(table: str, alias: str = "m") -> str:
+    return public_id_sql(db, alias, table, "public_molecule_id", "vastmol")
+
+
+act = query(db, ACT_SQL.format(vastmol=vastmol("activity_molecules")), {"ids": all_act})
 act.insert(
     1, "match", act.activity_molecule_id.map(lambda i: "hit" if i in act_ids else "same part")
 )
-stru = query(db, STR_SQL, {"ids": all_str})
+stru = query(db, STR_SQL.format(vastmol=vastmol("structure_molecules")), {"ids": all_str})
 stru.insert(
     1, "match", stru.structure_molecule_id.map(lambda i: "hit" if i in str_ids else "same part")
 )
@@ -287,7 +328,20 @@ with tab_a:
     event = show_table(act, key="act_table", select=True)
     row = selected_row(event, act)
     if row is not None:
-        parts = query(db, PARTS_SQL.format(side="activity"), {"id": int(row.activity_molecule_id)})
+        parts = query(
+            db,
+            PARTS_SQL.format(
+                side="activity",
+                vastmol=public_id_sql(
+                    db,
+                    "activity_molecule_parts",
+                    "activity_molecule_parts",
+                    "public_molecule_id",
+                    "vastmol",
+                ),
+            ),
+            {"id": int(row.activity_molecule_id)},
+        )
         st.markdown(f"**Parts of activity molecule {row.activity_molecule_id}** ({row.source_ids})")
         show_table(parts, key="act_parts")
 
@@ -303,7 +357,18 @@ with tab_s:
         row = selected_row(event, stru)
         if row is not None:
             parts = query(
-                db, PARTS_SQL.format(side="structure"), {"id": int(row.structure_molecule_id)}
+                db,
+                PARTS_SQL.format(
+                    side="structure",
+                    vastmol=public_id_sql(
+                        db,
+                        "structure_molecule_parts",
+                        "structure_molecule_parts",
+                        "public_molecule_id",
+                        "vastmol",
+                    ),
+                ),
+                {"id": int(row.structure_molecule_id)},
             )
             st.markdown(f"**Parts of structure molecule {row.structure_molecule_id}**")
             show_table(parts, key="str_parts")

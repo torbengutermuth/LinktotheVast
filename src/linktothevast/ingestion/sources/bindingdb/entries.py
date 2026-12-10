@@ -51,7 +51,6 @@ from linktothevast.ingestion.entries import (
     SOURCE_SEPARATOR,
     SampleExtras,
     csv_text,
-    sample_condition,
 )
 from linktothevast.ingestion.sources.bindingdb.tsv import CHEMBL_SOURCE
 from linktothevast.molecules.registration import CXSMILES
@@ -275,7 +274,7 @@ def _sample_filter(sample: int | None, extras: SampleExtras) -> str:
     if not sample:
         return ""
     pdb_ids = ", ".join(f"'{p}'" for p in extras.pdb_ids)
-    return SAMPLE_FILTER.format(condition=sample_condition("r.inchikey", sample), pdb_ids=pdb_ids)
+    return SAMPLE_FILTER.format(condition=extras.condition("r.inchikey", sample), pdb_ids=pdb_ids)
 
 
 def stage(conn: Connection, *, sample: int | None, extras: SampleExtras) -> BindingdbStage:

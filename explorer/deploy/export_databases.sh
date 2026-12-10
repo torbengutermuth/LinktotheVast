@@ -4,7 +4,7 @@
 #   explorer/deploy/export_databases.sh OUTDIR [DATABASE ...]    # default: linker chembl_37
 #
 # One custom-format dump per database (OUTDIR/<db>.dump), for restore_databases.sh on the
-# server. linker is ~20 GB and chembl_37 ~22 GB in the database; the dumps are a fraction of
+# server. linker is ~50 GB and chembl_37 ~22 GB in the database; the dumps are a fraction of
 # that, but check the free space of OUTDIR first.
 #
 # The linker dump CONTAINS PDBbind data (logged-in users see it), and PDBbind may not be
@@ -21,7 +21,7 @@ mkdir -p "$out"
 for db in "${databases[@]}"; do
     echo "dumping $db -> $out/$db.dump"
     docker compose -f "$repo/compose.yaml" exec -T postgres \
-        sh -c 'pg_dump -U "$POSTGRES_USER" -Fc -Z 6 -N pub_core -N pub_derived -d "$1"' _ "$db" \
+        sh -c 'pg_dump -U "$POSTGRES_USER" -Fc -Z 6 -N pub_core -N pub_derived -N pub_ids -d "$1"' _ "$db" \
         > "$out/$db.dump.part"
     mv "$out/$db.dump.part" "$out/$db.dump"
 done

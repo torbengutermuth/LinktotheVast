@@ -7,7 +7,8 @@ PostgreSQL connectivity, URL helpers, and the declarative base for the
 | Database / schema | Managed by |
 | --- | --- |
 | `linker.pdb_staging` | `load pdb` (rebuilt per load, not migrated) |
-| `linker.core`, `linker.derived` | Alembic, from the models in `models.py` |
+| `linker.pdbbind_staging`, `linker.bindingdb_staging`, `linker.uniprot_staging` | `load pdbbind`, `load bindingdb`, `load uniprot` (rebuilt per load, not migrated) |
+| `linker.core`, `linker.derived`, `linker.ids` | Alembic, from the models in `models.py` |
 | `chembl_<version>` | `load chembl` (restored from EBI's dump, tables in topic schemas `molecule`, `target`, `assay`, `activity`, `drug`, `document`, `meta`) |
 
 - [`engine.py`](engine.py): `make_engine(url, search_path=...)` points

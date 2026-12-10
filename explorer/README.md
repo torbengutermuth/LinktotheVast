@@ -20,15 +20,23 @@ Every session is opened with `default_transaction_read_only=on` and a
 | Page | What it shows |
 |---|---|
 | **Dashboard** | Build info, counts of entries, molecules, targets, and sequences per side and source, molecule/target/entry links by type, target types, histograms (molecular weight on a ~20 000-entry sample, heavy atoms, pChEMBL, sequence length, target-link identity and coverage, PDB resolution). Results are cached for 6 hours (*Clear cache* in the sidebar). The first load of the full database takes about 30 s. |
-| **Molecules** | Search by ChEMBL ID, ChEMBL name or synonym, InChIKey, CCD code, BindingDB monomer ID (`BDBM…`), SMILES, or core key. For a ChEMBL ID, it shows the parent and salt forms from the ChEMBL hierarchy, the standardized core molecules, the same compound from the other sources (shared linkable part), the PDB ligands, and the molecule links. Select a row to see its parts. |
+| **Molecules** | Search by ChEMBL ID, public molecule ID (`VASTMOL…`, D20: the molecule and every molecule with it as a part), ChEMBL name or synonym, InChIKey, CCD code, BindingDB monomer ID (`BDBM…`), SMILES, or core key. For a ChEMBL ID, it shows the parent and salt forms from the ChEMBL hierarchy, the standardized core molecules, the same compound from the other sources (shared linkable part), the PDB ligands, and the molecule links. Select a row to see its parts. |
 | **Molecule links** | `derived.molecule_links` filtered by link type, activity source, subset direction (`stereo_subset`: structure ⊂ activity, activity ⊂ structure, equal sets), same InChI, tautomeric stereo only (`stereo_different`, from migration 0016), ligand (CCD) and activity molecule; key order or a random sample. Each row draws both whole molecules as registered (mixtures, salts and isotopes as recorded) and, where they differ from them, the compared parts. A summary per type and source counts directions and flags. Select a row to see both whole molecules and the compared parts drawn (a part also when it is the only one but differs, e.g. by isotopes), with the differences highlighted (toggle *Highlight differences*; `differences.py`: atoms and bonds outside the largest common substructure, and common atoms or bonds whose isotope, charge, hydrogen count, R/S or E/Z label, or stereo group differs; whole molecule against whole molecule, part against part) (CIP and enhanced-stereo labels), every string representation side by side with equality marked (CXSMILES, InChI, InChIKey of molecule and part, stereo-free SMILES, scaffold, stereoisomer count), the stereoisomer sets with the shared ones, the subset direction in words, and all parts of both molecules. Link type names come from the database, so databases before and after the rename (`parent`/`set_subset` → `processed_identical`/`stereo_subset`) both work. |
-| **Targets** | Activity targets by ChEMBL target ID, UniProt accession, or name: sequences, linked structure targets with example PDB IDs, entry-link counts. A PDB ID shows the entry's chains, ligand × target entries, and linked activity targets. |
-| **PDB entry** | Everything about one PDB code: method, resolution, release, DOI. Every ligand, drawn, with its status (kept, excluded by the unwanted list, or no linkable part), copies, contact chains, and link counts. Chains, and the activity targets linked to the entry's targets (with entry links here). The linked activity molecules, the assays and documents behind the links, and the activity values per standard type (counts, pChEMBL statistics, histogram). Also the measurements PDBbind and BindingDB attach to the entry themselves. Filters: one linked ligand, link types, best links only. |
-| **Entry links** | `derived.entry_link_details` filtered by activity target, PDB IDs, ligand (CCD), activity molecule, link type, source, best links, and binding-site mutation. Select a row to see both molecules drawn, the activity value, assay, document, and every column. |
+| **Targets** | Activity targets by ChEMBL target ID, public target ID (`VASTTAR…`, D20: one per protein sequence set), UniProt accession (D21: also one that another source or SIFTS annotates to the same sequences), or name: sequences, UniProt accessions by source, linked structure targets with example PDB IDs, entry-link counts. A PDB ID shows the entry's chains, ligand × target entries, and linked activity targets. |
+| **PDB entry** | Everything about one PDB code: method, resolution, release, DOI. Every ligand, drawn, with its status (kept, excluded by the unwanted list, or no linkable part), copies, contact chains, and link counts. Chains, and the activity targets linked to the entry's targets (with entry links here). The linked activity molecules, the assays and documents behind the links, and the activity values per standard type (counts, pChEMBL statistics, histogram). Also the measurements PDBbind and BindingDB attach to the entry themselves. Filters: one linked ligand, link types, best links only. The first tab is a **3D view** ([3D viewer](#3d-viewer)): choose a ligand copy and one of its linked activity targets; each chain and its sequence are coloured by how its residues compare with the target (click a residue in the sequence to zoom to it), the binding site shows side chains, and tables list the binding-site residues (with their UniProt position), the compared chains with their substitutions, and the differences of the chains and the target's sequences from their annotated UniProt entries ([3D viewer](#3d-viewer)). |
+| **Entry links** | `derived.entry_link_details` (with the activity's `VASTACT…`, D20) filtered by activity target, PDB IDs, ligand (CCD), activity molecule, link type, source, best links, and binding-site mutation. Select a row to see both molecules drawn, the activity value, assay, document, and every column. |
 | **Compare molecules** | Two molecules (any identifier above, or `a:<id>` / `s:<id>` for core keys) drawn in the same orientation. Atoms outside their maximum common substructure are yellow; common atoms whose CIP label differs are green. Also shows Tanimoto similarity, a property table with differences marked (formula, weight, stereocentres, enhanced stereo, InChIKey blocks, scaffold), and what the database holds for the pair: molecule links and entry links (structure × activity), targets measured for both with the pChEMBL difference (activity × activity), or shared PDB entries (structure × structure). |
 | **Compare targets** | Two targets (ChEMBL target ID, UniProt accession, name, PDB ID, `a:<id>` / `s:<id>`): metadata side by side; a pairwise alignment of every sequence pair (Biopython, global with free end gaps, BLOSUM62) with identity, coverage, and substitutions numbered in A or B; for a structure × activity pair, the stored D3 target link, BLAST matches, and entry links. For two activity targets it shows the molecules measured on both, with a pChEMBL scatter plot (selectivity); for two structure targets, their shared ligands. |
 | **Tables & SQL** | Any table of any database, with a column filter, a free `WHERE` condition, sorting, and paging, plus a SQL box. |
 | **About & licences** | What the data are, versions, licences and attribution of each source. |
+
+ChEMBL gives one target ID to a protein and all its variants (CHEMBL1862 is
+ABL1 and each ABL1 mutant ChEMBL records). Wherever activity targets are listed
+(PDB entry, Targets, Entry links), a *sequence* column and the target labels say
+which one a row is: `canonical` (ChEMBL's target without a mutation: the
+UniProt sequence) or `variant T315I` (ChEMBL's variants, BindingDB's `[T315I]`
+names; several mutations joined by `+`; D16). The names are ChEMBL's preferred
+names, without the build's `_variant<n>` suffix.
 
 Columns whose name contains `smiles` or `molfile` (or, failing those, `inchi`)
 are drawn with RDKit, for at most 500 rows per table.
@@ -42,6 +50,58 @@ system's, Streamlit only reports the correct mode from the second run of a
 session, so the first page view can use the other range until you interact
 with the page.
 
+## 3D viewer
+
+The PDB entry page embeds [PDBe Mol*](https://github.com/molstar/pdbe-molstar)
+(`pdbe-molstar` 3.14.0, Apache-2.0, with Mol* bundled, MIT). Its code is
+self-hosted: [`deploy/fetch_molstar.py`](deploy/fetch_molstar.py) downloads
+that pinned release from the npm registry, checks its SHA-512, and puts the
+plugin, its stylesheet and the licences into `static/molstar/` (gitignored).
+Streamlit serves that folder at `/app/static/molstar/`
+(`server.enableStaticServing`, set in [`.streamlit/config.toml`](.streamlit/config.toml)
+and on the Docker image's command line). The visitor's browser fetches only the
+coordinates, from PDBe (`www.ebi.ac.uk`). Without the files the tab says how to
+get them.
+
+```bash
+cd explorer
+uv run python deploy/fetch_molstar.py    # once; the Docker image does it while building
+```
+
+What is coloured ([`residues.py`](residues.py), [`molstar.py`](molstar.py)):
+each chain of the entry that has a linked sequence (`derived.sequence_matches.is_linked`)
+of the chosen activity target is compared through the stored BLAST alignment
+(`derived.sequence_alignments`, first HSP, its btop) with the best-scoring such
+sequence. Every SEQRES position (= `label_seq_id`) is then *identical*,
+*substituted* (the target has another residue), *missing in target* (a gap in
+the target), or *unaligned* (outside the local alignment). Chains without a
+linked sequence of the target are *not compared*. The binding site is RCSB's
+neighbour residues of the chosen copy (`pdb_staging.ligand_neighbor_residues`,
+~5 Å, no coordinates of ours), drawn with side chains in their class colour:
+crimson substituted, orange missing, sky blue unaligned, dark teal identical;
+the rest of a compared chain is mid grey, chains not compared near white. The
+ligand copy has gold carbons and its other atoms in element colours. The
+classes are categories, not a scale, so not viridis: the colours were chosen
+so that every pair stays apart (OKLab distance ≥ 10) under simulated
+protanopia, deuteranopia and tritanopia (`molstar.COLORS`). Hover a residue
+for its class and the target's residue. Above the view, Mol*'s sequence panel
+shows one chain at a time (switch it in the panel's header) in the same
+colours, with white letters on crimson and dark teal: hovering a residue
+highlights it in 3D, clicking zooms to it.
+
+**UniProt** ([`uniprot.py`](uniprot.py), D21): below the tables, each compared chain
+(without a target: each binding-site chain) and each of the target's own
+sequences is aligned with the UniProt entries annotated to it (SIFTS for a
+chain, ChEMBL or BindingDB for the target's sequences, as stored in
+`ids.public_target_accessions`; sequences from `uniprot_staging`, so `download
+uniprot` and `load uniprot` must have run). Local alignment, BLOSUM62; the
+table shows the covered UniProt range, identity, the differences in UniProt
+numbering (`K103N`, `K103del`, `K103_L104insGSG`), those at binding-site
+residues, and ChEMBL's own variant description. A tag or another domain
+outside the covered range is not a difference. Below 30 % identity (or 20
+aligned residues) no differences are listed. The binding-site table gives each
+residue's UniProt position (the chain's first SIFTS entry, else the target's). With "none: binding site only" the site is shown without comparison.
+
 ## Public server
 
 With `EXPLORER_MODE=public` the explorer is a website for anyone. PDBbind may
@@ -54,7 +114,7 @@ the local explorer connects with `DATABASE_URL` and shows everything.
 | | anonymous visitor | logged-in user |
 |---|---|---|
 | PostgreSQL role | `explorer_public` | `explorer_licensed` |
-| reads | views in `pub_core`, `pub_derived` (the `core`/`derived` tables without PDBbind rows), `pdb_staging`, `bindingdb_staging`, ChEMBL | `core`, `derived`, all staging schemas incl. `pdbbind_staging`, ChEMBL |
+| reads | views in `pub_core`, `pub_derived`, `pub_ids` (the `core`/`derived`/`ids` tables without PDBbind rows), `pdb_staging`, `bindingdb_staging`, ChEMBL | `core`, `derived`, `ids`, all staging schemas incl. `pdbbind_staging`, ChEMBL |
 | free SQL, free `WHERE` | no | yes |
 
 [`deploy/sql/linker_access.sql`](deploy/sql/linker_access.sql) creates the
@@ -98,6 +158,8 @@ The files are in [`deploy/`](deploy/): a [`compose.yaml`](deploy/compose.yaml)
 with PostgreSQL 18, the explorer ([`Dockerfile`](deploy/Dockerfile)) and Caddy
 ([`Caddyfile`](deploy/Caddyfile)), which gets the HTTPS certificate and passes
 Streamlit's WebSocket through. Only Caddy's ports 80 and 443 are open. The
+image build fetches the 3D viewer ([3D viewer](#3d-viewer)), so it needs the
+npm registry once. The
 server needs about 60 GB of disk for `linker` and `chembl_37` and their dumps,
 4 cores and 8 GB of memory are enough for a few users at once.
 
@@ -140,7 +202,7 @@ docker exec -i linktothevast-postgres-1 psql -U linker -d chembl_37 -f - < deplo
 
 The views depend on the `core`/`derived` tables. A migration that drops or
 retypes a column of a viewed table fails while they exist: run `DROP SCHEMA
-pub_core, pub_derived CASCADE` first, migrate, then `linker_access.sql`
+pub_core, pub_derived, pub_ids CASCADE` first, migrate, then `linker_access.sql`
 again. Loads that swap a staging schema (`load pdb`, `load bindingdb`, `load
 pdbbind`) drop its grants, so run the file after those too.
 

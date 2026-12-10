@@ -539,8 +539,8 @@ year since 2019), so this is coverage, not a recency effect.
 - **Dataset overview:** `overview.py`, `xray.py` and `all_methods.py` build one row per entry
   link with molecule level, identity, mutation, ChEMBL IDs, activity details
   and PDB method. They write `overview.json`. The rows are kept in
-  `public.report_links` in the `linker` database; this is a scratch table
-  that can be dropped.
+  `public.report_links` in the `linker` database, a scratch table (unlogged, found
+  empty and dropped on 2026-12-10; the scripts recreate it).
 - **BioChemGraph comparison:** `compare_bcg.py`, `investigate.py`,
   `final.py` and `lvl3.py` load both BioChemGraph reports, compare triplets
   `(PDB ID, ChEMBL target ID, ChEMBL molecule ID)` and classify each missing

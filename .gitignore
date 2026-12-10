@@ -15,3 +15,6 @@ build/
 /data/
 ci5c02505.pdf
 paper/main.pdf
+
+# Self-hosted 3D viewer, fetched by explorer/deploy/fetch_molstar.py
+explorer/static/molstar/

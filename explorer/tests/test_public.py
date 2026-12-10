@@ -72,3 +72,20 @@ def test_lockout_expires():
     assert lockout.locked_for("a", now=71) == 0
     lockout.failed("a", now=200)  # a fresh window after the lock
     assert lockout.locked_for("a", now=201) == 0
+
+
+def test_target_labels_say_which_sequence():
+    from common import target_label, target_sequence_sql
+
+    assert target_label("CHEMBL1862", "ABL1", "E255V", "chembl", 21) == "CHEMBL1862 · variant E255V"
+    assert target_label("CHEMBL203", "EGFR", "L858R,T790M", "chembl", 5).endswith(
+        "variant L858R + T790M"
+    )
+    assert target_label("CHEMBL1862", "ABL1", None, "chembl", 20) == "CHEMBL1862 · canonical"
+    assert (
+        target_label(None, "ABL1 [T315I]", "T315I", "bindingdb", 9)
+        == "ABL1 [T315I] · variant T315I"
+    )
+    assert target_label(float("nan"), float("nan"), None, "pdbbind", 7) == "target 7"
+    sql = target_sequence_sql("t", "sequence")
+    assert "t.mutation" in sql and sql.endswith("AS sequence")

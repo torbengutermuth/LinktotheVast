@@ -32,6 +32,7 @@ import re
 import tomllib
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from importlib.resources import files
 from pathlib import Path
@@ -107,26 +108,36 @@ def sample_label(sample: int | None) -> str:
     return f"1/{sample}" if sample else "full"
 
 
+def default_data_release() -> str:
+    """The data release label of a build (D20) unless one is given: ``YYYY.MM`` (UTC)."""
+    return datetime.now(UTC).strftime("%Y.%m")
+
+
 _PDB_ID = re.compile(r"^[0-9A-Za-z_]{4,12}$")
 _CHEMBL_ID = re.compile(r"^CHEMBL[0-9]+$")
+_INCHIKEY_BLOCK = re.compile(r"^[A-Z]{14}$")
 
 
 @dataclass(frozen=True)
 class SampleExtras:
     """What every sample build includes on top of the bucket rule (D14).
 
-    Read from ``resources/sample_extras.toml``: all ligands of ``pdb_ids`` and
-    all activities on ``chembl_targets`` (with their variant assays). The IDs
-    end up in SQL as literals, so they are checked against strict patterns.
+    Read from ``resources/sample_extras.toml``: all ligands of ``pdb_ids``, all
+    activities on ``chembl_targets`` (with their variant assays), and on both sides
+    every molecule whose InChIKey connectivity block is in ``inchikey_blocks`` (the
+    bucket rule's key, so stereoisomers and salts come along). The IDs end up in SQL
+    as literals, so they are checked against strict patterns.
     """
 
     pdb_ids: tuple[str, ...] = ()
     chembl_targets: tuple[str, ...] = ()
+    inchikey_blocks: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for value, pattern in (
             *((v, _PDB_ID) for v in self.pdb_ids),
             *((v, _CHEMBL_ID) for v in self.chembl_targets),
+            *((v, _INCHIKEY_BLOCK) for v in self.inchikey_blocks),
         ):
             if not pattern.match(value):
                 raise ValueError(f"Not a valid ID for the sample extras: {value!r}")
@@ -143,6 +154,7 @@ class SampleExtras:
         return cls(
             tuple(sorted({v.upper() for v in data.get("pdb_ids", [])})),
             tuple(sorted({v.upper() for v in data.get("chembl_targets", [])})),
+            tuple(sorted({v.upper() for v in data.get("inchikey_blocks", [])})),
         )
 
     @staticmethod
@@ -150,12 +162,19 @@ class SampleExtras:
         """A SQL ``IN`` list of the (validated) values; ``NULL`` if empty, matching nothing."""
         return ", ".join(f"'{v}'" for v in values) or "NULL"
 
+    def condition(self, inchikey_sql: str, sample: int) -> str:
+        """:func:`sample_condition` widened by ``inchikey_blocks`` (same on both sides)."""
+        bucket = sample_condition(inchikey_sql, sample)
+        if not self.inchikey_blocks:
+            return bucket
+        return f"({bucket} OR left({inchikey_sql}, 14) IN ({self.sql_list(self.inchikey_blocks)}))"
+
     def label(self) -> str:
         """For ``build_info``: equal on both sides iff the extras are equal."""
-        return json.dumps(
-            {"pdb_ids": list(self.pdb_ids), "chembl_targets": list(self.chembl_targets)},
-            sort_keys=True,
-        )
+        label = {"pdb_ids": list(self.pdb_ids), "chembl_targets": list(self.chembl_targets)}
+        if self.inchikey_blocks:  # older builds have no blocks and keep their label
+            label["inchikey_blocks"] = list(self.inchikey_blocks)
+        return json.dumps(label, sort_keys=True)
 
 
 #: Resource file with the sample extras.

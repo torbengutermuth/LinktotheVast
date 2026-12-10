@@ -17,7 +17,7 @@ import pytest
 
 from linktothevast.config import Settings
 from linktothevast.ingestion.http import RetryPolicy
-from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres
+from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres, sifts
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -201,6 +201,7 @@ def pdb_transport(fixtures_dir):
     files = {
         ccd.CCD_URL: gzip.compress((pdb / "components_sample.cif").read_bytes()),
         seqres.SEQRES_URL: gzip.compress((pdb / "pdb_seqres_sample.txt").read_bytes()),
+        sifts.SIFTS_URL: gzip.compress((pdb / "pdb_chain_uniprot_sample.tsv").read_bytes()),
     }
     calls: list[str] = []
 

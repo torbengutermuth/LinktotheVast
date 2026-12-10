@@ -16,13 +16,14 @@ from linktothevast.config import get_settings
 from linktothevast.db.engine import (
     CORE_SCHEMA,
     DERIVED_SCHEMA,
+    IDS_SCHEMA,
     is_postgres,
     make_engine,
     require_url,
 )
 from linktothevast.db.models import Base
 
-MANAGED_SCHEMAS = {CORE_SCHEMA, DERIVED_SCHEMA}
+MANAGED_SCHEMAS = {CORE_SCHEMA, DERIVED_SCHEMA, IDS_SCHEMA}
 
 config = context.config
 if config.config_file_name is not None:

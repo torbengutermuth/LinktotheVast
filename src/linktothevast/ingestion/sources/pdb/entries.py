@@ -38,16 +38,17 @@ from pathlib import Path
 from sqlalchemy import text
 
 from linktothevast.db.engine import CORE_SCHEMA, PDB_STAGING_SCHEMA, make_engine
+from linktothevast.ingestion import public_ids
 from linktothevast.ingestion.entries import (
     BuildResult,
     SampleExtras,
     analyze,
+    default_data_release,
     default_workers,
     insert_molecules,
     molecule_reports,
     record_build_info,
     require_core_tables,
-    sample_condition,
     sample_label,
     standardize_into_temp,
     table_counts,
@@ -222,6 +223,7 @@ def build_structure(
     sample: int | None = None,
     max_tautomers: int | None = None,
     extras: SampleExtras | None = None,
+    data_release: str | None = None,
 ) -> BuildResult:
     """Rebuild the structure tables of ``core`` from ``pdb_staging``; see the module docstring.
 
@@ -248,7 +250,7 @@ def build_structure(
 
             sample_filter = (
                 SAMPLE_FILTER.format(
-                    condition=sample_condition("inchikey", sample),
+                    condition=extras.condition("inchikey", sample),
                     pdb_ids=SampleExtras.sql_list(extras.pdb_ids),
                 )
                 if sample
@@ -278,6 +280,7 @@ def build_structure(
             for statement in FILL:
                 conn.execute(text(statement))
             molecule_reports(conn, SIDE, data_dir / "builds" / SIDE, result)
+            public = public_ids.allocate(conn, SIDE)
             result.counts = table_counts(conn, TABLES)
             record_build_info(
                 conn,
@@ -285,6 +288,7 @@ def build_structure(
                 {
                     "pdb_release": release,
                     "sample": sample_label(sample),
+                    "data_release": data_release or default_data_release(),
                     "max_tautomers": max_tautomers,
                     **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
@@ -296,6 +300,7 @@ def build_structure(
                     "excluded_molecules": result.excluded_molecules,
                     "counterion_parts": result.counterion_parts,
                     "unwanted_parts": result.unwanted_parts,
+                    **public.info(),
                 },
             )
             conn.commit()

@@ -1,4 +1,4 @@
-# Only the app, its lock file and manage_users.py go into the image (deploy/Dockerfile).
+# Only the app, its lock file, manage_users.py and fetch_molstar.py go into the image (deploy/Dockerfile).
 .venv
 **/__pycache__
 *.py[cod]
@@ -9,3 +9,5 @@ users.json.tmp
 deploy/.env
 deploy/dumps
 tests
+# fetched inside the image (deploy/fetch_molstar.py)
+static

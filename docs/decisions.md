@@ -953,8 +953,229 @@ molecules, 455 with different InChIKeys. Most of the latter differ in the InChIK
 first block: tautomers standard InChI keeps apart (keto/enol, CHEMBL1337 with
 CHEMBL23996 and CHEMBL4567229; oxime/nitroso, CHEMBL1420 with CHEMBL4303284; `5XT`
 with `7FY`, `A1BT4` with `YYI`), as intended (case 16). 15 groups (2 structure, 13
-activity) differ only in the stereo layer, and some of these are stereoisomers the
-canonical tautomer merges (below).
+activity) differ only in the stereo layer; 14 of them are stereoisomers the canonical
+tautomer merged (`docs/cases.md` case 19, fixed by the fourth step below).
+
+**Fourth step (2026-12-10, owner: "fix it as proposed"; sample only): the stereo
+form closest to the drawing.** With D13's settings (stereo kept through the
+enumeration) a tautomer set can hold the canonical skeleton in more than one stereo
+form: a C=O or C=C that moves across or around a centre keeps the centre's tag,
+whose meaning flips (case 19). RDKit then breaks the tie alphabetically, so two
+stereoisomers get one form. `representations.canonical_tautomer` now keeps
+`TautomerEnumerator.Canonicalize`'s canonical tautomer and, only for molecules with
+defined stereo, enumerates once more and collects the tautomers with the canonical
+skeleton (same SMILES without stereo). If they come in more than one stereo form, it
+takes the one closest to the standardized drawn form: fewest bonds whose order
+differs, then fewest atoms whose H count differs (tautomers keep the input's atom
+numbering); remaining ties go to RDKit's canonical, then the alphabetically first
+SMILES. `STANDARDIZATION` reads
+`…|canonical_tautomer(closest_stereo_form)|drawn_if_tautomer_loses_stereo`, so
+`link molecules` refuses a build from before. The third step's drawn-form fallback
+stays.
+
+`Canonicalize` must stay the source of the canonical tautomer:
+`PickCanonical(Enumerate(m))` with the same enumerator picks a different tautomer for
+a few molecules with bond stereo (4 of 3,079 sampled; hydralazine's hydrazone
+CHEMBL1201214), which a first sample build with it showed as 45 unrelated hash
+changes (`test_tie_break_keeps_rdkit_canonical_tautomer`).
+
+The sample got the case-19 molecules through `sample_extras.toml`
+(`inchikey_blocks`, D14: InChIKey connectivity blocks added to the bucket rule on
+both sides) and was rebuilt twice, before and after this step (the same code
+otherwise, D20 included):
+
+| sample | before | after |
+| --- | ---: | ---: |
+| molecules: structure / ChEMBL / BindingDB / PDBbind | 4,624 / 198,930 / 78,735 / 1,256 | 4,626 / 198,932 / 78,745 / 1,256 |
+| merges with different InChIKeys: structure / activity | 2 / 17 | 0 / 5 |
+| of them only the stereo layer differs | 15 | 1 (BindingDB 3158/3159, not an enantiomer pair) |
+| non-scaffold (CCD code, source molecule) pairs | 5,474 | 5,474, none changes type |
+| entry links | 71,281 | 71,281 |
+| activity registration (10 workers) | 14 min 0 s | 18 min 3 s |
+
+All 14 case-19 groups split (`RB5`/`ROR`, `3BU`/`AOS`, the ten BindingDB cyclohexene
+pairs and the two ChEMBL ones, which go with their BindingDB twins). 27 source
+molecules got another `VASTMOL` (D20, `ids.public_molecule_changes`): the 14 split-off
+ones; 5 open-chain aldoses (`GLO` with CHEMBL448805, `XLS` with CHEMBL1236821,
+CHEMBL6067641), which the alphabetical tie-break registered in the form read from
+the other chain end; the H-phosphinates `BR3` and `PM4`; and 6 cis-4,5-diaryl-2-
+imidazolines (CHEMBL4571155, CHEMBL369558, …), whose (4R,5S) and (4S,5R) forms are
+one compound through the amidine tautomerism and now depend on the drawing again, as
+before D19 (none of them has its mirror drawing in the sample). The extra
+enumeration costs about 30 % of the registration time (estimated 2 h 19 min → about
+3 h on the full data). `registry build --replace` and `registry compare` agree with
+`derived.molecule_links` on every pair (`tautomeric_stereo_only` 14 = 14; registry
+229,124 molecules, 227,750 parts, no errors, registration 1,004 s against 799 s).
+
+**Full run with the fourth step (2026-12-10).** The full `linker` was migrated
+(0017 → 0019, D20, D21) and rebuilt: `load pdb` (same release, now with SIFTS) 4 min,
+`build structure` 3 min 39 s, `build activity` 3 h 53 min (registration of 2,734,237
+activity source molecules 2 h 55 min with 10 workers, against 2 h 19 min on
+2026-12-09: +26 %, as the sample predicted), `link molecules` 14 min, `link sequences
+--reload-only` 2 min (the activity sequence set is unchanged), `link targets` 22 s,
+`link entries` 23.5 min, `download|load uniprot` 2 min; 4 h 43 min in all.
+
+| full | 2026-12-09 (third step) | 2026-12-10 (fourth step) |
+| --- | ---: | ---: |
+| molecules: structure / ChEMBL / BindingDB / PDBbind | 47,350 / 1,920,741 / 790,069 / 12,522 | 47,352 / 1,920,744 / 790,080 / 12,522 |
+| merges with different InChIKeys: structure / activity | 22 / 455 | 20 / 443 |
+| of them only the stereo layer differs | 15 | 1 (BindingDB 3158/3159) |
+| `stereo_subset` links, ChEMBL | 5,416 | 5,417 |
+| `stereo_different` links, ChEMBL | 6,523 | 6,525 |
+| other molecule links (every type and source) | | unchanged |
+| entry links / best links | 3,447,165 / 914,471 | 3,447,165 / 914,471, every type unchanged |
+
+Hash merges: structure 166 hashes for 340 CCD codes, activity 8,890 for 18,896 source
+molecules. The 14 case-19 groups split as on the sample (16 more molecules: 2
+structure, 3 ChEMBL, 11 BindingDB); none of them changes an entry link's type, so the
+entry-link counts agree with the third step to the last digit. Target links are
+unchanged (552,436; 21,548 of 27,846 activity targets linked).
+
+### D20. Stable public IDs: Proposed (2026-12-10)
+
+The keys of `core` are regenerated by every build, so they can't be cited, bookmarked
+or compared between releases. Decided by the project owner (2026-12-09/10): stable
+public IDs `VASTMOL<n>` (molecules), `VASTTAR<n>` (targets) and `VASTACT<n>`
+(activities); upper case, no zero-padding; one counter per prefix.
+
+*Proposed (technical):*
+
+- **Schema `ids`** (Alembic, migration 0018), never truncated by the builds:
+  - `public_molecules`: one row per registration hash (D19), for whole molecules and
+    parts alike, shared by both sides and all sources: an `identical` link joins two
+    rows with the same `VASTMOL`, a `processed_identical` link two parts with the same
+    `VASTMOL`. `standardization` records the chain that allocated it.
+  - `public_targets`: one row per set of distinct protein sequences (MD5 of the
+    sorted, comma-joined sequence MD5s, the definition of
+    `structure_targets.sequence_set_md5`), shared by structure targets and activity
+    targets of every source (owner, 2026-12-10). Two ChEMBL targets with the same
+    sequences (or a ChEMBL target and a PDB entry) share a `VASTTAR`; the source
+    target IDs stay on the per-source rows.
+  - `public_activities`: one row per source measurement, `(source, source_key)`:
+    ChEMBL activity ID, PDBbind complex (PDB ID), BindingDB reactant set and
+    measurement type (`<reactant_set_id>:<type>`).
+- **`core` points to them** (`public_molecule_id` on `*_molecules` and
+  `*_molecule_parts`, `public_target_id` on `*_targets`, `public_activity_id` on
+  `activity_entries`). The foreign keys point from `core` into `ids`, so the builds'
+  `TRUNCATE … CASCADE` never reaches `ids`.
+- **Allocation** (`ingestion/public_ids.py`, inside each build's transaction): new
+  identities are inserted in a fixed order (hash, MD5, source key) with
+  `ON CONFLICT DO NOTHING`, then the `core` rows are updated by join. A build that
+  leaves a row without an ID fails. Counts of new IDs go into `build_info`
+  (`public_ids_*`).
+- **Identity changes:** IDs are never deleted or reused.
+  `ids.public_molecule_sources` keeps the current `VASTMOL` of each source molecule
+  (CCD code, ChEMBL ID, BindingDB monomer ID); when a build gives a source molecule
+  another `VASTMOL` (a new standardization changes its hash), the change goes into
+  `ids.public_molecule_changes`. An ID that no row uses any more gets `replaced_by`
+  when all its source molecules moved to the same new ID (a split, as of a merged
+  enantiomer pair, leaves it empty); a later build that uses it again clears it. Target and activity IDs hang on sequences and
+  source IDs, which our standardization doesn't change.
+- **Data release label:** `build structure|activity --data-release` (default
+  `YYYY.MM`, UTC) goes into `build_info.data_release`, and `link entries` records
+  the builds' label in `derived.run_info`. Entry links get no ID (owner,
+  2026-12-10): they are derived results that change with the link rules, cited as PDB
+  ID + ligand copy + `VASTACT` + data release. Structure entries (PDB ID + CCD code),
+  assays and documents (ChEMBL IDs, DOIs) and sequences (MD5) already have stable
+  IDs.
+- **Only the full `linker`'s numbers are public.** `linker_sample` allocates its
+  own, so sample and full numbers differ.
+- **Explorer:** shows the IDs and finds `VASTMOL…` (Molecules) and `VASTTAR…`
+  (Targets); the public server reads PDBbind-free views in `pub_ids`.
+- **Full run (2026-12-10, data release `2026.12`, the default label):** the first
+  allocation in `linker`, so every ID is new and no source molecule changed its ID:
+  2,286,145 `VASTMOL`s (47,411 from the structure build, 2,238,734 from the activity
+  build; molecules and parts), 80,346 `VASTTAR`s (63,144 structure targets, one each;
+  27,846 activity targets share 24,253, of which 7,051 with a structure target) and
+  12,443,225 `VASTACT`s. Nothing is published yet; once it is, these numbers are fixed.
+
+### D21. UniProt accessions per public target, PDB chains through SIFTS: Proposed (2026-12-10)
+
+Asked by the owner (2026-12-10): keep every UniProt accession annotated to a
+target's sequences with its `VASTTAR` for later use, including the PDB side through
+SIFTS ("Activity sources + SIFTS for PDB").
+
+- **Table `ids.public_target_accessions`** (migration 0019): one row per
+  (`VASTTAR`, sequence MD5, accession, side, source), with `is_variant` (the sequence
+  is a mutant of the accession's; NULL for SIFTS). Each build replaces its side's rows
+  (`ingestion/public_ids.py`), as for `public_molecule_sources`. Because `VASTTAR` is
+  shared, a ChEMBL target and the PDB entries with the same sequences see each other's
+  accessions.
+- **Activity side:** ChEMBL's target component accession and BindingDB's target chain
+  accession, as `core.activity_target_sequences.accession` stores them (BindingDB:
+  SwissProt, else TrEMBL; several IDs separated by spaces are split). BindingDB's
+  TrEMBL IDs next to a SwissProt ID are not kept. PDBbind v2020.R1 has no UniProt
+  IDs (no name file); its targets are PDB entries' sequences, so they share the
+  structure target's `VASTTAR` and its SIFTS accessions.
+- **Structure side: SIFTS** (EBI, `pdb_chain_uniprot.tsv.gz`, about 6 MB, one row per
+  author chain, accession and segment, with SEQRES and UniProt ranges). A design change
+  to the PDB download (the "no coordinates" rule is untouched): `sifts` is a fourth part
+  of a PDB release (`download pdb --part sifts` adds it to an older release), `load pdb`
+  loads it whole into `pdb_staging.sifts_chain_uniprot` (no keys: several segments and
+  accessions per chain, entries newer than the release) and records the file's own
+  release line in `load_info.sifts_release`. A sequence gets the accessions of every
+  chain in `core.structure_chains` with that sequence; a chimera keeps all of them
+  (2RH1 A: P07550 and T4 lysozyme P00720). SIFTS is updated weekly and has no archive,
+  so it is newer than the PDB release it is stored with; chains it doesn't cover yet
+  get no accession. Without the table, `build structure` warns and fills none.
+- **Explorer:** the Targets page lists a target's accessions (tab *UniProt*) and finds
+  targets by any of them; the public server reads `pub_ids.public_target_accessions`.
+- **Sample (2026-12-10, run D):** SIFTS release of the download day, 1,052,437 rows in
+  `pdb_staging.sifts_chain_uniprot`. `ids.public_target_accessions`:
+
+  | side | source | rows | `VASTTAR`s | accessions |
+  |---|---|---:|---:|---:|
+  | structure | SIFTS | 44,322 | 8,358 | 10,529 |
+  | activity | ChEMBL | 10,563 | 8,190 | 7,002 |
+  | activity | BindingDB | 4,377 | 3,883 | 2,924 |
+
+  17,971 `VASTTAR`s have at least one accession: 8,360 of the 8,604 structure targets'
+  (97 %) and 13,353 of 13,369 activity targets. 235 `VASTTAR`s have accessions from both
+  sides; for 13 of their sequences the two sides name different accessions, for the same
+  protein filed under another UniProt entry: another strain (*M. tuberculosis* CDC1551
+  P9WJ61 in SIFTS, H37Rv P9WJ60 in BindingDB) or another gene product (SARS-CoV-2 pp1ab
+  P0DTD1 vs pp1a P0DTC1). Keeping both is the point of the table. 913 rows are variants. Rebuilding
+  both sides with this change left the molecule and entry links of run C unchanged
+  (identical snapshot), and no public ID moved.
+- **UniProt sequences** (asked by the owner, 2026-12-10: "Download from UniProt", shown under
+  the 3D viewer). Only 15 % of the SIFTS accessions had a sequence in the database (through an
+  activity source), so the sequences come from UniProt itself. `download uniprot` reads the
+  accessions of `ids.public_target_accessions` from the database it is pointed at (so it runs
+  after the builds) and fetches those its release directory doesn't hold yet from UniProt's
+  REST API into `DATA_DIR/uniprot/<UniProt release>/` (one TSV per batch of 500, manifest;
+  a release change during a run stops it). `load uniprot` loads them into
+  `uniprot_staging.sequences` (one row per accession as annotated). Accessions the batch
+  endpoint leaves out are looked up one by one: a secondary accession stores the sequence of
+  the entry it was merged into, a deleted entry its last sequence from UniParc, a demerged
+  one no sequence. Isoforms (`P00519-2`) are their own sequence.
+  The explorer aligns each compared chain and each of the target's sequences with the
+  annotated entries (local alignment, BLOSUM62) and lists the differences in UniProt
+  numbering (`K103N`, `K103del`, `K103_L104insGSG`), those in the binding site, and ChEMBL's
+  own variant description; the binding-site table gets each residue's UniProt position.
+  Display only: no link rule uses them.
+- **UniProt sample (2026-12-10, UniProt 2026_04):** 16,600 accessions in about two minutes:
+  16,404 current, 193 deleted (all with their UniParc sequence), 2 secondary, 1 demerged
+  (P01562), none unknown. ChEMBL's non-variant sequences equal UniProt's in 9,645 of 9,650
+  rows, BindingDB's in 3,256 of 4,377 (constructs and older sequence versions). 1FK9's chains
+  are P04585 588–1130 (as SIFTS says) without a difference, while ChEMBL's target entry Q72547
+  (another HIV-1 isolate) differs at R103K, R275K and R350K: the binding-site "substitution"
+  at K103 is a strain difference. 1JKH shows Y768C in P04585 (RT Y181C), as ChEMBL's variant
+  target says.
+- **Full run (2026-12-10):** SIFTS release `2026/12/06` (1,052,437 rows).
+  `ids.public_target_accessions`:
+
+  | side | source | rows | `VASTTAR`s | accessions | variants |
+  |---|---|---:|---:|---:|---:|
+  | structure | SIFTS | 217,016 | 60,894 | 40,021 | |
+  | activity | ChEMBL | 19,405 | 15,579 | 11,642 | 2,934 |
+  | activity | BindingDB | 6,289 | 5,562 | 3,950 | 0 |
+
+  78,100 `VASTTAR`s have at least one accession: 60,903 of the 63,144 structure targets'
+  (96 %) and 24,111 of the 24,253 activity targets'; 951 have accessions from both sides.
+  UniProt 2026_04: 47,454 accessions (30,854 fetched in about 2 minutes, the rest from the
+  sample's run; one HTTP 429 waited out): 47,139 current, 308 deleted (UniParc sequence),
+  5 secondary, 1 demerged (P01562), 1 not found (W5Q7Q6, which redirects to
+  A0A6P3YPB4).
 
 ## Open questions
 

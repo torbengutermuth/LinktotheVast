@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from common import licensed, public_mode, query, sidebar
+from common import has_table, licensed, public_mode, query, scalar, sidebar
 
 db, _ = sidebar()
 st.title("About LinktotheVast")
@@ -27,7 +27,12 @@ versions = {
     "ChEMBL": get.get(("activity", "chembl_version")),
     "BindingDB": get.get(("activity", "bindingdb_release")),
     "PDBbind": get.get(("activity", "pdbbind_release")) if licensed() else None,
+    "UniProt": None,
 }
+if has_table(db, "uniprot_staging", "load_info"):
+    versions["UniProt"] = scalar(
+        db, "SELECT value FROM uniprot_staging.load_info WHERE key = 'release'"
+    )
 
 st.subheader("Data sources and licences")
 rows = [
@@ -54,6 +59,15 @@ rows = [
         "import (BindingDB's ChEMBL rows are left out; their source is ChEMBL).",
     ),
     (
+        "UniProt",
+        versions["UniProt"],
+        "[CC BY 4.0](https://www.uniprot.org/help/license)",
+        "Sequences of the UniProt entries annotated to targets (by ChEMBL, BindingDB, and "
+        "[SIFTS](https://www.ebi.ac.uk/pdbe/docs/sifts/) for PDB chains), from "
+        "[UniProt](https://www.uniprot.org) (The UniProt Consortium), for the differences "
+        "in UniProt numbering on the PDB entry page.",
+    ),
+    (
         "PDBbind",
         versions["PDBbind"] or "–",
         "[not redistributable](http://www.pdbbind.org.cn)",
@@ -74,7 +88,10 @@ licence terms: attribution for ChEMBL and BindingDB, share-alike for ChEMBL-deri
 Software: [RDKit](https://www.rdkit.org) (BSD), the
 [ChEMBL structure pipeline](https://github.com/chembl/ChEMBL_Structure_Pipeline) (MIT),
 [BLAST+](https://blast.ncbi.nlm.nih.gov) (public domain), [Streamlit](https://streamlit.io),
-[PostgreSQL](https://www.postgresql.org).
+[PostgreSQL](https://www.postgresql.org). The 3D view on the PDB entry page is
+[PDBe Mol*](https://github.com/molstar/pdbe-molstar) (Apache-2.0), built on
+[Mol*](https://molstar.org) (MIT; D. Sehnal et al., *Nucleic Acids Res.* 2021, 49, W431),
+served from this site; the coordinates come from [PDBe](https://www.ebi.ac.uk/pdbe/).
 """
 )
 

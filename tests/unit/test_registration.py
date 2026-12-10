@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from rdkit import Chem
+from rdkit.Chem import rdCIPLabeler
 
 from linktothevast.molecules import registration as reg
 
@@ -130,6 +131,68 @@ def test_deuterated_enantiomers_stay_apart():
     plain = registered(reg.SMILES, "C[C@@H](NC(C)(C)C)C(=O)c1cccc(Cl)c1")
     assert r.parts[0].structure.fullhash == plain.molecule.fullhash
     assert not plain.drawn_form and not r.parts[0].drawn_form
+
+
+def _cip(smiles: str) -> list[str]:
+    """The molecule's R/S labels, sorted (comparable across tautomers of one skeleton)."""
+    mol = Chem.MolFromSmiles(smiles)
+    rdCIPLabeler.AssignCIPLabels(mol)
+    return sorted(a.GetProp("_CIPCode") for a in mol.GetAtoms() if a.HasProp("_CIPCode"))
+
+
+#: docs/cases.md case 19: stereoisomers whose tautomer sets hold each other, (first, second,
+#: the first's canonical tautomer). RDKit's alphabetical tie-break gave both the same form.
+CASE_19 = {
+    # BindingDB 704137 (S) and 704138 (R): the ring C=C can move to the other side of the
+    # ring through the pyrazolopyrazine, which mirrors the ring around the centre.
+    "cyclohexene": (
+        "C[C@@]1(CN)CC=C(c2cnc3c(N4CCCc5ncccc54)n[nH]c3n2)CC1",
+        "C[C@]1(CN)CC=C(c2cnc3c(N4CCCc5ncccc54)n[nH]c3n2)CC1",
+    ),
+    # D- and L-erythrose: the C=O can walk along the chain to the other end.
+    "erythrose": ("O=C[C@H](O)[C@H](O)CO", "O=C[C@@H](O)[C@@H](O)CO"),
+    # D- and L-ribose, open chain (CCD RB5 and ROR).
+    "ribose": ("C([C@H]([C@H]([C@H](C=O)O)O)O)O", "C([C@@H]([C@@H]([C@@H](C=O)O)O)O)O"),
+}
+
+
+@pytest.mark.parametrize("name", CASE_19)
+def test_case_19_stereoisomers_stay_apart(name):
+    first, second = (registered(reg.SMILES, s) for s in CASE_19[name])
+    assert first.molecule.fullhash != second.molecule.fullhash
+    # Each keeps its drawn configuration (the canonical tautomer closest to the drawing).
+    for smiles, result in zip(CASE_19[name], (first, second), strict=True):
+        canonical = result.molecule.canonical_smiles.split(" ")[0]  # without the stereo groups
+        assert _cip(canonical) == _cip(smiles)
+        assert not result.drawn_form
+    # The skeleton (for the stereo link types) is still one.
+    assert first.parts[0].skeleton.no_stereo_smiles == second.parts[0].skeleton.no_stereo_smiles
+
+
+def test_tie_break_keeps_rdkit_canonical_tautomer():
+    # PickCanonical(Enumerate(m)) picks the amine here, Canonicalize the hydrazone; the
+    # tie-break must not change which tautomer is canonical (CHEMBL1201214, hydralazine).
+    result = registered(reg.CHEMBL_SMILES, "N/N=C1\\N=NC=C2C=CC=CC21", chirality=-1)
+    assert result.parts[0].canonical.smiles.split(" ")[0] == "N/N=c1\\[nH]ncc2ccccc12"
+
+
+def test_tie_break_keeps_the_other_stereo_cases():
+    trans, cis = (
+        registered(reg.SMILES, f"C[C@@H](N)[C@H]1CC[{c}H](C(=O)Nc2ccncc2)CC1")
+        for c in ("C@", "C@@")
+    )
+    assert trans.molecule.fullhash != cis.molecule.fullhash
+    alanine = registered(reg.SMILES, "N[C@@H](C)C(=O)O").molecule
+    assert alanine.canonical_smiles.startswith("C[C@H](N)C(=O)O")
+    # Keto and enol forms (CHEMBL1337, CHEMBL23996) still share the canonical tautomer.
+    keto, enol = (
+        registered(reg.SMILES, s)
+        for s in (
+            "O=C1CCCC(=O)C1C(=O)c1ccc(C(F)(F)F)cc1[N+](=O)[O-]",
+            "O=C1CCCC(=O)C1=C(O)c1ccc(C(F)(F)F)cc1[N+](=O)[O-]",
+        )
+    )
+    assert keto.molecule.fullhash == enol.molecule.fullhash
 
 
 def test_tautomer_loses_stereo_compares_defined_elements():

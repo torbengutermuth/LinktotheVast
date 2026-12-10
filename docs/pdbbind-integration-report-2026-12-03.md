@@ -10,7 +10,7 @@ Data: `data/pdbbind/2020/index.tar.gz` (PDBbind+ "v2020.R1" index package,
 updated 2025-08-04). The scripts and raw output are in
 `data/builds/pdbbind_report_2026-12-03/` (not in git); the baseline is the
 table `public.baseline_entry_links`, a snapshot of `derived.entry_link_details`
-taken before the run.
+taken before the run (unlogged scratch table, found empty and dropped on 2026-12-10).
 
 ## 1. Summary
 

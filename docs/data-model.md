@@ -159,7 +159,37 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 
 - **`build_info`** (`side`, `key`, `value`): source release (PDB release,
   ChEMBL version), build time, code, RDKit, and `chembl_structure_pipeline`
-  versions, row counts, and duplicate and failure counts.
+  versions, row counts, and duplicate and failure counts; since D20 also the data
+  release label (`data_release`) and the counts of new public IDs (`public_ids_*`).
+
+## `ids` (stable public IDs, D20, migration 0018)
+
+Never truncated by a build; `core` rows point here (`public_molecule_id` on
+`*_molecules` and `*_molecule_parts`, `public_target_id` on `*_targets`,
+`public_activity_id` on `activity_entries`). Displayed with a prefix and no padding:
+`VASTMOL12`, `VASTTAR12`, `VASTACT12`. Filled by `ingestion/public_ids.py` inside each
+build.
+
+- **`public_molecules`**: `public_molecule_id` (identity), `registration_hash`
+  (unique; whole molecules and parts alike, both sides, all sources),
+  `standardization`, `first_seen`, `replaced_by` (the ID that took over when no row
+  uses this one any more; cleared when a later build uses it again).
+- **`public_molecule_sources`** (`side`, `source`, `source_id` → `public_molecule_id`):
+  the current whole-molecule ID of each source molecule (CCD code, ChEMBL ID,
+  BindingDB monomer ID), replaced per side by every build.
+- **`public_molecule_changes`**: a source molecule whose ID changed between builds
+  (`old_public_molecule_id`, `new_public_molecule_id`, `changed_at`).
+- **`public_targets`**: `public_target_id` (identity), `sequence_set_md5` (unique: MD5
+  of the sorted, comma-joined MD5s of the distinct sequences), `n_sequences`,
+  `first_seen`; shared by structure and activity targets.
+- **`public_target_accessions`** (D21, migration 0019): primary key (`public_target_id`,
+  `sequence_md5`, `accession`, `side`, `source`), plus `is_variant`; the UniProt
+  accessions annotated to a target's sequences by `chembl`, `bindingdb` (activity side)
+  and `sifts` (structure side, PDB chains with the sequence). Replaced per side by every
+  build.
+- **`public_activities`**: `public_activity_id` (identity), unique (`source`,
+  `source_key`): ChEMBL activity ID, PDBbind PDB ID, BindingDB
+  `<reactant_set_id>:<type>`.
 
 ## `derived` (molecule, target, and entry links implemented)
 

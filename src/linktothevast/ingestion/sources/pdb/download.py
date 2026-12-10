@@ -1,8 +1,9 @@
 """Download one PDB release into ``DATA_DIR/pdb/<release>/``.
 
-A release is labelled by its UTC download date. The three parts (``ccd``,
-``seqres``, ``ligands``) are recorded separately in the release manifest; the
-release is complete when all three are.
+A release is labelled by its UTC download date. The four parts (``ccd``,
+``seqres``, ``ligands``, ``sifts``) are recorded separately in the release manifest;
+the release is complete when all four are. ``sifts`` (EBI's chain-to-UniProt map,
+D21) was added later: an older release gets it with ``--part sifts``.
 """
 
 from __future__ import annotations
@@ -16,15 +17,16 @@ import httpx
 
 from linktothevast.ingestion.base import Manifest, resolve_release
 from linktothevast.ingestion.http import RetryPolicy, download_file, make_client
-from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres
+from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres, sifts
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "pdb"
-PARTS = ("ccd", "seqres", "ligands")
+PARTS = ("ccd", "seqres", "ligands", "sifts")
 FILES = {
     "ccd": (ccd.CCD_URL, ccd.CCD_FILE),
     "seqres": (seqres.SEQRES_URL, seqres.SEQRES_FILE),
+    "sifts": (sifts.SIFTS_URL, sifts.SIFTS_FILE),
 }
 
 

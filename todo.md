@@ -3,98 +3,48 @@
 (`processed_identical` and `stereo_subset` were `parent` and `set_subset` until
 2026-12-09; older sections use the old names.)
 
-## Next session (2026-12-10): start here
+## Tautomer fix, public IDs and UniProt accessions: done on the full data (state 2026-12-10)
 
-1. **Decide the tautomer stereo fix** (`docs/cases.md` case 19). The canonical
-   tautomer merges 14 groups of stereoisomers on the full data (D/L-ribose,
-   aldohexoses, and cyclohex-1-enyl enantiomer and diastereomer pairs from
-   BindingDB and ChEMBL), and gives the affected molecules wrong stereoisomer
-   sets. Proposed: in `representations.canonical_tautomer`, when the tautomer set
-   holds the canonical skeleton in several stereo forms, take the one whose bonds
-   agree most with the drawn form (tautomers keep the drawn atom numbering), not
-   the alphabetical tie-break. Cost: the correct cis-4,5-diaryl-2-imidazoline and
-   H-phosphinate merges are lost (as before D19); one more tautomer enumeration per
-   molecule with defined stereo. Alternative: document as a known issue.
-   - If fixed: unit tests (704137/704138, D/L-erythrose, cis/trans
-     1,4-cyclohexanes stay apart, alanine), sample rebuild and `registry compare`,
-     then full rebuild (~4 h, script in the scratchpad was `rebuild_full.sh`:
-     alembic upgrade, `build structure`, `build activity`, `link molecules`,
-     `link sequences --reload-only` or a new search, `link targets`,
-     `link entries`). Measure the extra registration time.
-   - The sample checks (`ambiguity_check.py`, flip test) are described in case 19.
-2. **Update D19 and case 19** with the result; D19's "Full run" section holds the
-   numbers of 2026-12-09 to compare against.
+Done on 2026-12-10 on `linker_sample`, then on the full `linker` (0019, data release
+`2026.12`, 4 h 43 min; numbers in D19 "Full run with the fourth step", D20, D21):
+
+- Tautomer stereo tie-break (D19 fourth step, `docs/cases.md` case 19): the stereo
+  form closest to the drawing; all 14 case-19 groups split on the sample, no link type
+  changes otherwise. Registration about 30 % slower.
+- Stable public IDs (D20, migration 0018, schema `ids`): `VASTMOL`/`VASTTAR`/`VASTACT`,
+  `--data-release`, explorer columns and lookup, `pub_ids` views.
+- Case-19 molecules in the sample (`sample_extras.toml`, `inchikey_blocks`).
+- UniProt accessions per VASTTAR (D21, migration 0019, `ids.public_target_accessions`):
+  ChEMBL and BindingDB from the activity side, SIFTS (new PDB part `sifts`,
+  `pdb_staging.sifts_chain_uniprot`) for the structure side; explorer Targets page and
+  `pub_ids.public_target_accessions`.
+- Explorer: self-hosted 3D view (PDBe Mol*) on the PDB entry page with the residue
+  comparison against a linked target, the sequence panel, and the differences from the
+  annotated UniProt entries (`explorer/README.md`, "3D viewer").
+- UniProt sequences of the annotated accessions (D21, `download|load uniprot`,
+  `uniprot_staging`): 16,600 on the sample, 47,454 on the full data.
+
+Open:
+
+1. **Public explorer views:** run `explorer/deploy/sql/linker_access.sql` where the
+   explorer roles exist (after `roles.sql`), now with `pub_ids`; the full rebuild's
+   `load pdb` and `load uniprot` swapped their staging schemas.
+2. **D19/D20/D21 status:** all Proposed; the owner decides whether to accept them
+   now that the full run is done (D20: once the full numbers are published, the allocation rules
+   can't easily change).
 3. **Paper** (`paper/`): bring it to D19 (postponed by the owner on 2026-12-09).
    Methods: "Standardization and Representations" (registration hash instead of
    `chembl_structure_pipeline` + InChI; ChEMBL stereo absolute unless
-   `chirality = 0`; drawn-form fallback), the molecule-link table (`identical`,
-   `processed_identical`, `stereo_subset`, `stereo_different`), the 1/N sample
-   description, Discussion (chiral flag no longer read as racemic). Results and
-   comparisons: `numbers.tex` comes from the 2026-12-08 run, so `compare.py` and
-   `diversity.py` (data/builds/comparison_2026-12-08/) must be rerun on the
-   final build and `make_diversity_numbers.py` regenerated. Do this after item 1,
-   so the numbers are final.
-4. **Stable public IDs** (next section), then D20.
-
-## Stable public IDs (`VASTM…`, `VASTT…`, `VASTA…`), planned for 2026-12-10
-
-**Status 2026-12-09: agreed in principle by the owner, not started.** First
-step: write it down as **D20** in `docs/decisions.md`. Once IDs are published,
-the allocation rules can't easily be changed.
-
-**Why:** the keys in `core` (`structure_molecule_id`, ...) are regenerated on
-every build (`TRUNCATE ... CASCADE`). So they can't be cited, bookmarked or
-compared between releases. Prefixing them would only make them look citable.
-Public IDs must stay **stable across rebuilds**, as ChEMBL's `chembl_id` does
-next to its internal `molregno`.
-
-**Plan:**
-
-1. **Persistent allocation tables** in a new schema (e.g. `ids`, managed by
-   Alembic) that the builds never truncate. Each maps an identity to a number
-   that is never reused:
-   - molecules: registration hash → number (as lwreg's `molregno` with
-     `ON CONFLICT (fullhash) DO NOTHING`);
-   - targets: the sorted set of sequence MD5s, plus the source target for
-     named activity targets (D16) → number;
-   - activities: (source, source activity ID) → number.
-2. **Builds look up each identity's ID and allocate only new ones** (a join
-   plus `INSERT ... ON CONFLICT`). `core` rows get a public-ID column with a
-   foreign key into `ids`. That foreign key is safe: `TRUNCATE core ... CASCADE`
-   only reaches tables that reference `core`, not those `core` references. The
-   internal `<table>_id` keys stay for joins (CLAUDE.md convention); never add
-   a bare `id`.
-3. **Store integers and add the prefix only for display and export**
-   (`'VASTM' || n`): upper case, no zero-padding, e.g. `VASTM12345`.
-4. Explorer and exports show the public IDs. Update `docs/data-model.md`,
-   `README.md` and `CLAUDE.md`.
-
-**Agreed choices:**
-
-- **One molecule ID for both sides:** one `VASTM` per registration hash,
-  shared by structure and activity molecules. An `identical` link is then
-  "same `VASTM`". It doesn't conflict with D17: the per-source rows stay
-  separate and only share the ID.
-- **Separate prefixes per type** (`M`/`T`/`A`), one counter each.
-- **Identity changes:** the IDs hang on the registration hash, which depends
-  on the standardization and the RDKit version (the drawn-form fallback of
-  2026-12-09 changed a few hashes). Old IDs are kept, marked obsolete with a
-  successor, and never reused, as PDB and ChEMBL do.
-- **Only the full `linker`'s IDs are public.** `linker_sample` allocates its
-  own numbers.
-- **Order:** molecules and targets first. Activities already have stable
-  source IDs, so `VASTA` mainly gives one uniform handle across the three
-  sources.
-
-**Effort:** about a day: migration, allocation steps in both builds,
-explorer/export, D20 and docs. Build time hardly changes.
-
-**Related, optional:** views in schema `registry` (sample only) that show the
-joins to `core` through `registration_hash = registry.hashes.fullhash`. There
-are no foreign keys between the two on purpose: builds truncate `core`, and
-`registry` doesn't exist in the full `linker`. 4 of 278,901 sample activity
-molecules have no registry match, probably because the registry was built
-before the drawn-form fallback; `registry build --replace` should fix it.
+   `chirality = 0`; drawn-form fallback; stereo tie-break), the molecule-link table
+   (`identical`, `processed_identical`, `stereo_subset`, `stereo_different`), the 1/N
+   sample description, Discussion (chiral flag no longer read as racemic), public IDs
+   for data availability. Results and comparisons: `numbers.tex` comes from the
+   2026-12-08 run, so `compare.py` and `diversity.py`
+   (data/builds/comparison_2026-12-08/) must be rerun on the final build and
+   `make_diversity_numbers.py` regenerated (the full build is final now).
+4. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has
+   none); a faster tie-break (only enumerate again when a stereo element lies on a
+   tautomeric path) if the 30 % matter.
 
 ## BindingDB as a third activity source (D18)
 

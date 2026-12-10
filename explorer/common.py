@@ -109,6 +109,64 @@ def has_column(database: str, schema: str, table: str, column: str) -> bool:
     return column in df.columns
 
 
+def has_table(database: str, schema: str, table: str) -> bool:
+    """Whether ``schema.table`` exists for this session (public mode reads ``pub_<schema>``)."""
+    found = scalar(database, f"SELECT to_regclass('{schema}.{table}') IS NOT NULL")
+    return bool(found)
+
+
+#: Display prefixes of the stable public IDs (D20, migration 0018).
+PUBLIC_PREFIXES = {
+    "public_molecule_id": "VASTMOL",
+    "public_target_id": "VASTTAR",
+    "public_activity_id": "VASTACT",
+}
+
+
+def public_id_sql(database: str, alias: str, table: str, column: str, label: str) -> str:
+    """A select expression for a public ID (``'VASTMOL' || m.public_molecule_id AS label``),
+    or ``NULL`` in databases built before migration 0018."""
+    if has_column(database, "core", table, column):
+        return f"'{PUBLIC_PREFIXES[column]}' || {alias}.{column} AS {label}"
+    return f"NULL::text AS {label}"
+
+
+def target_sequence_sql(alias: str = "t", label: str = "sequence") -> str:
+    """Which sequence an activity target stands for (D16): ``variant E255V`` for a variant
+    target (ChEMBL's variants, BindingDB's ``[T315I]`` names; several mutations joined by
+    ``+``), ``canonical`` for ChEMBL's target without one (its UniProt sequence: the assays
+    name no mutation), NULL otherwise. ChEMBL gives one target ID to the protein and all its
+    variants, so the ID alone doesn't say which."""
+    return (
+        f"CASE WHEN {alias}.mutation IS NOT NULL "
+        f"THEN 'variant ' || replace({alias}.mutation, ',', ' + ') "
+        f"WHEN {alias}.source = 'chembl' THEN 'canonical' END AS {label}"
+    )
+
+
+def target_label(
+    chembl_id: str | None,
+    name: str | None,
+    mutation: str | None,
+    source: str,
+    target_id: int,
+) -> str:
+    """``CHEMBL1862 · variant E255V`` / ``CHEMBL1862 · canonical`` / a BindingDB name."""
+    known = [x for x in (chembl_id, name) if isinstance(x, str) and x]
+    first = known[0] if known else f"target {target_id}"
+    if isinstance(mutation, str) and mutation:
+        return f"{first} · variant {mutation.replace(',', ' + ')}"
+    if source == "chembl":
+        return f"{first} · canonical"
+    return first
+
+
+def public_number(term: str, column: str) -> int | None:
+    """The number of a public ID like ``VASTMOL12`` (case-insensitive), else None."""
+    match = re.fullmatch(rf"(?i){PUBLIC_PREFIXES[column]}(\d+)", term.strip())
+    return int(match.group(1)) if match else None
+
+
 # --------------------------------------------------------------------------- database
 
 
@@ -171,11 +229,11 @@ def engine(database: str, tier: str = "local") -> Engine:
     )
 
 
-_PUBLIC_SCHEMAS = re.compile(r"\b(core|derived)\.")
+_PUBLIC_SCHEMAS = re.compile(r"\b(core|derived|ids)\.")
 
 
 def public_sql(sql: str) -> str:
-    """``core.x`` / ``derived.x`` -> ``pub_core.x`` / ``pub_derived.x`` (the PDBbind-free views)."""
+    """``core.x`` / ``derived.x`` / ``ids.x`` -> ``pub_core.x`` / … (the PDBbind-free views)."""
     return _PUBLIC_SCHEMAS.sub(r"pub_\1.", sql)
 
 
@@ -394,6 +452,8 @@ def detect_molecule(t: str) -> str:
     """Guess what kind of molecule identifier ``t`` is (the search modes of the pages)."""
     if re.fullmatch(r"(?i)CHEMBL\d+", t):
         return "ChEMBL ID"
+    if re.fullmatch(r"(?i)VASTMOL\d+", t):
+        return "VASTMOL ID"
     if re.fullmatch(r"[A-Z]{14}-[A-Z]{10}-[A-Z]", t):
         return "InChIKey"
     if re.fullmatch(r"(?i)(BDBM)?\d+", t):

@@ -33,6 +33,14 @@ otherwise starts a new one.
 | `ccd` | wwPDB `components.cif.gz` | `components.cif.gz` |
 | `seqres` | wwPDB `pdb_seqres.txt.gz` (SEQRES of every chain of every entry) | `pdb_seqres.txt.gz` |
 | `ligands` | RCSB REST (current entry IDs) and GraphQL (per entry) | `entry_ids.json`, `ligands/batch_NNNNN.json.gz` |
+| `sifts` | EBI SIFTS `pdb_chain_uniprot.tsv.gz`: UniProt accession and ranges per author chain and segment (D21) | `pdb_chain_uniprot.tsv.gz` |
+
+`sifts` was added on 2026-12-10: an older release gets it with
+`download pdb --release <date> --part sifts`. SIFTS is updated weekly and keeps no
+archive, so the file is newer than the release it is stored with; its own release
+line (`# 2026/12/06 - 23:05 | PDB: 49.26 | UniProt: 2026.04`) goes into
+`load_info.sifts_release`. EBI's server sometimes refuses connections; the download
+retries.
 
 The GraphQL query ([`ligands.py`](sources/pdb/ligands.py)) fetches, for every
 entry:
@@ -74,8 +82,9 @@ then rename). Both record the release in table `load_info`.
 | `ligand_instances` | Entry, CCD component, label/author chain, `resid_chain` (e.g. `201_A`), ligand-of-interest flag, covalent link to a polymer |
 | `ligand_chain_contacts` | Per ligand instance and nearby chain: minimum distance, number of neighbouring residues, and `target_kind` (`polymer`, or `branched` for glycan chains) |
 | `ligand_neighbor_residues` | The neighbouring residues with atom pair and distance |
+| `sifts_chain_uniprot` | SIFTS: entry, author chain, UniProt accession, SEQRES range (`res_beg`/`res_end`), author residue numbers (`pdb_beg`/`pdb_end`, text: empty if unobserved, insertion codes), UniProt range. All rows, also for entries newer than the release |
 | `unwanted_ligands` | The project's [unwanted-ligand list](../resources/unwanted_ligands.csv) |
-| `load_info` | Loaded release, load time, and code version |
+| `load_info` | Loaded release, load time, code version, and the SIFTS file's release line |
 | `entry_ligand_counts` (view) | How often each component occurs in each entry |
 
 Keys (label chain ID = `asym_id`, author chain ID = `auth_asym_id`):
@@ -90,6 +99,8 @@ entries (entry_id)
 ccd_components (comp_id)
  └─ ccd_descriptors (comp_id, type, program, program_version)
 unwanted_ligands (het_code)                          no foreign key: `not_in_ccd` codes
+sifts_chain_uniprot                                  no keys: several segments and accessions
+                                                     per chain; joins seqres by author chain
 ```
 
 Two relations have no foreign key: `ligand_chain_contacts.target_asym_id`
@@ -272,6 +283,43 @@ Licence: data curated by BindingDB are CC BY 4.0, its ChEMBL imports CC BY-SA
 3.0; rows from PubChem, PDSP Ki, and CSAR have no explicit licence statement,
 so check before publishing exports that contain them.
 
+## UniProt (`sources/uniprot/`, decision D21)
+
+The sequences of the UniProt entries annotated to the public targets
+(`ids.public_target_accessions`: ChEMBL, BindingDB, and SIFTS for PDB chains). The
+explorer compares chains and activity sequences with them (differences in UniProt
+numbering on the PDB entry page). The accessions come from the database, so this
+runs after the builds:
+
+```bash
+uv run linktothevast download uniprot --database-url <URL>   # only accessions not yet fetched
+uv run linktothevast load uniprot --database-url <URL>       # -> schema uniprot_staging
+```
+
+- `download uniprot` ([`download.py`](sources/uniprot/download.py)) asks UniProt's
+  REST API for its release (`X-UniProt-Release`, e.g. `2026_04`) and fetches the
+  accessions that `DATA_DIR/uniprot/<release>/` doesn't hold yet, 500 per request
+  from `/uniprotkb/accessions` (TSV: entry name, reviewed, protein and gene name,
+  taxon, sequence version, sequence). That endpoint leaves out secondary and
+  inactive accessions; each is looked up at `/uniprotkb/<accession>.json` without
+  following the redirect: a redirect names the entry it was merged into (`secondary`,
+  that entry's sequence), an inactive entry is `deleted` (its last sequence from
+  UniParc, `/uniparc/upis`) or `demerged` (no sequence, `note` lists the new
+  entries). Isoform accessions (`P00519-2`) are fetched as such. Each batch is one
+  TSV in `batches/` (atomic, recorded in the manifest), so a run resumes with the next
+  batch; a release change during a run stops it, and the next run starts the new
+  release's directory. 429 answers are retried after `Retry-After`.
+- `load uniprot` ([`load.py`](sources/uniprot/load.py)) copies every batch of the
+  newest complete release into `uniprot_staging_loading` and swaps it in. Table
+  `sequences`: one row per requested accession (key `requested_accession`), with
+  `resolved` (`current`, `secondary`, `deleted`, `demerged`, `not_found`,
+  `invalid`), the entry's accession, name, `reviewed`, names, `organism_id`,
+  `sequence_version`, `uniparc_id`, `note`, the sequence, its length and MD5 (as
+  `core.*_sequences.sequence_md5`); `load_info` has the release and counts.
+
+Sample (2026-12-10, UniProt 2026_04): 16,600 accessions in about two minutes, one
+429 on the way.
+
 ## Building `core` (`entries.py`, `sources/pdb/entries.py`, `sources/chembl_entries.py`)
 
 After `load pdb` and `load chembl`, and once `alembic upgrade head` has
@@ -330,5 +378,5 @@ of the current build of each side.
 ## Licences
 
 Licence terms differ per source: PDB data is CC0, ChEMBL is CC BY-SA 3.0,
-BindingDB is CC BY 4.0 (its ChEMBL imports CC BY-SA 3.0), and PDBbind may not
-be redistributed. Check the current terms before publishing derived data.
+BindingDB is CC BY 4.0 (its ChEMBL imports CC BY-SA 3.0), UniProt is CC BY 4.0,
+and PDBbind may not be redistributed. Check the current terms before publishing derived data.

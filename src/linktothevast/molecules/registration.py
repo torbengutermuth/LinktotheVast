@@ -85,8 +85,8 @@ CHEMBL_RACEMIC = 0
 #: lwreg's ``standardization`` label for this chain (``registration_metadata``,
 #: ``molblocks``); change it when the chain changes, so old registries are refused.
 STANDARDIZATION = (
-    "linktothevast:removeHs(bondStereo)|normalize|uncharge|canonical_tautomer"
-    "|drawn_if_tautomer_loses_stereo"
+    "linktothevast:removeHs(bondStereo)|normalize|uncharge"
+    "|canonical_tautomer(closest_stereo_form)|drawn_if_tautomer_loses_stereo"
 )
 #: lwreg's ``useTautomerHashv2``: v2 merges more real tautomers (case 16: 040, 55E).
 TAUTOMER_HASH_V2 = True

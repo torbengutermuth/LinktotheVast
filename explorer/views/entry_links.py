@@ -13,11 +13,13 @@ from common import (
     link_types,
     link_types_key,
     pdbbind_hidden_note,
+    public_id_sql,
     query,
     selected_row,
     show_molecule,
     show_table,
     sidebar,
+    target_sequence_sql,
 )
 
 db, _ = sidebar()
@@ -80,7 +82,8 @@ if target:
         tsql, tparams = "(name ILIKE :t OR pref_name ILIKE :t)", {"t": f"%{target}%"}
     tids = query(
         db,
-        f"""SELECT activity_target_id, source, chembl_id, name, target_type
+        f"""SELECT activity_target_id, source, chembl_id, coalesce(pref_name, name) AS name,
+                   {target_sequence_sql("activity_targets")}, target_type
             FROM core.activity_targets WHERE {tsql}""",
         tparams,
     )
@@ -137,15 +140,18 @@ JOIN derived.molecule_link_types lt USING (molecule_link_type_id)
 """
 total = query(db, f"SELECT count(*) AS n {FROM} WHERE {where_sql}", params).n.iat[0]
 
+vastact = public_id_sql(db, "ae", "activity_entries", "public_activity_id", "vastact")
 rows = query(
     db,
     f"""
     SELECT d.entry_link_id, d.pdb_id, trim(d.comp_id) AS ligand, d.ligand_auth_asym_id AS chain,
            d.ligand_auth_seq_id AS resnum, lt.name AS link_type, d.is_best_link AS best,
            d.activity_source AS source,
+           {vastact},
            coalesce('CHEMBL_ACT ' || d.chembl_activity_id, 'BindingDB RS ' ||
                     d.bindingdb_reactant_set_id, 'PDBbind ' || d.pdbbind_pdb_id) AS activity,
-           t.chembl_id AS target_chembl_id, t.name AS target, d.target_type,
+           t.chembl_id AS target_chembl_id, coalesce(t.pref_name, t.name) AS target,
+           {target_sequence_sql("t", "target_sequence")}, d.target_type,
            ad.standard_type, ad.standard_relation AS rel, ad.standard_value, ad.standard_units,
            ad.pchembl_value, d.identity, d.shorter_coverage AS coverage,
            d.has_site_mutation AS site_mut, d.site_mutations,
@@ -154,6 +160,7 @@ rows = query(
     {FROM}
     JOIN core.activity_targets t ON t.activity_target_id = d.activity_target_id
     JOIN core.activity_entry_details ad ON ad.activity_entry_id = d.activity_entry_id
+    JOIN core.activity_entries ae ON ae.activity_entry_id = d.activity_entry_id
     JOIN core.structure_molecules sm ON sm.structure_molecule_id = d.structure_molecule_id
     JOIN core.activity_molecules am ON am.activity_molecule_id = d.activity_molecule_id
     WHERE {where_sql}

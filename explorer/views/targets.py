@@ -6,7 +6,18 @@ import re
 
 import streamlit as st
 
-from common import query, selected_row, show_table, sidebar
+from common import (
+    has_column,
+    has_table,
+    public_id_sql,
+    public_number,
+    query,
+    selected_row,
+    show_table,
+    sidebar,
+    target_label,
+    target_sequence_sql,
+)
 
 db, _ = sidebar()
 st.title("Targets")
@@ -15,11 +26,19 @@ c1, c2 = st.columns([3, 1])
 term = c1.text_input(
     "Search",
     key="tgt_q",
-    placeholder="CHEMBL203, P00533, kinase, 3QRJ …",
+    placeholder="CHEMBL203, P00533, kinase, 3QRJ, VASTTAR12 …",
 ).strip()
 mode = c2.selectbox(
     "Search by",
-    ["Auto", "ChEMBL target ID", "UniProt accession", "Name", "PDB ID", "Activity target ID"],
+    [
+        "Auto",
+        "ChEMBL target ID",
+        "VASTTAR ID",
+        "UniProt accession",
+        "Name",
+        "PDB ID",
+        "Activity target ID",
+    ],
     key="tgt_mode",
 )
 
@@ -29,6 +48,8 @@ UNIPROT = r"[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}
 def detect(t: str) -> str:
     if re.fullmatch(r"(?i)CHEMBL\d+", t):
         return "ChEMBL target ID"
+    if re.fullmatch(r"(?i)VASTTAR\d+", t):
+        return "VASTTAR ID"
     if re.fullmatch(r"[0-9][A-Za-z0-9]{3}", t):
         return "PDB ID"
     if re.fullmatch(UNIPROT, t.upper()):
@@ -38,7 +59,9 @@ def detect(t: str) -> str:
 
 if not term:
     st.info(
-        "Search activity targets by ChEMBL target ID, UniProt accession or name (target name, "
+        "Search activity targets by ChEMBL target ID, public target ID (VASTTAR: one per set "
+        "of protein sequences, shared with structure targets), UniProt accession or name "
+        "(target name, "
         "preferred name, organism), or a PDB entry by its ID."
     )
     st.stop()
@@ -101,7 +124,8 @@ if mode == "PDB ID":
     st.subheader("Linked activity targets")
     linked = query(
         db,
-        """SELECT tl.structure_target_id, t.activity_target_id, t.source, t.chembl_id, t.name,
+        f"""SELECT tl.structure_target_id, t.activity_target_id, t.source, t.chembl_id,
+                  coalesce(t.pref_name, t.name) AS name, {target_sequence_sql()},
                   t.target_type, t.organism, tl.best_identity, tl.best_coverage, tl.best_evalue,
                   tl.n_linked_structure_sequences, tl.n_structure_sequences,
                   tl.n_linked_activity_sequences, tl.n_activity_sequences
@@ -118,9 +142,19 @@ if mode == "PDB ID":
 # --------------------------------------------------------------------------- activity targets
 if mode == "ChEMBL target ID":
     where, params = "t.chembl_id = :q", {"q": term.upper()}
+elif mode == "VASTTAR ID":
+    number = public_number(term, "public_target_id")
+    if number is None or not has_column(db, "core", "activity_targets", "public_target_id"):
+        st.error("Not a VASTTAR ID, or this database has no public IDs (built before D20).")
+        st.stop()
+    where, params = "t.public_target_id = :q", {"q": number}
 elif mode == "UniProt accession":
     where = """t.activity_target_id IN (SELECT activity_target_id
                FROM core.activity_target_sequences WHERE accession = :q)"""
+    if has_table(db, "ids", "public_target_accessions"):
+        # D21: also targets whose sequences carry it from another source (incl. SIFTS).
+        where = f"""({where} OR t.public_target_id IN (SELECT public_target_id
+                   FROM ids.public_target_accessions WHERE accession = :q))"""
     params = {"q": term.upper()}
 elif mode == "Activity target ID":
     where, params = "t.activity_target_id = :q", {"q": int(term)}
@@ -128,10 +162,12 @@ else:
     where = "(t.name ILIKE :q OR t.pref_name ILIKE :q OR t.organism ILIKE :q)"
     params = {"q": f"%{term}%"}
 
+vasttar = public_id_sql(db, "t", "activity_targets", "public_target_id", "vasttar")
 targets = query(
     db,
     f"""
-    SELECT t.activity_target_id, t.source, t.chembl_id, t.name, t.pref_name, t.target_type,
+    SELECT t.activity_target_id, {vasttar}, t.source, t.chembl_id,
+           coalesce(t.pref_name, t.name) AS name, {target_sequence_sql()}, t.target_type,
            t.organism, t.mutation, t.n_sequences,
            (SELECT string_agg(DISTINCT ts.accession, ' ') FROM core.activity_target_sequences ts
             WHERE ts.activity_target_id = t.activity_target_id) AS accessions,
@@ -155,12 +191,17 @@ if row is None:
     st.stop()
 
 tid = int(row.activity_target_id)
-st.subheader(f"{row.chembl_id or ''} {row.name}  ·  {row.target_type}  ·  {row.source}")
+label = target_label(row.chembl_id, row.name, row.mutation, row.source, tid)
+if isinstance(row.chembl_id, str) and isinstance(row.name, str):
+    label += f"  ·  {row.name}"
+st.subheader(f"{label}  ·  {row.target_type}  ·  {row.source}")
 
 if st.button("Show entry links of this target"):
     open_entry_links(el_target=f"id:{tid}", el_pdb="", el_ligand="", el_molecule="")
 
-seqs, links, summary = st.tabs(["Sequences", "Linked structure targets", "Entry links"])
+seqs, uniprot, links, summary = st.tabs(
+    ["Sequences", "UniProt", "Linked structure targets", "Entry links"]
+)
 with seqs:
     s = query(
         db,
@@ -175,6 +216,25 @@ with seqs:
     for r in s.itertuples():
         with st.expander(f"{r.accession or 'sequence'} · {r.length} residues"):
             st.code("\n".join(r.sequence[i : i + 60] for i in range(0, len(r.sequence), 60)))
+with uniprot:
+    if not has_table(db, "ids", "public_target_accessions"):
+        st.info("This database has no UniProt table (built before D21, migration 0019).")
+    else:
+        acc = query(
+            db,
+            """SELECT a.accession, a.side, a.source, a.is_variant, a.sequence_md5
+               FROM ids.public_target_accessions a
+               JOIN core.activity_targets t USING (public_target_id)
+               WHERE t.activity_target_id = :t
+               ORDER BY a.accession, a.side, a.source""",
+            {"t": tid},
+        )
+        st.caption(
+            "Accessions annotated to this target's sequences by ChEMBL, BindingDB, and SIFTS "
+            "(for the PDB chains with the same sequence), shared by every target with its "
+            "VASTTAR."
+        )
+        st.dataframe(acc, hide_index=True)
 with links:
     linked = query(
         db,

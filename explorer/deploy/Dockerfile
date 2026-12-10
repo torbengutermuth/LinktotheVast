@@ -17,6 +17,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
+# The 3D viewer (pdbe-molstar), pinned and checked against its SHA-512; served from
+# /app/static/molstar/ so visitors' browsers load no code from a CDN.
+COPY deploy/fetch_molstar.py ./deploy/fetch_molstar.py
+RUN python deploy/fetch_molstar.py /app/static/molstar
 
 
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_RELEASE}
@@ -29,7 +33,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
-COPY app.py common.py auth.py ./
+COPY app.py common.py auth.py differences.py residues.py molstar.py uniprot.py ./
+COPY --from=build /app/static ./static
 COPY views ./views
 COPY deploy/manage_users.py ./deploy/manage_users.py
 
@@ -50,4 +55,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
 CMD ["streamlit", "run", "app.py", \
      "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", \
      "--server.fileWatcherType=none", "--browser.gatherUsageStats=false", \
-     "--client.toolbarMode=viewer", "--client.showErrorDetails=none"]
+     "--client.toolbarMode=viewer", "--client.showErrorDetails=none", \
+     "--server.enableStaticServing=true"]

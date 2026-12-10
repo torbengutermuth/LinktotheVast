@@ -231,7 +231,7 @@ Things to know about the container:
 ## Downloading and loading data
 
 ```bash
-uv run linktothevast download pdb      # CCD, SEQRES, ligand placements
+uv run linktothevast download pdb      # CCD, SEQRES, ligand placements, SIFTS (UniProt)
 uv run linktothevast load pdb          # into schema pdb_staging (--sqlite: pdb.sqlite)
 uv run linktothevast download chembl   # latest ChEMBL PostgreSQL dump (--format sqlite)
 uv run linktothevast load chembl       # restore into database chembl_<version>
@@ -246,6 +246,8 @@ uv run linktothevast build activity    # core.activity_* from chembl_<version> (
 uv run linktothevast link molecules    # derived.molecule_links (D2)
 uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
 uv run linktothevast link targets      # derived.target_links (D3)
+uv run linktothevast download uniprot  # after the builds: UniProt sequences of the targets' accessions (D21)
+uv run linktothevast load uniprot      # into schema uniprot_staging (explorer: differences in UniProt numbering)
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -287,8 +289,13 @@ CCD ligand, all protein sequences of the PDB entry as the target, and the
 measurement normalized as ChEMBL's; every activity-side row has a `source`,
 and PDBbind molecules are not merged with ChEMBL's. Each build replaces its side in one transaction and reports, in
 `DATA_DIR/builds/<side>/`, which source molecules were merged because they
-share a registration hash and which could not be registered. See
-[`docs/data-model.md`](docs/data-model.md).
+share a registration hash and which could not be registered. Each build also
+gives its rows stable public IDs (D20) that survive rebuilds: `VASTMOL<n>` per
+registration hash (molecules and parts, both sides), `VASTTAR<n>` per protein
+sequence set (structure and activity targets), and `VASTACT<n>` per source
+measurement, kept in schema `ids`; `--data-release LABEL` (default `YYYY.MM`)
+labels the build. `ids.public_target_accessions` lists the UniProt accessions of each
+`VASTTAR`'s sequences, from ChEMBL, BindingDB and, for PDB chains, EBI's SIFTS (D21). See [`docs/data-model.md`](docs/data-model.md).
 
 `link molecules` links structure molecules to activity molecules with the
 types `identical`, `processed_identical`, `stereo_subset`, `stereo_different`, and `scaffold`

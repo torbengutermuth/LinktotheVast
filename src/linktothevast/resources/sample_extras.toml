@@ -5,6 +5,9 @@
 # - pdb_ids: every ligand instance of these PDB entries (structure side).
 # - chembl_targets: every activity on these ChEMBL targets, including the
 #   assays on their variants, with the activities' molecules (activity side).
+# - inchikey_blocks: on both sides, every molecule whose (parent) InChIKey
+#   starts with one of these connectivity blocks, the key of the bucket rule.
+#   Its stereoisomers, salts and InChI-identical tautomers come along.
 #
 # Both sides of a link must be built with the same list (`link` checks
 # build_info); after editing it, rebuild both sides of the sample.
@@ -15,3 +18,19 @@
 # the wild-type T315 in the binding site.
 pdb_ids = ["3QRJ"]
 chembl_targets = ["CHEMBL1862"]
+
+# docs/cases.md case 19: stereoisomers the canonical tautomer merged (full run
+# of 2026-12-09). Sugars whose C=O walks along the open chain: RB5/ROR (D/L-ribose)
+# and 3BU/AOS (open-chain aldohexoses). Cyclohex-1-enyl (hetero)aryl enantiomer and
+# diastereomer pairs: BindingDB 704137/704138 (UEXOAIDLXUMQGS, also in the bucket),
+# 624356/624357, 665223/665224, 665124/665125, 665250/665251, 665260/665261,
+# 217287/217288 with CHEMBL3895412/CHEMBL3962125, 230987/230988 with
+# CHEMBL3970873/CHEMBL4108736, and 484921-484924. Control: BindingDB 3158/3159,
+# merged correctly (not an enantiomer pair).
+inchikey_blocks = [
+    "PYMYPHUHKUWMLA", "GZCGUPFRVQAUEE",
+    "UEXOAIDLXUMQGS", "QCMDMSRVPOZZKJ", "PFKINQFOIJSLDY", "NTLRWIOYBWZOSW",
+    "QVMCBUGSELVYHC", "OUXONONYFOXMMY", "PNWOCRDTLIVLAU", "OMIOKYSCFFYYOF",
+    "WYSLLCSATJINCQ",
+    "MGQDMSJZRRHMFT",
+]

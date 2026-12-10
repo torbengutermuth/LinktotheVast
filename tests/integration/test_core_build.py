@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -64,6 +65,58 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     result = build_structure(pg_url, tmp_path, workers=1)
     again = build_structure(pg_url, tmp_path, workers=1)
     assert again.counts == result.counts, "a rebuild replaces the tables"
+
+    # D21: SIFTS' accessions of the chains with each structure sequence, per VASTTAR.
+    accessions = _rows(
+        pg_url,
+        """SELECT e.pdb_id, string_agg(DISTINCT a.accession, ' ' ORDER BY a.accession),
+                  bool_and(a.side = 'structure' AND a.source = 'sifts' AND a.is_variant IS NULL)
+           FROM core.structure_entries e
+           JOIN core.structure_targets t USING (structure_target_id)
+           JOIN ids.public_target_accessions a USING (public_target_id)
+           GROUP BY 1 ORDER BY 1""",
+    )
+    # 2RH1 A is the beta2-adrenergic receptor-T4 lysozyme fusion: two accessions, one chain.
+    assert accessions == [("1IEP", "P00520", True), ("2RH1", "P00720 P07550", True)]
+
+    # ... and their UniProt sequences (download from a fake UniProt, load).
+    from linktothevast.ingestion.sources.uniprot import download as uniprot
+    from linktothevast.ingestion.sources.uniprot.load import accessions_from_database, load_uniprot
+
+    assert accessions_from_database(pg_url) == ["P00520", "P00720", "P07550"]
+
+    def fake_uniprot(request: httpx.Request) -> httpx.Response:
+        wanted = request.url.params["accessions"].split(",")
+        lines = ["Entry\tEntry Name\tReviewed\tSequence version\tSequence"]
+        lines += [f"{a}\t{a}_X\treviewed\t1\tMSEQ{a}" for a in wanted if a != "P00720"]
+        return httpx.Response(
+            200, text="\n".join(lines) + "\n", headers={uniprot.RELEASE_HEADER: "2026_04"}
+        )
+
+    def fake_lookup(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".json"):  # P00720: pretend it is unknown
+            return httpx.Response(404, headers={uniprot.RELEASE_HEADER: "2026_04"})
+        return fake_uniprot(request)
+
+    downloaded = uniprot.download_uniprot(
+        tmp_path,
+        accessions_from_database(pg_url),
+        client=make_client(transport=httpx.MockTransport(fake_lookup)),
+        policy=no_sleep_policy,
+    )
+    loaded = load_uniprot(downloaded.directory, pg_url)
+    again = load_uniprot(downloaded.directory, pg_url)
+    assert loaded.counts == again.counts == {"sequences": 3}
+    assert _rows(
+        pg_url,
+        """SELECT requested_accession, resolved, sequence, length, sequence_md5 = md5(sequence)
+           FROM uniprot_staging.sequences ORDER BY 1""",
+    ) == [
+        ("P00520", "current", "MSEQP00520", 10, True),
+        ("P00720", "not_found", None, None, None),
+        ("P07550", "current", "MSEQP07550", 10, True),
+    ]
+    assert ("release", "2026_04") in _rows(pg_url, "SELECT * FROM uniprot_staging.load_info")
 
     entries = _rows(
         pg_url,
@@ -279,9 +332,87 @@ def test_build_activity(tmp_path, make_pg_database):
         "bindingdb_reactant_set_id",
         "chembl_activity_id",
         "pdbbind_pdb_id",
+        "public_activity_id",  # D20
         "source",
     ]
     assert result.counts["activity_entry_details"] == result.counts["activity_entries"] == 7
+
+    # Public IDs (D20): one VASTACT per ChEMBL activity, numbered by activity ID; one
+    # VASTMOL per hash for molecules and parts; one VASTTAR per sequence set.
+    activities = _rows(
+        linker,
+        """SELECT p.source_key, e.public_activity_id = p.public_activity_id
+           FROM core.activity_entries e
+           JOIN ids.public_activities p USING (public_activity_id) ORDER BY p.public_activity_id""",
+    )
+    assert [r[0] for r in activities] == [
+        str(i) for i in (1001, 1002, 1006, 1007, 1008, 1010, 1011)
+    ]
+    assert _rows(
+        linker,
+        """SELECT COUNT(*) FILTER (WHERE m.public_molecule_id IS NULL),
+                  COUNT(*) FILTER (WHERE p.public_molecule_id IS NULL AND p.registration_hash
+                                   IS NOT NULL),
+                  COUNT(DISTINCT t.public_target_id), COUNT(DISTINCT t.activity_target_id)
+           FROM core.activity_molecules m
+           JOIN core.activity_molecule_parts p USING (activity_molecule_id)
+           CROSS JOIN core.activity_targets t""",
+    ) == [(0, 0, 3, 3)]
+    accessions = _rows(
+        linker,
+        """SELECT t.name, s.sequence, a.accession, a.source, a.is_variant
+           FROM ids.public_target_accessions a
+           JOIN core.activity_targets t USING (public_target_id)
+           JOIN core.activity_sequences s USING (sequence_md5)
+           ORDER BY 1, 3""",
+    )
+    assert accessions == [
+        ("ABL1", "MKINASE", "P00519", "chembl", False),
+        ("ABL1_variant1", "MKINASE-T315I", "P00519", "chembl", True),  # D16 variant
+        ("Complex", "MALPHA", "P11111", "chembl", False),
+        ("Complex", "MBETA", "P22222", "chembl", False),
+    ]
+    sources = _rows(
+        linker,
+        "SELECT source, source_id FROM ids.public_molecule_sources ORDER BY source_id",
+    )
+    assert ("chembl", "CHEMBL941") in [tuple(r) for r in sources]
+
+    # A second build keeps every number and allocates nothing new. An ID a past build
+    # marked as replaced (a standardization change since undone) is in use again.
+    before = _rows(linker, "SELECT * FROM ids.public_molecule_sources ORDER BY 1, 2, 3")
+    engine = make_engine(linker)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO ids.public_molecules (registration_hash, standardization) "
+                "VALUES ('test', 'test')"
+            )
+        )
+        conn.execute(
+            text(
+                """UPDATE ids.public_molecules SET replaced_by = (SELECT public_molecule_id
+                     FROM ids.public_molecules WHERE registration_hash = 'test')
+                   WHERE public_molecule_id = (SELECT min(public_molecule_id)
+                     FROM core.activity_molecules)"""
+            )
+        )
+    engine.dispose()
+    again = build_activity(linker, chembl, tmp_path, workers=1)
+    assert _rows(
+        linker,
+        """SELECT COUNT(*) FROM ids.public_molecules p WHERE replaced_by IS NOT NULL
+           AND EXISTS (SELECT 1 FROM core.activity_molecules m
+                       WHERE m.public_molecule_id = p.public_molecule_id)""",
+    ) == [(0,)]
+    assert again.counts["activity_entries"] == 7
+    assert _rows(linker, "SELECT * FROM ids.public_molecule_sources ORDER BY 1, 2, 3") == before
+    assert _rows(
+        linker,
+        "SELECT value FROM core.build_info WHERE side = 'activity' AND key IN "
+        "('public_ids_new_molecules', 'public_ids_new_targets', 'public_ids_new_activities', "
+        "'public_ids_changed_molecules', 'public_ids_reinstated_molecules') ORDER BY key",
+    ) == [("0",), ("0",), ("0",), ("0",), ("1",)]
 
     variant = _rows(
         linker,
@@ -1091,6 +1222,7 @@ def _load_bindingdb(tmp_path, url: str) -> None:
         tsv.ENTRY_DOI: "10.7270/TEST1",
         tsv.ARTICLE_DOI: "10.1000/test",
         tsv.COMPLEX_PDB_IDS: "1IEP",
+        tsv.CHAIN_SWISSPROT_ID.format(n=1): "P00519 P00520",  # BindingDB lists some like this
     }
     lines.append(
         _bindingdb_line(
@@ -1196,6 +1328,18 @@ def test_bindingdb_activities(tmp_path, make_pg_database, pdb_transport, no_slee
     assert skipped == {("871757", "invalid_sequence"), ("453", "no_measurement")}
     info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
     assert info["bindingdb_release"] == "202612"
+
+    # D21: the two accessions are split; the target shares 1IEP's VASTTAR (same chain
+    # sequence), which also carries SIFTS' P00520.
+    assert _rows(
+        linker,
+        """SELECT a.side, a.source, string_agg(a.accession, ' ' ORDER BY a.accession)
+           FROM ids.public_target_accessions a
+           WHERE a.public_target_id = (SELECT t.public_target_id FROM core.activity_entries e
+                 JOIN core.activity_targets t USING (activity_target_id)
+                 WHERE e.bindingdb_reactant_set_id = 90000001)
+           GROUP BY 1, 2 ORDER BY 1, 2""",
+    ) == [("activity", "bindingdb", "P00519 P00520"), ("structure", "sifts", "P00520")]
 
     # Not merged with ChEMBL's imatinib (D18); documents are BindingDB's curation sets.
     assert _rows(

@@ -42,6 +42,7 @@ class PdbPart(StrEnum):
     ccd = "ccd"
     seqres = "seqres"
     ligands = "ligands"
+    sifts = "sifts"
 
 
 DataDir = Annotated[
@@ -305,6 +306,72 @@ def load_bindingdb_command(
     typer.echo(f"  unparsed measurement values: {result.unparsed_values}")
 
 
+@download_app.command("uniprot")
+def download_uniprot_command(
+    data_dir: DataDir = None,
+    database_url: DatabaseUrl = None,
+    batch_size: Annotated[
+        int, typer.Option(min=1, max=1000, help="Accessions per UniProt request.")
+    ] = 500,
+) -> None:
+    """Fetch the UniProt sequence of every accession in ids.public_target_accessions (D21).
+
+    Run after the builds; only accessions not yet in the current UniProt release's
+    directory are fetched."""
+    from linktothevast.ingestion.sources.uniprot.download import (
+        UniprotFilesError,
+        download_uniprot,
+    )
+    from linktothevast.ingestion.sources.uniprot.load import accessions_from_database
+
+    url = _database_url(database_url)
+    try:
+        accessions = accessions_from_database(url)
+    except UniprotFilesError as exc:
+        raise _fail(str(exc)) from None
+    result = download_uniprot(
+        _data_dir(data_dir),
+        accessions,
+        batch_size=batch_size,
+        progress=lambda done, total: typer.echo(f"  {done}/{total} accessions", err=True),
+    )
+    typer.echo(f"UniProt {result.release} in {result.directory}")
+    typer.echo(f"  accessions: {result.requested} ({result.fetched} fetched now)")
+    for resolved, count in sorted(result.by_resolved.items()):
+        typer.echo(f"  {resolved}: {count}")
+
+
+@load_app.command("uniprot")
+def load_uniprot_command(
+    data_dir: DataDir = None,
+    release: Annotated[
+        str | None,
+        typer.Option(help="UniProt release (e.g. 2026_04); default the newest downloaded."),
+    ] = None,
+    database_url: DatabaseUrl = None,
+) -> None:
+    """Load the downloaded UniProt sequences into schema uniprot_staging (D21)."""
+    from linktothevast.ingestion.sources.uniprot.download import (
+        SOURCE,
+        UniprotFilesError,
+        latest_release,
+    )
+    from linktothevast.ingestion.sources.uniprot.load import load_uniprot
+
+    url = _database_url(database_url)
+    root = _data_dir(data_dir)
+    try:
+        release = release or latest_release(root)
+        result = load_uniprot(root / SOURCE / release, url)
+    except UniprotFilesError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Loaded UniProt {result.release} into {result.location}")
+    for table, count in result.counts.items():
+        typer.echo(f"  {table}: {count}")
+    for resolved, count in sorted(result.by_resolved.items()):
+        typer.echo(f"  {resolved}: {count}")
+
+
 @load_app.command("pdb")
 def load_pdb_command(
     data_dir: DataDir = None,
@@ -402,6 +469,13 @@ MaxTautomers = Annotated[
         "robust for large molecules; link only sides built with the same limit.",
     ),
 ]
+DataRelease = Annotated[
+    str | None,
+    typer.Option(
+        help="Data release label recorded in build_info and the link runs (D20; "
+        "default: YYYY.MM of today, UTC)."
+    ),
+]
 
 
 #: Defaults of `link sequences` and `link molecules`, duplicated here so `--help`
@@ -459,6 +533,7 @@ def build_structure_command(
     workers: Workers = None,
     sample: Sample = None,
     max_tautomers: MaxTautomers = None,
+    data_release: DataRelease = None,
 ) -> None:
     """Rebuild core.structure_* from schema pdb_staging (run `load pdb` first)."""
     from linktothevast.ingestion.entries import CoreTablesMissingError
@@ -472,6 +547,7 @@ def build_structure_command(
             workers=workers,
             sample=sample,
             max_tautomers=max_tautomers,
+            data_release=data_release,
         )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None
@@ -509,6 +585,7 @@ def build_activity_command(
             "bindingdb_staging is loaded (D18)."
         ),
     ] = True,
+    data_release: DataRelease = None,
 ) -> None:
     """Rebuild core.activity_* from a restored ChEMBL database (run `load chembl` first),
     with PDBbind's and BindingDB's activities if `load pdbbind|bindingdb` was run."""
@@ -544,6 +621,7 @@ def build_activity_command(
             max_tautomers=max_tautomers,
             include_pdbbind=pdbbind,
             include_bindingdb=bindingdb,
+            data_release=data_release,
         )
     except CoreTablesMissingError as exc:
         raise _fail(str(exc)) from None

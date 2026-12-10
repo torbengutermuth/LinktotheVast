@@ -62,7 +62,12 @@ from linktothevast.linking.selection import (
     allows_several_sequences,
     target_type_ranks_sql,
 )
-from linktothevast.linking.sides import MUST_MATCH, LinkError, require_matching_builds
+from linktothevast.linking.sides import (
+    MUST_MATCH,
+    LinkError,
+    build_settings,
+    require_matching_builds,
+)
 from linktothevast.sequences.merge import PairMatch
 from linktothevast.sequences.search import record_run_info
 from linktothevast.sequences.sites import residues_from_arrays
@@ -579,11 +584,19 @@ def link_entries(database_url: str) -> EntryLinkResult:
                 )
             ).one()
             molecules, targets = _run_info(conn, "molecule_links"), _run_info(conn, "target_links")
+            releases = {
+                side: info.get("data_release")
+                for side, info in build_settings(conn, ("data_release",)).items()
+            }
             record_run_info(
                 conn,
                 COMPONENT,
                 {
                     "sample": structure["sample"],
+                    # The data release of the builds (D20); both sides' if they differ.
+                    "data_release": " / ".join(
+                        sorted({r for r in releases.values() if r} or {"none"})
+                    ),
                     "min_scaffold_atoms": molecules.get("min_scaffold_atoms"),
                     "target_rule": json.dumps(
                         {k: targets.get(k) for k in ("min_identity", "min_coverage", "max_evalue")}

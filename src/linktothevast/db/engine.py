@@ -25,6 +25,10 @@ PDBBIND_STAGING_SCHEMA = "pdbbind_staging"
 BINDINGDB_STAGING_SCHEMA = "bindingdb_staging"
 CORE_SCHEMA = "core"
 DERIVED_SCHEMA = "derived"
+#: Stable public IDs (D20); never truncated by the builds.
+IDS_SCHEMA = "ids"
+#: UniProt sequences of the annotated accessions (D21).
+UNIPROT_STAGING_SCHEMA = "uniprot_staging"
 
 #: Database used for server-level commands (CREATE/DROP/RENAME DATABASE).
 MAINTENANCE_DATABASE = "postgres"

@@ -1,0 +1,6 @@
+# Local runs (`uv run streamlit run app.py`). The Docker image passes the same flag on its
+# command line (deploy/Dockerfile).
+
+[server]
+# Serves static/ at /app/static/: the self-hosted 3D viewer (deploy/fetch_molstar.py).
+enableStaticServing = true

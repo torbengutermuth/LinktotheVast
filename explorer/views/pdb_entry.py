@@ -1,6 +1,7 @@
-"""PDB entry: everything known about one PDB code. Its ligands (kept or not, and why), chains
-and targets, the activity targets and molecules it links to, the assays and documents behind
-those links, and the activity values by type."""
+"""PDB entry: everything known about one PDB code. A 3D view of a ligand copy and how the
+chains it touches differ from a linked activity target, its ligands (kept or not, and why),
+chains and targets, the activity targets and molecules it links to, the assays and documents
+behind those links, and the activity values by type."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import re
 import pandas as pd
 import streamlit as st
 
+import molstar
 from common import (
     bar_chart,
     fmt,
@@ -22,7 +24,11 @@ from common import (
     show_table,
     sidebar,
     source_colors,
+    target_label,
+    target_sequence_sql,
 )
+from residues import CLASSES, NOT_COMPARED, classify_site, compare_chain
+from uniprot import ReferenceComparison, compare_to_reference
 
 db, _ = sidebar()
 st.title("PDB entry")
@@ -43,6 +49,137 @@ def optional(sql: str, params: dict) -> pd.DataFrame:
 
 
 P = {"p": pdb}
+
+
+@st.cache_data(show_spinner=False, max_entries=2000)
+def uniprot_comparison(sequence: str, reference: str) -> ReferenceComparison:
+    return compare_to_reference(sequence, reference)
+
+
+UNIPROT_URL = "https://www.uniprot.org/uniprotkb/{}/entry"
+RESOLVED_NOTE = {
+    "secondary": "secondary accession, now {accession}",
+    "deleted": "deleted from UniProtKB; its last sequence (UniParc {uniparc_id})",
+    "demerged": "split into {note}; no sequence",
+    "not_found": "unknown to UniProt",
+    "invalid": "not a UniProt accession",
+}
+
+
+def uniprot_table(
+    target: int | None, compared: pd.DataFrame, site: list
+) -> tuple[list[dict], dict[tuple[str, int], str]]:
+    """Rows of the UniProt table (D21) and each binding-site residue's UniProt position.
+
+    Compared: the chains compared with the target (every binding-site chain without one),
+    each with its SIFTS accessions and those of the target sequence it was aligned with,
+    then the target's own sequences with their accessions."""
+    items = []
+    if target is not None and not compared.empty:
+        chain_rows = [
+            (r.asym_id, r.auth_asym_id, r.sequence, r.accession) for r in compared.itertuples()
+        ]
+    else:
+        site_chains = sorted({r.label_asym_id for r in site})
+        found = query(
+            db,
+            """SELECT c.asym_id, c.auth_asym_id, s.sequence
+               FROM core.structure_chains c JOIN core.structure_sequences s
+                 USING (structure_sequence_id)
+               WHERE c.pdb_id = :p AND c.asym_id = ANY(:a) ORDER BY 1""",
+            {"p": pdb, "a": site_chains},
+        )
+        chain_rows = [(r.asym_id, r.auth_asym_id, r.sequence, None) for r in found.itertuples()]
+    sifts: dict[str, list[str]] = {}
+    for r in optional(
+        """SELECT auth_asym_id, accession FROM pdb_staging.sifts_chain_uniprot
+           WHERE entry_id = :p ORDER BY auth_asym_id, sp_beg""",
+        P,
+    ).itertuples():
+        sifts.setdefault(r.auth_asym_id, [])
+        if r.accession not in sifts[r.auth_asym_id]:
+            sifts[r.auth_asym_id].append(r.accession)
+    for asym, auth_id, sequence, annotated in chain_rows:
+        accessions = [(a, "SIFTS") for a in sifts.get(auth_id, [])]
+        accessions += [
+            (a, "target") for a in (annotated or "").split() if a not in sifts.get(auth_id, [])
+        ]
+        items.append((f"chain {auth_id}", asym, sequence, accessions, None))
+    if target is not None:
+        own = query(
+            db,
+            """SELECT ats.accession, ats.is_variant, s.sequence, t.mutation, t.source
+               FROM core.activity_target_sequences ats
+               JOIN core.activity_sequences s USING (activity_sequence_id)
+               JOIN core.activity_targets t USING (activity_target_id)
+               WHERE ats.activity_target_id = :t ORDER BY ats.activity_sequence_id""",
+            {"t": target},
+        )
+        for i, r in enumerate(own.itertuples(), 1):
+            label = f"target sequence {i}" + (" (variant)" if r.is_variant else "")
+            accessions = [(a, r.source) for a in (r.accession or "").split()]
+            items.append((label, None, r.sequence, accessions, r.mutation or None))
+    wanted = sorted({a for *_, accessions, _ in items for a, _ in accessions})
+    if not wanted:
+        return [], {}
+    entries = {
+        r.requested_accession: r
+        for r in optional(
+            """SELECT requested_accession, resolved, accession, entry_name, reviewed,
+                      uniparc_id, note, sequence
+               FROM uniprot_staging.sequences WHERE requested_accession = ANY(:a)""",
+            {"a": wanted},
+        ).itertuples()
+    }
+    positions: dict[str, set[int]] = {}
+    for r in site:
+        if r.position is not None:
+            positions.setdefault(r.label_asym_id, set()).add(r.position)
+    rows: list[dict] = []
+    site_uniprot: dict[tuple[str, int], str] = {}
+    for label, asym, sequence, accessions, mutation in items:
+        for accession, annotated_by in accessions:
+            row = {
+                "sequence": label,
+                "UniProt": UNIPROT_URL.format(accession),
+                "annotated by": annotated_by,
+            }
+            u = entries.get(accession)
+            if u is None:
+                rows.append({**row, "note": "not downloaded (`download|load uniprot`)"})
+                continue
+            note = RESOLVED_NOTE.get(u.resolved, "").format(**u._asdict())
+            if not u.sequence:
+                rows.append({**row, "entry": u.entry_name, "note": note})
+                continue
+            cmp = uniprot_comparison(sequence, u.sequence)
+            row |= {
+                "entry": u.entry_name,
+                "reviewed": bool(u.reviewed),
+                "covers": f"{cmp.first}–{cmp.last} of {cmp.reference_length}",
+                "identity": round(cmp.identity, 1),
+            }
+            if not cmp.reliable:
+                rows.append({**row, "note": "no reliable alignment"})
+                continue
+            labels = [d.label for d in cmp.differences]
+            in_site = [d.label for d in cmp.in_site(positions.get(asym, set()))]
+            rows.append(
+                {
+                    **row,
+                    "differences": len(labels),
+                    "in binding site": " ".join(in_site),
+                    "all differences": " ".join(labels[:40]) + (" …" if len(labels) > 40 else ""),
+                    "annotated mutation": mutation,
+                    "note": note,
+                }
+            )
+            for pos in positions.get(asym, set()) if asym else ():
+                ref = cmp.to_reference.get(pos)
+                if ref and (asym, pos) not in site_uniprot:
+                    site_uniprot[(asym, pos)] = f"{u.accession} {u.sequence[ref - 1]}{ref}"
+    return rows, site_uniprot
+
 
 # --------------------------------------------------------------------------- header
 meta = optional(
@@ -189,6 +326,7 @@ st.caption(
 
 tabs = st.tabs(
     [
+        "3D structure",
         "Ligands",
         "Chains & targets",
         "Linked molecules",
@@ -198,8 +336,233 @@ tabs = st.tabs(
     ]
 )
 
-# --------------------------------------------------------------------------- ligands
+# --------------------------------------------------------------------------- 3D structure
 with tabs[0]:
+    copies = optional(
+        """SELECT li.asym_id, trim(li.comp_id) AS comp_id, li.auth_asym_id, li.auth_seq_id,
+                  (SELECT count(*) FROM derived.entry_link_details d
+                   WHERE d.pdb_id = :p AND d.ligand_asym_id = li.asym_id) AS links
+           FROM pdb_staging.ligand_instances li WHERE li.entry_id = :p
+           ORDER BY links DESC, comp_id, li.auth_asym_id, li.auth_seq_id""",
+        P,
+    )
+    if ligand != "all" and not copies.empty:
+        copies = copies[copies.comp_id == ligand]
+    if not molstar.available():
+        st.info(
+            "The 3D viewer is not installed here: run `uv run python deploy/fetch_molstar.py` "
+            "in the explorer folder (the Docker image does it while building)."
+        )
+    elif not st.get_option("server.enableStaticServing"):
+        st.info(
+            "The 3D viewer needs Streamlit's static file serving: start the explorer from the "
+            "explorer folder (it reads `.streamlit/config.toml`) or with "
+            "`--server.enableStaticServing=true`, and restart it if it was already running."
+        )
+    elif copies.empty:
+        st.info("No ligand copies of this entry in pdb_staging.")
+    else:
+        c3 = st.columns([1, 2])
+        copy_labels = {
+            r.asym_id: f"{r.comp_id} {r.auth_asym_id}:{r.auth_seq_id}"
+            + (f" · {r.links} entry links" if r.links else " · not linked")
+            for r in copies.itertuples()
+        }
+        copy = c3[0].selectbox(
+            "Ligand copy", list(copy_labels), format_func=copy_labels.get, key=f"pdb_3d_copy_{pdb}"
+        )
+        targets3d = query(
+            db,
+            """SELECT d.activity_target_id, t.source, t.chembl_id, t.name, t.mutation,
+                      count(*) AS links,
+                      bool_or(d.is_best_link) AS best, bool_or(d.has_site_mutation) AS mutated,
+                      max(d.site_coverage) AS site_coverage, max(d.identity) AS identity
+               FROM derived.entry_link_details d
+               JOIN core.activity_targets t USING (activity_target_id)
+               WHERE d.pdb_id = :p AND d.ligand_asym_id = :l
+               GROUP BY 1, 2, 3, 4, 5
+               ORDER BY best DESC, t.chembl_id NULLS LAST, t.mutation NULLS FIRST, links DESC""",
+            {"p": pdb, "l": copy},
+        )
+        target_labels = {None: "none: binding site only"} | {
+            int(r.activity_target_id): " · ".join(
+                [
+                    target_label(
+                        r.chembl_id, r.name, r.mutation, r.source, int(r.activity_target_id)
+                    ),
+                    r.source,
+                    f"{r.links} links",
+                ]
+            )
+            + (" · best" if r.best else "")
+            + (" · binding site differs" if r.mutated else "")
+            for r in targets3d.itertuples()
+        }
+        target3d = c3[1].selectbox(
+            "Linked activity target",
+            list(target_labels),
+            index=1 if len(target_labels) > 1 else 0,
+            format_func=target_labels.get,
+            key=f"pdb_3d_target_{pdb}_{copy}",
+        )
+
+        # Per chain of the entry: the target's linked sequence with the best alignment.
+        compared = pd.DataFrame()
+        if target3d is not None:
+            compared = query(
+                db,
+                """SELECT ch.asym_id, ch.auth_asym_id, ss.sequence, ats.accession,
+                          m.activity_sequence_id, m.identity, m.bit_score,
+                          al.btop, al.structure_start, al.activity_start
+                   FROM core.structure_chains ch
+                   JOIN core.structure_sequences ss USING (structure_sequence_id)
+                   JOIN derived.sequence_matches m
+                     ON m.structure_sequence_id = ch.structure_sequence_id AND m.is_linked
+                   JOIN core.activity_target_sequences ats
+                     ON ats.activity_sequence_id = m.activity_sequence_id
+                    AND ats.activity_target_id = :t
+                   JOIN derived.sequence_alignments al
+                     ON al.structure_sequence_id = m.structure_sequence_id
+                    AND al.activity_sequence_id = m.activity_sequence_id AND al.hsp_index = 1
+                   WHERE ch.pdb_id = :p
+                   ORDER BY ch.asym_id, m.bit_score DESC""",
+                {"p": pdb, "t": target3d},
+            ).drop_duplicates("asym_id")
+        chain_cmp = {
+            r.asym_id: compare_chain(r.sequence, r.btop, r.structure_start, r.activity_start)
+            for r in compared.itertuples()
+        }
+        auth = dict(zip(chains.asym_id, chains.chain, strict=False))
+        site_rows = optional(
+            """SELECT target_asym_id, target_seq_id, target_auth_seq_id, target_comp_id,
+                      min(distance) AS distance
+               FROM pdb_staging.ligand_neighbor_residues
+               WHERE entry_id = :p AND ligand_asym_id = :l
+               GROUP BY 1, 2, 3, 4""",
+            {"p": pdb, "l": copy},
+        )
+        site = classify_site(
+            (
+                (
+                    r.target_asym_id,
+                    auth.get(r.target_asym_id),
+                    None if pd.isna(r.target_seq_id) else int(r.target_seq_id),
+                    None if pd.isna(r.target_auth_seq_id) else int(r.target_auth_seq_id),
+                    r.target_comp_id,
+                    None if pd.isna(r.distance) else round(float(r.distance), 2),
+                )
+                for r in site_rows.itertuples()
+            ),
+            chain_cmp,
+        )
+        uniprot_rows, site_uniprot = uniprot_table(target3d, compared, site)
+
+        st.iframe(molstar.viewer_html(molstar.spec(pdb, copy, chain_cmp, site)), height=660)
+        swatch = (
+            '<span style="display:inline-block;width:0.8em;height:0.8em;border-radius:2px;'
+            'margin:0 0.3em 0 1em;outline:1px solid #888;background:{}"></span>{}'
+        )
+        st.html(
+            "<div style='font-size:0.85rem'>"
+            + "".join(swatch.format(molstar.COLORS[k], v) for k, v in molstar.LEGEND.items())
+            + "</div>"
+        )
+        st.caption(
+            "Each chain of the entry is compared with the selected target through the stored "
+            "BLAST alignment of its sequence with the target's best-scoring linked sequence "
+            "(D3, D4). Binding-site residues (within ~5 Å of the copy, from RCSB) show their "
+            "side chains in their class colour; hover for details. The sequence above the view "
+            "(chain switchable in its header) has the same colours: hover a residue to "
+            "highlight it, click to zoom to it. Coordinates come from PDBe; the viewer "
+            "(PDBe Mol*, self-hosted) runs in your browser."
+        )
+        left, right = st.columns([3, 2])
+        with left:
+            n_site = {cls: sum(r.cls == cls for r in site) for cls in CLASSES}
+            st.markdown(
+                f"**Binding site** ({len(site)} residues: "
+                + ", ".join(f"{n} {cls}" for cls, n in n_site.items() if n)
+                + ")"
+            )
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "class": r.cls,
+                            "residue": r.label,
+                            "UniProt": site_uniprot.get((r.label_asym_id, r.position)),
+                            "distance": r.distance,
+                        }
+                        for r in site
+                    ]
+                ),
+                hide_index=True,
+            )
+        with right:
+            st.markdown("**Compared chains**")
+            rows = []
+            for r in compared.itertuples():
+                cmp = chain_cmp[r.asym_id]
+                counts = cmp.counts()
+                differ = [
+                    f"{x.structure_residue}{x.position}{x.activity_residue}"
+                    for x in cmp.residues
+                    if x.cls == "substituted"
+                ]
+                rows.append(
+                    {
+                        "chain": r.auth_asym_id,
+                        "accession": r.accession,
+                        "identity": r.identity,
+                        **counts,
+                        "insertions in target": cmp.n_insertions,
+                        "substitutions (SEQRES numbering)": " ".join(differ[:40])
+                        + (" …" if len(differ) > 40 else ""),
+                    }
+                )
+            if rows:
+                st.dataframe(pd.DataFrame(rows), hide_index=True)
+            else:
+                st.caption(
+                    "No chain compared: choose a linked activity target."
+                    if target3d is None
+                    else "No chain of this entry has a linked sequence of the target."
+                )
+            not_compared = sum(r.cls == NOT_COMPARED for r in site)
+            if not_compared and target3d is not None:
+                st.caption(
+                    f"{not_compared} binding-site residues lie on chains without a linked "
+                    "sequence of this target (e.g. a partner protein or another copy)."
+                )
+
+        st.markdown("**UniProt** (D21): differences from the annotated UniProt sequences")
+        if uniprot_rows:
+            st.dataframe(
+                pd.DataFrame(uniprot_rows),
+                hide_index=True,
+                column_config={
+                    "UniProt": st.column_config.LinkColumn(
+                        display_text=r"https://www\.uniprot\.org/uniprotkb/([^/]+)/entry"
+                    ),
+                    "identity": st.column_config.NumberColumn(format="%.1f %%"),
+                },
+            )
+            st.caption(
+                "Each compared chain (or, without a target, each binding-site chain) and each "
+                "of the target's sequences against the UniProt entries annotated to it: by "
+                "SIFTS for the chain, by ChEMBL or BindingDB for the target's sequences "
+                "(*target*: the accession of the target sequence the chain was aligned with). "
+                "Local alignment; differences in UniProt numbering (K103N substitution, "
+                "K103del, K103_L104insGSG); residues outside the covered range (tags, other "
+                "domains) are not differences. *in binding site*: differences at the copy's "
+                "neighbour residues. *annotated mutation*: ChEMBL's own variant description. "
+                "Sequences from UniProt (CC BY 4.0)."
+            )
+        else:
+            st.caption("No UniProt accession is annotated to these chains or this target.")
+
+# --------------------------------------------------------------------------- ligands
+with tabs[1]:
     if ligands.empty:
         st.info("No ligand instances in pdb_staging for this entry.")
     else:
@@ -229,7 +592,7 @@ with tabs[0]:
         )
 
 # --------------------------------------------------------------------------- chains and targets
-with tabs[1]:
+with tabs[2]:
     desc = optional(
         "SELECT auth_asym_id AS chain, description FROM pdb_staging.seqres WHERE entry_id = :p",
         P,
@@ -241,8 +604,9 @@ with tabs[1]:
     st.markdown("**Activity targets linked to this entry's structure target(s)** (D3)")
     tl = query(
         db,
-        """
-        SELECT tl.structure_target_id, t.activity_target_id, t.source, t.chembl_id, t.name,
+        f"""
+        SELECT tl.structure_target_id, t.activity_target_id, t.source, t.chembl_id,
+               coalesce(t.pref_name, t.name) AS name, {target_sequence_sql()},
                t.target_type, t.organism, tl.best_identity, tl.best_coverage, tl.best_evalue,
                (SELECT count(*) FROM derived.entry_link_details d
                 WHERE d.pdb_id = :p AND d.activity_target_id = t.activity_target_id)
@@ -257,6 +621,12 @@ with tabs[1]:
         """,
         P,
     )
+    if not tl.empty and tl.chembl_id.duplicated(keep=False).any():
+        st.caption(
+            "ChEMBL gives one target ID to a protein and all its variants; *sequence* says "
+            "which one a row is (*canonical*: the UniProt sequence, no mutation named; "
+            "*variant*: the mutations an assay, or BindingDB's target name, names; D16)."
+        )
     st.caption(
         f"{len(tl)} activity targets pass the sequence rule; "
         f"{int((tl.entry_links_here > 0).sum()) if not tl.empty else 0} of them have entry "
@@ -265,7 +635,7 @@ with tabs[1]:
     st.dataframe(tl, hide_index=True)
 
 # --------------------------------------------------------------------------- linked molecules
-with tabs[2]:
+with tabs[3]:
     mols = query(
         db,
         f"""
@@ -299,7 +669,7 @@ with tabs[2]:
         show_table(mols, key="pdb_mols")
 
 # --------------------------------------------------------------------------- assays
-with tabs[3]:
+with tabs[4]:
     assays = query(
         db,
         f"""
@@ -332,7 +702,7 @@ with tabs[3]:
     st.dataframe(assays, hide_index=True)
 
 # --------------------------------------------------------------------------- activity values
-with tabs[4]:
+with tabs[5]:
     values = query(
         db,
         f"""
@@ -394,7 +764,7 @@ with tabs[4]:
             )
 
 # --------------------------------------------------------------------------- direct measurements
-with tabs[5]:
+with tabs[6]:
     st.caption(
         "Measurements that the sources attach to this PDB entry themselves, independent of "
         "the linking: PDBbind's affinity for the complex, and BindingDB records whose "

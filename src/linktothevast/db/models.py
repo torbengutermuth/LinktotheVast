@@ -27,18 +27,26 @@ foreign key has the same name as the key it points to, so a column says which
 table it belongs to and joins can use ``USING``. Source identifiers keep the
 source's name (``chembl_activity_id``, ``comp_id``, ``pdb_id``).
 
+Schema ``ids`` (D20) holds the stable public IDs (``VASTMOL``, ``VASTTAR``,
+``VASTACT``): rows are only added, never truncated by a build, and ``core`` rows
+point to them (``public_molecule_id``, ``public_target_id``, ``public_activity_id``).
+
 Staging tables (``pdb_staging``, the ChEMBL databases) are not modelled here:
 they are rebuilt by the loaders and are invisible to Alembic.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -47,11 +55,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from linktothevast.db.engine import CORE_SCHEMA, DERIVED_SCHEMA
+from linktothevast.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, IDS_SCHEMA
 
 #: Deterministic constraint names, so migrations can refer to them.
 NAMING_CONVENTION = {
@@ -95,6 +104,15 @@ def _fk(table: str, *, nullable: bool = False, **kwargs: object) -> Mapped[int]:
 
 
 SCHEMA = {"schema": CORE_SCHEMA}
+IDS = {"schema": IDS_SCHEMA}
+
+
+def _public_fk(table: str) -> Mapped[int | None]:
+    """A ``core`` row's public ID (D20), filled by the build after the rows exist."""
+    return mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.{table}.{key_name(table)}"), index=True
+    )
+
 
 #: Where an activity-side row comes from (D17, D18); the default keeps ChEMBL's SQL unchanged.
 ACTIVITY_SOURCES = ("chembl", "pdbbind", "bindingdb")
@@ -217,6 +235,7 @@ class StructureMolecule(MoleculeRepresentationColumns, Base):
     )
 
     structure_molecule_id: Mapped[int] = _key()
+    public_molecule_id: Mapped[int | None] = _public_fk("public_molecules")
     inchi: Mapped[str] = mapped_column(Text)
     inchikey: Mapped[str] = mapped_column(InchiKey, index=True)
 
@@ -226,6 +245,7 @@ class StructureMoleculePart(MoleculePartColumns, Base):
     __table_args__ = _part_table_args("structure_molecule_parts", "structure_molecules")
 
     structure_molecule_part_id: Mapped[int] = _key()
+    public_molecule_id: Mapped[int | None] = _public_fk("public_molecules")
     structure_molecule_id: Mapped[int] = _fk("structure_molecules")
 
 
@@ -301,6 +321,7 @@ class StructureTarget(Base):
     __table_args__ = SCHEMA
 
     structure_target_id: Mapped[int] = _key()
+    public_target_id: Mapped[int | None] = _public_fk("public_targets")
     #: MD5 of the sorted, comma-joined MD5s of the target's sequences.
     sequence_set_md5: Mapped[str] = mapped_column(Md5, unique=True)
     n_sequences: Mapped[int] = mapped_column(Integer)
@@ -376,6 +397,7 @@ class ActivityMolecule(MoleculeRepresentationColumns, Base):
     )
 
     activity_molecule_id: Mapped[int] = _key()
+    public_molecule_id: Mapped[int | None] = _public_fk("public_molecules")
     #: ``chembl``, ``pdbbind``, or ``bindingdb`` (:data:`ACTIVITY_SOURCES`).
     source: Mapped[str] = _source()
     inchi: Mapped[str] = mapped_column(Text)
@@ -387,6 +409,7 @@ class ActivityMoleculePart(MoleculePartColumns, Base):
     __table_args__ = _part_table_args("activity_molecule_parts", "activity_molecules")
 
     activity_molecule_part_id: Mapped[int] = _key()
+    public_molecule_id: Mapped[int | None] = _public_fk("public_molecules")
     activity_molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
@@ -454,6 +477,7 @@ class ActivityTarget(Base):
     )
 
     activity_target_id: Mapped[int] = _key()
+    public_target_id: Mapped[int | None] = _public_fk("public_targets")
     source: Mapped[str] = _source()
     chembl_tid: Mapped[int | None] = mapped_column(BigInteger)
     chembl_id: Mapped[str | None] = mapped_column(Text)
@@ -579,6 +603,7 @@ class ActivityEntry(Base):
     )
 
     activity_entry_id: Mapped[int] = _key()
+    public_activity_id: Mapped[int | None] = _public_fk("public_activities")
     source: Mapped[str] = _source()
     chembl_activity_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     #: The PDBbind complex the measurement belongs to.
@@ -633,6 +658,121 @@ class ActivityEntryDetail(Base):
     modality: Mapped[str | None] = mapped_column(Text)
     toid: Mapped[int | None] = mapped_column(Integer)
     src_id: Mapped[int | None] = mapped_column(Integer)
+
+
+# --- Public IDs (decision D20) ---------------------------------------------------
+
+
+def _identity_key() -> Mapped[int]:
+    return mapped_column(BigInteger, Identity(), primary_key=True)
+
+
+class PublicMolecule(Base):
+    """``VASTMOL<n>``: one per registration hash (D19), whole molecules and parts alike,
+    shared by both sides and all sources. Never deleted or reused; ``replaced_by`` names
+    the ID that took over when no source molecule uses this one any more."""
+
+    __tablename__ = "public_molecules"
+    __table_args__ = IDS
+
+    public_molecule_id: Mapped[int] = _identity_key()
+    registration_hash: Mapped[str] = mapped_column(Text, unique=True)
+    #: ``build_info.standardization`` of the build that allocated it.
+    standardization: Mapped[str | None] = mapped_column(Text)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    replaced_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.public_molecules.public_molecule_id")
+    )
+
+
+class PublicMoleculeSource(Base):
+    """The current ``VASTMOL`` of each source molecule (whole molecule), per side.
+
+    Replaced by every build of the side; the changes are kept in
+    :class:`PublicMoleculeChange`.
+    """
+
+    __tablename__ = "public_molecule_sources"
+    __table_args__ = IDS
+
+    side: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    #: CCD code (structure side, PDBbind), ChEMBL ID, or BindingDB monomer ID.
+    source_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    public_molecule_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.public_molecules.public_molecule_id"), index=True
+    )
+
+
+class PublicMoleculeChange(Base):
+    """A source molecule whose ``VASTMOL`` changed between two builds (e.g. a new
+    standardization changed its registration hash)."""
+
+    __tablename__ = "public_molecule_changes"
+    __table_args__ = IDS
+
+    public_molecule_change_id: Mapped[int] = _identity_key()
+    side: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    source_id: Mapped[str] = mapped_column(Text)
+    old_public_molecule_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.public_molecules.public_molecule_id")
+    )
+    new_public_molecule_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.public_molecules.public_molecule_id")
+    )
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PublicTarget(Base):
+    """``VASTTAR<n>``: one per set of distinct protein sequences (MD5 of the sorted,
+    comma-joined sequence MD5s), shared by structure and activity targets of every
+    source."""
+
+    __tablename__ = "public_targets"
+    __table_args__ = IDS
+
+    public_target_id: Mapped[int] = _identity_key()
+    sequence_set_md5: Mapped[str] = mapped_column(Md5, unique=True)
+    n_sequences: Mapped[int] = mapped_column(Integer)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PublicTargetAccession(Base):
+    """A UniProt accession annotated to one of a ``VASTTAR``'s sequences (D21).
+
+    ``source`` says who annotated it: ``chembl`` (target component), ``bindingdb``
+    (target chain, SwissProt before TrEMBL) or ``sifts`` (EBI's mapping of the PDB
+    chains with that sequence). Replaced per side by every build. A sequence can carry
+    several accessions (identical sequences in several UniProt entries, chimeras).
+    """
+
+    __tablename__ = "public_target_accessions"
+    __table_args__ = IDS
+
+    public_target_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey(f"{IDS_SCHEMA}.public_targets.public_target_id"), primary_key=True
+    )
+    sequence_md5: Mapped[str] = mapped_column(Md5, primary_key=True)
+    accession: Mapped[str] = mapped_column(Text, primary_key=True, index=True)
+    side: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    #: The sequence is a mutant of the accession's (ChEMBL/BindingDB variants); NULL for
+    #: SIFTS, which doesn't say.
+    is_variant: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class PublicActivity(Base):
+    """``VASTACT<n>``: one per source measurement: ``chembl``/``<activity_id>``,
+    ``pdbbind``/``<pdb_id>``, ``bindingdb``/``<reactant_set_id>:<type>``."""
+
+    __tablename__ = "public_activities"
+    __table_args__ = (UniqueConstraint("source", "source_key"), IDS)
+
+    public_activity_id: Mapped[int] = _identity_key()
+    source: Mapped[str] = mapped_column(Text)
+    source_key: Mapped[str] = mapped_column(Text)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 # --- Derived: molecule links (decision D2, D13) --------------------------------

@@ -25,11 +25,13 @@ Tables:
   ``polymer`` or ``branched`` (glycan)
 - ``ligand_neighbor_residues``: the neighbouring residues themselves
 - ``unwanted_ligands``: the project's unwanted-ligand list
+- ``sifts_chain_uniprot``: SIFTS' UniProt segments per author chain (D21), if the
+  ``sifts`` part was downloaded; all of them, also for entries newer than the release
 - view ``entry_ligand_counts``: how often each component occurs per entry
 - ``load_info``: which release was loaded, when, and by which code version
 
-Keys: every table except ``ligand_neighbor_residues`` has a primary key from
-the source's own identifiers (entry ID, label chain ID, CCD code), and the
+Keys: every table except ``ligand_neighbor_residues`` and ``sifts_chain_uniprot`` has a
+primary key from the source's own identifiers (entry ID, label chain ID, CCD code), and the
 tables reference each other with foreign keys (:data:`metadata`). On
 PostgreSQL the foreign keys are added after ``COPY`` (much faster than
 checking each row) and then validated. A key the data violates, for example
@@ -80,7 +82,7 @@ from linktothevast.db.engine import (
     redact,
 )
 from linktothevast.ingestion.base import Manifest, utc_now
-from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres
+from linktothevast.ingestion.sources.pdb import ccd, ligands, seqres, sifts
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +247,21 @@ ligand_neighbor_residues = Table(
         ],
     ),
 )
+#: No primary key or foreign key: one row per mapped segment (a chain can map to several
+#: accessions and segments), and SIFTS covers entries newer than the release.
+sifts_chain_uniprot = Table(
+    "sifts_chain_uniprot",
+    metadata,
+    Column("entry_id", String(12), nullable=False),
+    Column("auth_asym_id", Text, nullable=False),
+    Column("accession", Text, nullable=False),
+    Column("res_beg", Integer),
+    Column("res_end", Integer),
+    Column("pdb_beg", Text),
+    Column("pdb_end", Text),
+    Column("sp_beg", Integer),
+    Column("sp_end", Integer),
+)
 unwanted_ligands = Table(
     "unwanted_ligands",
     metadata,
@@ -272,6 +289,7 @@ INDEXES = {
         "ligand_neighbor_residues",
         "entry_id, ligand_asym_id, target_asym_id",
     ),
+    "ix_sifts_chain": ("sifts_chain_uniprot", "entry_id, auth_asym_id"),
 }
 
 FILL_SEQRES = """
@@ -477,6 +495,14 @@ def _build(engine: Engine, release_dir: Path, manifest: Manifest) -> dict[str, i
     else:
         logger.warning("Ligand data not (fully) downloaded; skipping ligand tables")
 
+    sifts_release = None
+    if manifest.is_done("sifts"):
+        path = release_dir / sifts.SIFTS_FILE
+        sifts_release = sifts.read_release(path)
+        counts["sifts_chain_uniprot"] = _insert(engine, sifts_chain_uniprot, sifts.iter_sifts(path))
+    else:
+        logger.warning("SIFTS not downloaded; sifts_chain_uniprot stays empty")
+
     with engine.begin() as conn:
         for name, (table, columns) in INDEXES.items():
             conn.execute(text(f"CREATE INDEX {name} ON {table} ({columns})"))
@@ -490,6 +516,7 @@ def _build(engine: Engine, release_dir: Path, manifest: Manifest) -> dict[str, i
         {"key": "release", "value": release_dir.name},
         {"key": "loaded_at", "value": utc_now()},
         {"key": "code_version", "value": __version__},
+        {"key": "sifts_release", "value": sifts_release},
     ]
     if engine.dialect.name == "postgresql":
         unvalidated = _add_foreign_keys(engine)

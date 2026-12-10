@@ -1171,11 +1171,24 @@ should stay merged: 8 cis-4,5-diaryl-2-imidazolines (ChEMBL 299883 and others,
 where the real amidine N–H tautomerism makes (4R,5S) and (4S,5R) one compound) and
 the H-phosphinates `BR3` and `PM4` (the P is not a real stereocentre).
 
-**Proposed fix (not decided):** when the tautomer set holds the canonical skeleton
-in several stereo forms, take the form whose bonds agree most with the drawn form
-(tautomers keep the drawn atom numbering) instead of the alphabetical tie-break.
-This fixes the identity and the stereoisomer sets; the imidazoline and phosphinate
-merges then depend on the drawing again, as before D19.
+**Fix (2026-12-10, D19's fourth step):** when the tautomer set
+holds the canonical skeleton in several stereo forms, take the form whose bonds and
+hydrogens agree most with the drawn form (tautomers keep the drawn atom numbering)
+instead of the alphabetical tie-break. 704137 now registers as (S) and 704138 as (R)
+(`C[C@]1(CN)CC=C(…)CC1`), D- and L-erythrose and D- and L-ribose stay apart, and so
+do the stereoisomer sets. On the sample, which now holds every case-19 molecule
+(`resources/sample_extras.toml`, `inchikey_blocks`), all 14 groups split and only
+3158/3159 stays merged; no (CCD code, source molecule) pair changes its link type.
+The same tie had silently registered open-chain D-glucose (`GLO`) as L-gulose and
+D-xylose (`XLS`) as L-xylose, the chain read from the other end; they are now hashed
+as drawn. The cis-imidazoline and H-phosphinate (`BR3`, `PM4`) merges depend on the
+drawing again, as before D19.
+
+**Full data (2026-12-10):** the rebuilt `linker` splits all 14 groups as well; of the
+merges that differ only in the InChIKey's stereo layer, 3158/3159 is the only one left
+(15 before). Two ChEMBL molecule links more (`stereo_subset` 5,417, `stereo_different`
+6,525); entry links and best links unchanged in every type (D19 "Full run with the fourth
+step").
 
 **Look it up** (in `linker`): the merges are listed in
 `data/builds/activity/molecule_duplicates.csv` and

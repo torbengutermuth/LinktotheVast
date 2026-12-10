@@ -16,7 +16,12 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
             tmp_path, release="r1", batch_size=2, client=client, policy=no_sleep_policy
         )
     assert result.complete
-    assert result.parts == {"ccd": "complete", "seqres": "complete", "ligands": "complete"}
+    assert result.parts == {
+        "ccd": "complete",
+        "seqres": "complete",
+        "ligands": "complete",
+        "sifts": "complete",
+    }
     release_dir = tmp_path / "pdb" / "r1"
     manifest = json.loads((release_dir / "manifest.json").read_text())
     assert manifest["complete"]
@@ -34,6 +39,7 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
     assert counts["seqres"] == 7
     assert counts["entries"] == 3
     assert counts["unwanted_ligands"] > 200
+    assert counts["sifts_chain_uniprot"] == 10  # also 101M, which the release lacks
 
     con = sqlite3.connect(location)
     rows = con.execute(
@@ -60,6 +66,20 @@ def test_download_and_load_pdb_release(tmp_path, pdb_transport, no_sleep_policy)
         con.execute("SELECT comp_id, n_instances FROM entry_ligand_counts WHERE entry_id = '4HHB'")
     )
     assert counts_view == {"HEM": 4, "PO4": 2}
+    # SIFTS joins by author chain; 2RH1 A is the beta2-adrenergic receptor-T4 lysozyme fusion.
+    fusion = con.execute(
+        """SELECT u.accession, u.res_beg, u.res_end, u.pdb_beg FROM sifts_chain_uniprot u
+           JOIN seqres s ON s.entry_id = u.entry_id AND s.auth_asym_id = u.auth_asym_id
+           WHERE u.entry_id = '2RH1' ORDER BY u.res_beg"""
+    ).fetchall()
+    assert fusion == [
+        ("P07550", 8, 237, None),
+        ("P00720", 238, 398, "1002"),
+        ("P07550", 399, 500, "264"),
+    ]
+    assert dict(con.execute("SELECT key, value FROM load_info"))["sifts_release"] == (
+        "2026/12/06 - 23:05 | PDB: 49.26 | UniProt: 2026.04"
+    )
     con.close()
 
     # Reloading replaces the database atomically.
@@ -74,6 +94,22 @@ def test_failed_part_leaves_release_incomplete(tmp_path, no_sleep_policy):
         download_pdb(tmp_path, release="r1", parts=["ccd"], client=client, policy=no_sleep_policy)
     manifest = json.loads((tmp_path / "pdb" / "r1" / "manifest.json").read_text())
     assert not manifest["complete"] and "ccd" not in manifest["items"]
+
+
+def test_sifts_part_alone_completes_an_older_release(tmp_path, pdb_transport, no_sleep_policy):
+    with make_client(transport=pdb_transport) as client:
+        first = download_pdb(
+            tmp_path,
+            release="r1",
+            parts=["ccd", "seqres", "ligands"],
+            client=client,
+            policy=no_sleep_policy,
+        )
+        assert not first.complete  # SIFTS (D21) belongs to a release now
+        again = download_pdb(
+            tmp_path, release="r1", parts=["sifts"], client=client, policy=no_sleep_policy
+        )
+    assert again.complete
 
 
 def test_unknown_part_is_rejected(tmp_path):
