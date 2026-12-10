@@ -1194,3 +1194,63 @@ step").
 `data/builds/activity/molecule_duplicates.csv` and
 `data/builds/structure/molecule_duplicates.csv` (`different_inchikey = True`,
 same first InChIKey block).
+
+## 20. Cimetidine is not linked to itself: same InChIKey, different registration (D19)
+
+Found in the comparison with BioChemGraph (2026-12-10,
+`docs/comparison-five-resources-2026-12-10.md`): BioChemGraph links `SD9` in 9R10 to CHEMBL30
+(cimetidine; target CHEMBL1743126) by identical InChIKeys
+(`AQIXAKUUQRKLND-UHFFFAOYSA-N` on both sides), but `derived.molecule_links` has **no link
+at all** between them, not even `scaffold` (cimetidine has a ring).
+
+The CCD draws the cyanoguanidine with a defined C=N geometry, ChEMBL does not:
+
+| side | SMILES |
+| --- | --- |
+| CCD `SD9` | `CN/C(=N/C#N)NCCSCc1[nH]cnc1C` |
+| ChEMBL CHEMBL30 (registered form) | `CN/C(=N\CCSCc1[nH]cnc1C)NC#N` |
+
+Standard InChI treats the guanidine as a mobile-H system and ignores the C=N geometry, so
+the keys agree. Our canonical tautomer keeps double-bond stereo through the enumeration
+(D13), so a C=N that carries E/Z cannot move, and the two drawings end in **different
+skeletons** (different stereo-free SMILES): no `identical`, no `stereo_*` level, and their
+scaffolds differ too because the C=N sits on the linker.
+
+Over the whole full build (D19 fourth step, 2026-12-10), 39 of the 35,944 structure–activity
+molecule pairs with the same standard InChIKey are linked only as `scaffold` (7) or not at
+all (32) (`compare_triplets.py`, query `same_inchikey_not_specific`). Four causes:
+
+| cause | CCD codes |
+| --- | --- |
+| E/Z drawn on an amidine/guanidine C=N on one side only (tautomer blocked) | `SD9` (cimetidine), `VCL`, `2QG`, `H1B`, `XZB`/`5V2`, `DP2`, `DP9`, `D7P`, `6H5`, `7LN` |
+| charge on another atom of a delocalized cation, or a charge-separated group | `N1Z`, `8PH`, `BH3`, `BH5`, `BH8` (imidazolium bisphosphonates), `A1EI0`, `GXU`, `WXL`, `IC5`/`M7G`, `MBT` (methylene blue), `A1L` (azide), `7L5` (`[S+][O-]`), `GCP` (`[P+][O-]`), `BTO`, `CDC` |
+| thiophosphate P=S vs P(=O)SH | `SP1`, `ZEV`, `GS` |
+| thione/thiol, probably the tautomer limit of 100 | `5JL` |
+
+18 BioChemGraph triplets are lost this way, and a part of the 66 ActivityFinder triplets at
+its InChIKey level whose ligand is the CCD component but has no molecule link (`DP9`, `DP2`,
+`D7P`).
+
+**Options (for the owner, nothing changed yet):**
+
+1. Remove the stereo of double bonds in a tautomeric system before the enumeration
+   (the stereo of C=N in amidines and guanidines is rarely meaningful), as the third step
+   already does for the hash when the tautomer loses stereo.
+2. Add charge-normalization rules (move the charge of a delocalized cation to a canonical
+   atom; `[S+][O-]` → `S=O`, `[P+][O-]` → `P=O`), or a resonance-invariant layer.
+3. A fallback level `same_inchikey` between `stereo_different` and `scaffold`, so pairs
+   that InChI calls identical are never lost.
+
+**Look it up** (in `linker`):
+
+```sql
+SELECT s.comp_id, ms.chembl_id, sm.smiles, am.smiles
+FROM core.structure_molecules sm
+JOIN core.activity_molecules am USING (inchikey)
+JOIN core.structure_molecule_sources s ON s.structure_molecule_id = sm.structure_molecule_id
+JOIN core.activity_molecule_sources ms ON ms.activity_molecule_id = am.activity_molecule_id
+WHERE NOT EXISTS (SELECT 1 FROM derived.molecule_links l
+                  WHERE l.structure_molecule_id = sm.structure_molecule_id
+                    AND l.activity_molecule_id = am.activity_molecule_id
+                    AND l.molecule_link_type_id <= 4);
+```

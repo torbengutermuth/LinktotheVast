@@ -51,18 +51,21 @@ analyses in medicinal chemistry, yet existing links are either exact matches tha
 structures or broad similarity searches that are hard to filter. We present \ltv, an open
 pipeline that links every ligand copy in the Protein Data Bank (PDB) to measured activities
 from ChEMBL, BindingDB, and PDBbind, and records for each link how well molecule, target, and
-binding site agree. Molecules are compared on five levels (identical, parent, stereo subset,
-other stereoisomer, and Bemis--Murcko scaffold) by string comparison of precomputed
-representations; targets are linked through BLAST alignments of all chain sequences
+binding site agree. Molecules are registered with RDKit's registration hash and compared on
+five levels (identical, identical after salt stripping, stereo subset, other stereoisomer, and
+Bemis--Murcko scaffold) by comparison of precomputed hashes and representations; targets are linked through BLAST alignments of all chain sequences
 ($\geq$\,\thrIdentity identity over $\geq$\,\thrCoverage of the shorter sequence); and every
 link requires the ligand to touch a matched chain, whose binding-site residues are checked for
 mutations against the measured protein. On PDB release \pdbRelease, ChEMBL~\chemblVersion,
 BindingDB~\bindingdbRelease, and PDBbind~\pdbbindRelease, a complete run takes \tTotal on a
-desktop computer and yields \nEntryLinks entry links. At the four specific molecule levels the
-dataset covers \nPdbSpecific PDB entries, \nCcdSpecific ligands, and \nActSpecific activities;
-a high-quality subset retains \nPdbHq PDB entries with \nActHq activities. The pipeline
-recovers \bcgFoundPct of BioChemGraph's links and \pbSelfLinkedPct of PDBbind's complexes, and
-over X-ray structures links \xPdbAll PDB entries, compared with \afPdb for ActivityFinder.
+desktop computer and yields \nEntryLinks entry links, with stable public identifiers for
+molecules, targets, and activities. At the four specific molecule levels the dataset covers
+\nPdbSpecific PDB entries, \nCcdSpecific ligands, and \nActSpecific activities; a
+high-quality subset retains \nPdbHq PDB entries with \nActHq activities. On the
+(PDB entry, ChEMBL molecule, ChEMBL target) triplets of the ActivityFinder publication,
+\ltv's ChEMBL links contain \tAfFoundSpecificPct at the four specific levels, and with any
+source it links \tAfFoundPairSpecificPct of their PDB entry--ligand pairs at these levels; it recovers \bcgFoundPct of BioChemGraph's links
+and \pbSelfLinkedPct of PDBbind's complexes.
 \end{abstract}
 
 % ======================================================================== introduction
@@ -93,7 +96,7 @@ each with what it would take to trust it --- how the molecules relate, how well 
 align, whether the ligand touches the matched chain, and whether the residues around the ligand
 are those of the measured protein. Filtering then becomes a query instead of a rebuild. The
 pipeline treats ChEMBL, BindingDB, and PDBbind as interchangeable activity sources, runs on
-a single desktop computer in about three hours, and is open source.
+a single desktop computer in under five hours, and is open source.
 
 This article describes the method in detail, compares it with BioChemGraph,
 ActivityFinder, PDBbind, and BindingDB in approach and in numbers, and briefly characterizes
@@ -179,7 +182,10 @@ chain sequences from \texttt{pdb\_seqres.txt} (gaps filled from the RCSB entity 
 and the ligand instances with their neighbouring residues from the RCSB Data
 API\cite{RCSBDataAPI}, which lists every polymer residue within about \thrContact of a ligand
 together with the closest atom pair. These are all the PDB-side inputs the method needs, and
-they can be refreshed in minutes.
+they can be refreshed in minutes. The SIFTS chain-to-UniProt mapping\cite{Dana2019SIFTS} and
+the UniProt\cite{UniProt2025} sequences of all annotated accessions are downloaded as well;
+they annotate targets (see Public Identifiers and Protein Annotations) but take no part in
+linking.
 
 \begin{table}
 \caption{Data Sources and Their Use in \ltv}
@@ -193,6 +199,8 @@ PDB, CCD, RCSB Data API & \pdbRelease & CC0 & ligand copies, contacts, chain seq
 ChEMBL & \chemblVersion & CC BY-SA 3.0 & activities, assays, documents, targets \\
 BindingDB & \bindingdbRelease & CC BY 4.0 & activities not imported from ChEMBL \\
 PDBbind & \pdbbindRelease & no redistribution & one curated value per complex \\
+SIFTS & \siftsRelease & CC BY 4.0 & UniProt accessions of PDB chains \\
+UniProt & \uniprotRelease & CC BY 4.0 & sequences of the annotated accessions \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -221,8 +229,8 @@ An activity is kept if its compound can be standardized and its target has at le
 protein sequence; everything else about it --- endpoint, relation, units, assay description
 and classification, confidence score, data-validity comments, and document --- is copied for
 later filtering. The three sources are mapped onto the same tables; their molecules are not
-merged across sources (they are unique per source and InChIKey), so that each source's
-stereochemistry stays its own.
+merged across sources (they are unique per source and registration hash), so that each
+source's reading of a structure stays its own.
 
 \paragraph{ChEMBL.}
 All activities on protein targets are taken with their target's component sequences. ChEMBL
@@ -260,55 +268,78 @@ monomers; reading the flag would merge enantiomers that BindingDB measured separ
 result is \nBindingdbEntries activities on \nBindingdbMolecules molecules and
 \nBindingdbTargets targets.
 
-\subsection{Standardization and Representations}
+\subsection{Standardization and Registration}
 
-Every molecule on both sides is standardized with the ChEMBL structure
-pipeline\cite{Bento2020Pipeline} (version \pipelineVersion) in RDKit\cite{RDKit}
-(\rdkitVersion) and identified by its standard InChI and InChIKey.\cite{Heller2015InChI}
+Every molecule on both sides is read from SMILES --- the CCD's stereo SMILES (also for
+PDBbind), BindingDB's CXSMILES, and ChEMBL's canonical SMILES --- and registered with RDKit's
+registration hash\cite{RDKit,Landrum2024lwreg} (RDKit \rdkitVersion). Standardization uses RDKit
+only: explicit hydrogens are removed (including those that define the geometry of an imine),
+functional groups are normalized with RDKit's default transformations, and charges are
+neutralized where this keeps the molecule balanced. The registered form is RDKit's canonical
+tautomer, so structures drawn as different tautomers receive the same hash; the enumeration is
+limited to \thrTautomers tautomers and keeps the drawn stereocentres (the RDKit defaults would
+remove the stereo of every centre a tautomer can touch, including the $\alpha$ carbon of amino
+acids). Two refinements keep stereoisomers apart: if a tautomer set contains the canonical
+skeleton in more than one stereo form, the form closest to the drawing is taken (fewest changed
+bond orders, then fewest changed hydrogen counts), and if the canonical tautomer has fewer
+defined stereo elements than the drawing, the drawn form is registered instead. Without them,
+\nCaseNineteenGroups groups of stereoisomers, among them D- and L-sugars, would share one hash.
+The hash combines the canonical CXSMILES with enhanced stereo, the molecular formula, the
+stereo-free SMILES, and RDKit's tautomer hash. Standard InChI and InChIKey\cite{Heller2015InChI}
+are computed from the drawn form for reference and for the exclusion lists, but take no part
+in linking.
+
+Drawn stereo is read as absolute on all sides, as in the CCD, in BindingDB, and in ChEMBL's
+own standard InChIKey. Only compounds that ChEMBL has curated as racemates (chirality~0,
+\nChemblRacemicCompounds compounds with drawn stereo in ChEMBL~\chemblVersion) receive an AND
+group, which marks the drawn configuration as one of a racemic pair. ChEMBL's molfile chiral
+flag is not used: it follows the depositor rather than the compound, being 0 for most curated
+single stereoisomers.
+
 Salts are not stripped at this point. Instead, each molecule is split into its disconnected
-\emph{parts}, and each part has its isotope labels removed, is neutralized, and receives its
-own InChI. Parts that are on the pipeline's list of \nSaltList salts and solvents are flagged
-as counter-ions when the molecule has another organic part; parts that are structurally
-identical to an excluded CCD component are flagged as unwanted. Only the remaining
-\emph{linkable} parts take part in molecule links, and molecules without one are not stored.
-
-Standard InChI expresses only absolute stereochemistry. \ltv therefore also writes canonical
-CXSMILES with enhanced stereo: ChEMBL compounds drawn with chiral flag 0 (\nChemblStereoFlagZero
-compounds with stereocentres in ChEMBL~\chemblVersion) receive an AND group (racemic or
-relative), compounds with flag 1 and all CCD and BindingDB ligands absolute stereo. All SMILES
-are written from RDKit's canonical tautomer, with stereocentres preserved (the RDKit defaults
-would remove the stereo of every centre a tautomer can touch, including the $\alpha$ carbon of
-amino acids); the enumeration is limited to \thrTautomers tautomers. For each part,
-\ltv also stores the stereo-free SMILES, every stereoisomer its stereo description allows
-(undefined centres take both configurations, an AND group both relative forms, up to
-\thrStereoCap isomers), and its Bemis--Murcko scaffold\cite{Bemis1996Frameworks} without
-stereo. Each later molecule link is a string comparison of these columns.
+\emph{parts}, and each part has its isotope labels removed, is neutralized, and is registered
+on its own. Parts that are on the salt and solvent lists of the ChEMBL structure
+pipeline\cite{Bento2020Pipeline} (\nSaltList entries, matched on the InChIKey connectivity) are
+flagged as counter-ions when the molecule has another organic part; parts that are
+structurally identical to an excluded CCD component are flagged as unwanted. Only the
+remaining \emph{linkable} parts take part in molecule links, and molecules without one are
+not stored. On each side, molecules with the same hash are stored once, per source on the
+activity side (\nActivityMolecules activity molecules from \nActivitySourceMolecules source
+compounds). For each part, \ltv also stores the stereo-free SMILES, every stereoisomer its
+stereo description allows (undefined centres take both configurations, an AND group both
+relative forms, up to \thrStereoCap isomers), and its Bemis--Murcko
+scaffold\cite{Bemis1996Frameworks} without stereo. Each later molecule link is an equality of
+these hashes and strings.
 
 \subsection{Molecule Links}
 
 A pair of a structure molecule and an activity molecule receives the most specific of five
 link levels (Table~\ref{tab:levels}). Levels 2--5 compare linkable parts, so a salt links to
 its free base at level 2 and a ligand that ChEMBL records as a racemate links to the
-crystallized enantiomer at level 3. Scaffold links (level 5) are only made for scaffolds with
-at least \thrScaffoldAtoms heavy atoms, or for pyranose and furanose rings; in an unrestricted
-ChEMBL run, benzene alone accounted for \nScaffoldBenzene of \nScaffoldUncut scaffold links. Each level is one SQL statement, run from the most specific to the least, so a pair keeps
-only its most specific level. Levels 1--4 are called \emph{specific} in the following: they
-describe the same compound up to salt form and stereochemistry.
+crystallized enantiomer at level 3. Level 4 additionally records whether the stereo differs
+only at atoms and bonds that a tautomerism can invert (\nTautomericStereoOnly pairs), as for
+(\textit{R})- and (\textit{S})-bupropion, whose centre racemizes through the enol. Scaffold
+links (level 5) are only made for scaffolds with at least \thrScaffoldAtoms heavy atoms, or for
+pyranose and furanose rings; in an unrestricted ChEMBL run, benzene alone accounted for
+\nScaffoldBenzene of \nScaffoldUncut scaffold links. Each level is one SQL statement, run from
+the most specific to the least, so a pair keeps only its most specific level. Levels 1--4 are
+called \emph{specific} in the following: they describe the same compound up to salt form,
+tautomer, and stereochemistry.
 
 \begin{table}
-\caption{Molecule Link Levels and Their Counts (Distinct Molecule Pairs)}
+\caption{Molecule Link Levels and Their Counts (Distinct Molecule Pairs, All Sources)}
 \label{tab:levels}
 \small
 \begin{tabularx}{\linewidth}{@{}clLr@{}}
 \toprule
 & level & rule & pairs \\
 \midrule
-1 & \lvl{identical} & whole molecules have the same canonical CXSMILES and standard InChI
+1 & \lvl{identical} & whole molecules have the same registration hash
   & \nMolLinkIdentical \\
-2 & \lvl{parent} & a pair of linkable parts has the same CXSMILES and InChI
-  & \nMolLinkParent \\
-3 & \lvl{set\_subset} & same stereo-free part; the enumerated stereoisomers of one are a
-  subset of the other's & \nMolLinkSetSubset \\
+2 & \lvl{processed\_identical} & a pair of linkable parts has the same registration hash
+  & \nMolLinkProcessedIdentical \\
+3 & \lvl{stereo\_subset} & same stereo-free part; the enumerated stereoisomers of one are a
+  subset of the other's & \nMolLinkStereoSubset \\
 4 & \lvl{stereo\_different} & same stereo-free part, other stereo relation (enantiomer,
   diastereomer, $E/Z$) & \nMolLinkStereoDifferent \\
 5 & \lvl{scaffold} & same Bemis--Murcko scaffold with $\geq$\,\thrScaffoldAtoms heavy atoms
@@ -384,7 +415,8 @@ comparison by construction; ranked together, it displaced the ChEMBL best link o
 
 For analyses that need reliable pairs, we define a high-quality subset of links with
 \begin{itemize}
-  \item molecule level 1--3 (identical, parent, or stereo subset);
+  \item molecule level 1--3 (\lvl{identical}, \lvl{processed\_identical}, or
+    \lvl{stereo\_subset});
   \item merged identity $\geq$\,\thrHqIdentity;
   \item no binding-site mutation and site coverage 1;
   \item a pChEMBL value (an exact potency or affinity measurement);
@@ -395,15 +427,35 @@ PDBbind and BindingDB have no confidence scores or validity comments, so only th
 criteria and the pChEMBL value apply to them. The subset is a query, not a stored flag, and
 can be redefined without rerunning anything.
 
+\subsection{Public Identifiers and Protein Annotations}\label{sec:publicids}
+
+The keys of the core tables are regenerated by every build and cannot be cited. \ltv
+therefore allocates stable public identifiers in a schema that no build truncates:
+\texttt{VASTMOL} for each registration hash (whole molecules and parts alike, shared by both
+sides and all sources, so that an \lvl{identical} link joins two rows with the same
+identifier), \texttt{VASTTAR} for each set of distinct protein sequences (shared by structure
+and activity targets, so that a ChEMBL target and the PDB entries with the same sequences
+carry the same identifier), and \texttt{VASTACT} for each source measurement. Identifiers are
+never reused; when a new standardization gives a source compound another hash, the change is
+logged and the old identifier points to its successor. Each build carries a data release label
+(\dataRelease in this work), and an entry link is cited by PDB entry, ligand copy,
+\texttt{VASTACT}, and release. The first allocation gave \nVastMol molecule, \nVastTar target,
+and \nVastAct activity identifiers. For each \texttt{VASTTAR}, the UniProt accessions of its
+sequences are kept from all sides: ChEMBL's target components, BindingDB's target chains, and
+SIFTS for PDB chains (\nUniprotAccessions accessions, whose UniProt sequences are stored
+alongside). PDBbind targets have no accession of their own but share the identifier, and with
+it the SIFTS accessions, of their PDB entry.
+
 \subsection{Implementation and Runtime}
 
 \ltv is written in Python, uses PostgreSQL~18 in a container, and runs as a sequence of
 commands (Table~\ref{tab:runtime}). The full run in this work took \tTotal on a desktop
-computer with \nCores cores (\nCpus threads) and \nRamGb\,GB of memory, most of it in building
-the activity side with its \nActivityMolecules molecules. For iteration, every build can be
-restricted to a deterministic 1/$N$ sample of molecules, chosen by a hash of the parent
-InChIKey connectivity, so that a molecule and its salts, stereoisomers, and tautomers are
-always in the sample together.
+computer with \nCores cores (\nCpus threads) and \nRamGb\,GB of memory, most of it in
+registering the \nActivitySourceMolecules activity compounds (\tRegistration with \nWorkers
+worker processes). For iteration, every build can be restricted to a deterministic 1/$N$
+sample of molecules, chosen by a hash of the InChIKey connectivity block, so that a molecule
+and its salts and stereoisomers are always in the sample together; named compounds can be
+added to the sample on both sides.
 
 \begin{table}
 \caption{Steps of a Full Run and Their Wall-Clock Time}
@@ -413,18 +465,24 @@ always in the sample together.
 \toprule
 command & result & time \\
 \midrule
+\texttt{load pdb} & CCD, sequences, ligand neighbours, SIFTS & \tLoadPdb \\
 \texttt{build structure} & \nStructureEntries structure entries, \nLigandCopies ligand copies
   & \tBuildStructure \\
 \texttt{build activity} & \nActivityEntries activities from three sources & \tBuildActivity \\
 \texttt{link molecules} & \nMolLinks molecule links at all levels & \tLinkMolecules \\
 \texttt{link sequences} & \nBlastHits BLAST hits, \nSequenceMatches stored pairs
-  & \tLinkSequences \\
+  & \tLinkSequencesReload$^a$ \\
 \texttt{link targets} & \nTargetLinks target links & \tLinkTargets \\
 \texttt{link entries} & \nEntryLinks entry links, \nBestLinks best links & \tLinkEntries \\
+\texttt{download/load uniprot} & sequences of \nUniprotAccessions accessions & \tUniprot \\
 \midrule
 total & & \tTotal \\
 \bottomrule
 \end{tabularx}
+
+\smallskip
+\raggedright $^a$ Hits remapped from the cache; the BLAST search itself, needed when a
+sequence set changes, took \tLinkSequences (\tBlastp of it blastp).
 \end{table}
 
 % ======================================================================== results: links
@@ -445,8 +503,8 @@ compound; the specific levels hold \nActSpecific activities in \nPdbSpecific PDB
 \toprule
 entry links & \nEntryLinks \\
 \quad \lvl{identical} & \nEntryLinkIdentical \\
-\quad \lvl{parent} & \nEntryLinkParent \\
-\quad \lvl{set\_subset} & \nEntryLinkSetSubset \\
+\quad \lvl{processed\_identical} & \nEntryLinkProcessedIdentical \\
+\quad \lvl{stereo\_subset} & \nEntryLinkStereoSubset \\
 \quad \lvl{stereo\_different} & \nEntryLinkStereoDifferent \\
 \quad \lvl{scaffold} & \nEntryLinkScaffold \\
 \quad with a binding-site mutation & \nEntryLinksMutation \\
@@ -491,7 +549,7 @@ structures & all methods & X-ray only & mostly X-ray & PDB IDs listed per comple
 ligand on PDB side & CCD component & built from coordinates & CCD component (one per
   complex) & monomer & CCD component \\
 molecule match & identical InChIKey & \afLevels levels, InChIKey to InChI connection layer
-  & by curation & by curation & five levels, identical to scaffold \\
+  & by curation & by curation & registration hash; five levels, identical to scaffold \\
 target match & UniProt accession (SIFTS) & BLAST + global realignment, $\geq$\,\afIdentity
   identity & the complex itself & $\geq$\,\bdbIdentity identity & BLAST, $\geq$\,\thrIdentity
   identity, $\geq$\,\thrCoverage coverage \\
@@ -522,19 +580,17 @@ incompletely modelled ligands, which \ltv, working from CCD definitions, cannot;
 reconciles SEQRES with ATOM records and SEQADV annotations, whereas \ltv aligns SEQRES only and
 sees engineered mutations as binding-site mutations. Conversely, \ltv adds a coverage
 requirement and a contact requirement, compares binding sites per ligand copy against the
-measured sequence, distinguishes racemates from enantiomers through enhanced stereo, and
-includes non-X-ray structures and two further sources. ActivityFinder took \tAF on
-\afThreads threads; \ltv takes \tTotal on \nCpus.
+measured sequence, keeps racemates apart from enantiomers, and includes non-X-ray structures
+and two further sources. ActivityFinder took \tAF on \afThreads threads; \ltv takes \tTotal
+on \nCpus.
 
+\paragraph{Entity counts.}
 ActivityFinder is restricted to X-ray structures, and our closest subset is X-ray at levels
-1--4: \lvl{identical} and \lvl{parent} correspond to its identical levels, \lvl{set\_subset}
-and \lvl{stereo\_different} to its stereo-free level, and its two InChI connection-layer
-levels have no counterpart. Table~\ref{tab:af} shows that ChEMBL alone gives about as many PDB
-entries and ligands as ActivityFinder, and that the additional sources raise the structure
-count by \xPdbAllGain and the ligand count by \xCcdAllGain. The difference in triplets is a
-difference in units: ActivityFinder counts ChEMBL target identifiers, of which one structure
-target can link to several (families, complexes, variants); in those units \ltv's
-ChEMBL-only X-ray subset has \xTripletsChemblUnits triplets.
+1--4: \lvl{identical} and \lvl{processed\_identical} correspond to its identical levels,
+\lvl{stereo\_subset} and \lvl{stereo\_different} to its stereo-free level, and its two InChI
+layer levels have no counterpart. Table~\ref{tab:af} shows that ChEMBL alone gives about as
+many PDB entries and ligands as ActivityFinder, and that with all three sources the dataset
+exceeds ActivityFinder by \xPdbAllGain in PDB entries and \xCcdAllGain in ligands.
 
 \begin{table}
 \caption{ActivityFinder and \ltv over X-ray Structures, Levels 1--4}
@@ -550,33 +606,106 @@ molecules & \afMol & \xMolC & \xMolCB & \xMolCP & \xMolAll \\
 ChEMBL targets & \afTargets & \xChemblTargets & \xChemblTargets & \xChemblTargets
   & \xChemblTargets \\
 structure targets & -- & \xStargetsC & \xStargetsCB & \xStargetsCP & \xStargetsAll \\
-triplets & \afTriplets$^a$ & \xTripletsC & \xTripletsCB & \xTripletsCP & \xTripletsAll \\
+triplets & \tAfTriplets$^a$ & \xTripletsC & \xTripletsCB & \xTripletsCP & \xTripletsAll \\
 activities & -- & \xActC & \xActCB & \xActCP & \xActAll \\
 \bottomrule
 \end{tabular}
 
 \smallskip
-\raggedright $^a$ In ChEMBL target identifiers; \ltv's ChEMBL column has \xTripletsChemblUnits
-in these units.
+\raggedright $^a$ (PDB entry, ChEMBL molecule, ChEMBL target) from ActivityFinder's published
+links; \ltv's ChEMBL column has \xTripletsChemblUnits in these units. Our triplets use
+structure targets and InChIKeys, which are available for all sources.
 \end{table}
+
+\paragraph{ActivityFinder's triplets.}
+To compare link by link, we reconstructed ActivityFinder's published links from its
+database dump.\cite{Ehmki2026ActivityFinder} The union of its component and variant routes at
+$\geq$\,\afIdentity identity reproduces the published counts exactly (\afQuadruplets
+quadruplets of PDB entry, PDB ligand, ChEMBL molecule, and ChEMBL target in \afPdb PDB
+entries) and yields \tAfTriplets triplets of PDB entry, ChEMBL molecule, and ChEMBL target.%
+\footnote{The paper reports \afTriplets triplets, a number we could not reproduce with any
+definition we tried. The dump's own presence functions keep one arbitrary row per pair of
+aligned sequences and therefore give fewer links than published; we take the best alignment
+per sequence pair and keep every ligand on it, which matches all published entity counts.}
+Table~\ref{tab:aftriplets} asks for each triplet which resource has it. \ltv's ChEMBL links
+contain \tAfFoundSpecificPct of them at levels 1--4 and \tAfFoundHqPct at high quality; with
+any source and any target, \tAfFoundPairSpecificPct of the PDB entry--ligand pairs are
+linked at levels 1--4. BioChemGraph has \tAfBcgPct of the triplets, BindingDB lists
+\tAfBdbPairPct of the PDB entry--molecule pairs as complexes, and PDBbind has a value for
+\tAfPdbbindPct of the PDB entry--ligand pairs. \tAfOnlyAfPct of the triplets are found by no
+other resource at any level.
+
+\begin{table}
+\caption{ActivityFinder's Triplets Found by Other Resources, by ActivityFinder's Ligand
+Level}
+\label{tab:aftriplets}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& all & identical & stereo-free & InChI layers \\
+\midrule
+ActivityFinder triplets & \tAfTriplets & \tAfGIdTriplets & \tAfGAcTriplets
+  & \tAfGPoTriplets \\
+\midrule
+\ltv, ChEMBL, same triplet, any level & \tAfFoundAnyPct & \tAfGIdFoundAnyPct
+  & \tAfGAcFoundAnyPct & \tAfGPoFoundAnyPct \\
+\quad at levels 1--4 & \tAfFoundSpecificPct & \tAfGIdFoundSpecificPct
+  & \tAfGAcFoundSpecificPct & \tAfGPoFoundSpecificPct \\
+\quad at high quality & \tAfFoundHqPct & \tAfGIdFoundHqPct & \tAfGAcFoundHqPct
+  & \tAfGPoFoundHqPct \\
+\ltv, PDB entry and ligand, levels 1--4 & \tAfFoundPairSpecificPct
+  & \tAfGIdFoundPairSpecificPct & \tAfGAcFoundPairSpecificPct
+  & \tAfGPoFoundPairSpecificPct \\
+\quad without PDBbind & \tAfFoundPairSpecificCBPct & \tAfGIdFoundPairSpecificCBPct
+  & \tAfGAcFoundPairSpecificCBPct & \tAfGPoFoundPairSpecificCBPct \\
+BioChemGraph, same triplet & \tAfBcgPct & \tAfGIdBcgPct & \tAfGAcBcgPct & \tAfGPoBcgPct \\
+BindingDB complex list, PDB entry and molecule & \tAfBdbPairPct & \tAfGIdBdbPairPct
+  & \tAfGAcBdbPairPct & \tAfGPoBdbPairPct \\
+PDBbind, PDB entry and ligand & \tAfPdbbindPct & \tAfGIdPdbbindPct & \tAfGAcPdbbindPct
+  & \tAfGPoPdbbindPct \\
+none of the above & \tAfOnlyAfPct & \tAfGIdOnlyAfPct & \tAfGAcOnlyAfPct
+  & \tAfGPoOnlyAfPct \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\raggedright Identical: InChIKey or canonical SMILES with stereo; stereo-free: canonical
+SMILES without stereo; InChI layers: InChI cut after the hydrogen or the connection layer.
+\end{table}
+
+The \tAfMissed triplets that \ltv's ChEMBL links miss fall into a few groups. Most are
+deliberate: \tAfMissTargetEighty have a best alignment of 80--90\,\% identity, below our
+threshold, and \tAfMissMoleculeLayers match only on InChI layers that ignore stereo, charge, and
+bond orders, which \ltv does not use. \tAfMissTargetCoverage reach $\geq$\,\thrIdentity
+identity but cover less than \thrCoverage of the shorter sequence, almost all of them
+ligand-binding-domain constructs of ionotropic glutamate receptors (see below). At
+ActivityFinder's identical levels, \tAfMissMoleculeIdentical triplets have no molecule link,
+\tAfMissMoleculeIdenticalOtherLigand of them because ActivityFinder's ligand, assembled from the
+coordinates, is not the CCD component it is named after: peptidic inhibitors built from several
+residues, or covalent adducts. The remaining \tAfMissOther include \tAfMissTargetLow targets
+whose alignment passes ActivityFinder's global realignment but not our BLAST thresholds,
+ligands on our exclusion list (bicarbonate, malonate), ligands that touch no linked chain, and
+compounds or activities that are not on the activity side of our ChEMBL~\chemblVersion build.
+For \tAfMissedPairPct of all missed triplets, \ltv
+still links the PDB entry and ligand at levels 1--4, through another ChEMBL target or through
+PDBbind or BindingDB. Conversely, \ltv's ChEMBL links over X-ray structures contain
+\tLtvNotInAf triplets at levels 1--4 that ActivityFinder lacks, in \tLtvPdbNotInAf PDB entries
+without any ActivityFinder link, \tLtvPdbAfterAf of them released after ActivityFinder's PDB
+mirror.
 
 \subsection{BioChemGraph}
 
 BioChemGraph\cite{BioChemGraph2024} links a PDB chain and CCD ligand to a ChEMBL target and
 molecule when the InChIKeys are identical and SIFTS maps the chain to the target's UniProt
 accession. Its report contains \bcgTriplets triplets (PDB entry, ChEMBL target, ChEMBL
-molecule) in \bcgPdb PDB entries, with \bcgCcd ligands and \bcgTargets targets. Counted in
-BioChemGraph's own identifiers, \ltv recovers \bcgFound triplets (\bcgFoundPct); ActivityFinder
-recovered \afBcgFoundPct of an earlier release. Table~\ref{tab:bcgmiss} assigns each of the
-\bcgMissed missed triplets to the first step that loses it. Most are targets that do not pass
-the sequence rule: ligand-binding-domain constructs and fusions whose single best HSP covers
-less than \thrCoverage of the sequence, and orthologs or isoforms below \thrIdentity identity,
-which SIFTS maps to the same accession. Only \bcgMissMolecule are lost at the molecule level,
-\bcgMissMoleculeImine of them through a known defect in our handling of explicit imine
-hydrogens.
+molecule) in \bcgPdb PDB entries, with \bcgCcd ligands and \bcgTargets targets, of which
+\tBcgInAf are also ActivityFinder triplets. Counted in BioChemGraph's own identifiers, \ltv
+recovers \bcgFound triplets (\bcgFoundPct); ActivityFinder recovered \afBcgFoundPct of an
+earlier release. Table~\ref{tab:bcgmiss} assigns each of the \bcgMissed missed triplets to the
+first step that loses it.
 
 \begin{table}
-\caption{BioChemGraph Triplets Not Recovered, by First Failing Step}
+\caption{BioChemGraph Triplets Not Recovered by \ltv's ChEMBL Links, by First Failing Step}
 \label{tab:bcgmiss}
 \small
 \begin{tabular}{@{}lr@{}}
@@ -585,10 +714,12 @@ reason & triplets \\
 \midrule
 target: identity $\geq$\,\thrIdentity, coverage $<$\,\thrCoverage & \bcgMissCoverage \\
 target: identity 80--90\,\% & \bcgMissIdentityEighty \\
-target: identity $<$\,80\,\% & \bcgMissIdentityLow \\
-molecule not linked & \bcgMissMolecule \\
+target: identity 70--80\,\% & \bcgMissIdentitySeventy \\
+target: no alignment with $\geq$\,70\,\% identity and $\geq$\,50\,\% coverage
+  & \bcgMissNoAlignment \\
 ligand does not touch a linked chain & \bcgMissContact \\
 BIRD or cluster ligand & \bcgMissBird \\
+molecule not linked & \bcgMissMolecule \\
 ligand excluded as unwanted & \bcgMissUnwanted \\
 not a non-polymer instance at RCSB & \bcgMissInstance \\
 \midrule
@@ -597,14 +728,50 @@ total & \bcgMissed \\
 \end{tabular}
 \end{table}
 
-The annotations show what an identical-InChIKey link does not tell. Of the shared triplets,
-\bcgSharedClean (\bcgSharedCleanPct) are clean (level 1--3, $\geq$\,\thrHqIdentity identity, no
-site mutation), but \bcgSharedMutated carry a binding-site mutation in every link although the
-UniProt accession matches --- engineered or natural variants of carbonic anhydrase~2, SARS-CoV-2
-main protease, STING, or EGFR --- and \bcgSharedLowIdentity are below \thrHqIdentity identity.
-\bcgSharedNotIdentical are not \lvl{identical} at our level although the InChIKey matches,
-\bcgSharedChiralFlag of them because ChEMBL records the compound without a chiral flag, that
-is, possibly as a racemate, while the crystal contains one enantiomer.
+\paragraph{Why BioChemGraph finds links that \ltv misses.}
+Almost all misses (\bcgMissTarget) are targets: SIFTS maps the chain to the same UniProt
+accession, but the sequences do not pass our alignment rule. Three kinds of construct
+dominate.
+\begin{itemize}
+  \item \emph{Ligand-binding domains assembled from two segments} (\bcgMissCoverage triplets).
+    The S1S2 constructs of AMPA, kainate, and NMDA receptors join two discontinuous pieces of
+    the extracellular domain by a short linker; BLAST aligns them at up to 100\,\% identity, but
+    its best single HSP covers only 51--58\,\% of the construct. GPCRs crystallized as fusions
+    with T4 lysozyme or BRIL, such as the adenosine A$_{2\mathrm{A}}$ and $\beta_2$-adrenergic
+    receptors, behave alike, with 97--98\,\% identity over 56--59\,\% of the shorter
+    sequence.
+  \item \emph{Constructs with deleted or exchanged segments} (\bcgMissIdentityEighty and
+    \bcgMissIdentitySeventy triplets): kinase domains without their insert (VEGFR2, CSF1R),
+    Bcl-2 and Bcl-x$_\mathrm{L}$ with a replaced loop, the vitamin D receptor ligand-binding
+    domain without its insertion region. The gaps lower the identity of the single alignment to
+    73--88\,\%.
+  \item \emph{Fusions with a large partner} (\bcgMissNoAlignment triplets without a stored
+    alignment): Mcl-1 crystallized as a fusion with maltose-binding protein, whose Mcl-1 part
+    covers less than half of the full-length protein, the shorter of the two sequences.
+\end{itemize}
+These are the cases where an accession-based mapping is the better judge, and \ltv's
+coverage rule, which takes the best single HSP, is too strict; merging HSPs that align
+consecutive parts of the same sequence would recover most of them. The remaining
+\bcgMissNonTarget misses are ligands that touch only unlinked chains (\bcgMissContact, mostly
+cryo-EM structures), multi-component BIRD ligands (\bcgMissBird), ligands on our exclusion list
+(\bcgMissUnwanted: azide, the detergent C8E, cysteine), components that RCSB does not list as
+non-polymer instances (\bcgMissInstance), and \bcgMissMolecule
+molecules. All but one of the latter have the same standard InChIKey on both sides but different
+registration hashes, because RDKit's standardization does not reach InChI's normal form: an
+amidine drawn with $E/Z$ geometry on one side and without on the other cannot tautomerize to
+the same skeleton (cimetidine, \texttt{SD9}), and a delocalized cation is drawn with the charge
+on different atoms (methylene blue, imidazolium bisphosphonates). Over the whole dataset this
+affects \nSameKeyNotLinked of \nSameKeyPairs molecule pairs with identical InChIKeys.
+
+The annotations show what an identical-InChIKey link does not tell. Of the \bcgShared shared
+triplets, \bcgSharedClean (\bcgSharedCleanPct) are clean (level 1--3, $\geq$\,\thrHqIdentity
+identity, no site mutation), but \bcgSharedMutated carry a binding-site mutation in every link
+although the UniProt accession matches --- engineered or natural variants of carbonic
+anhydrase~2, SARS-CoV-2 main protease, STING, or EGFR --- and \bcgSharedLowIdentity are below
+\thrHqIdentity identity. \bcgSharedNotIdentical are not \lvl{identical} at our level although
+the InChIKey matches, \bcgSharedStereoSubset of them \lvl{stereo\_subset}: mostly nucleotides
+and cofactors (ATP, NAD) whose CCD definition assigns a configuration to the phosphate
+phosphorus atoms, which InChI ignores and ChEMBL leaves undefined.
 
 PDBbind and BindingDB rows have no ChEMBL identifiers and cannot add to the triplet count, but
 in source-independent units they close gaps: the share of BioChemGraph's \bcgPairs (PDB entry,
@@ -620,8 +787,10 @@ PDBbind\cite{Wang2004PDBbind,Liu2015PDBbind} curates one binding constant per co
 primary reference of the structure. Integrated as an activity source, it doubles as a test of
 the pipeline: \pbSelfLinked of its \nPdbbindEntries activities (\pbSelfLinkedPct) link to their
 own complex, \pbSelfIdentical of them as identical, at 100\,\% identity and without site
-mutations; the \pbSelfMissed misses are ligand codes that were remediated in the PDB and five
-molecules that do not standardize to the same structure.
+mutations. All \pbSelfMissed misses are ligand codes that the PDB has since remediated, so
+that the code PDBbind names no longer occurs in the entry; every PDBbind ligand that is still
+in its entry is found, because CCD and PDBbind ligand are registered from the same
+definition.
 
 The reverse question --- how much of PDBbind an automatic ChEMBL link finds --- is answered in
 Table~\ref{tab:pdbbind}. ChEMBL reaches \pbChemblSpecificPct of PDBbind's complexes at levels
@@ -652,6 +821,20 @@ PDBbind complexes with a structure entry & \pbComplexes & \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+Like any activity, a PDBbind value also links to other PDB entries with the same ligand and a
+matching protein. \pbOtherActSpecific PDBbind activities (\pbOtherActSpecificPct) link at
+levels 1--4 to \pbOtherPdbSpecific further PDB entries; most reach only a few, and PDBbind's benzamidine complexes with trypsin reach
+the most, \pbOtherMax each.
+Of these \pbOtherLinksSpecific links, \pbOtherCleanPct are clean (levels 1--3,
+$\geq$\,\thrHqIdentity identity, no site mutation, full site coverage) and
+\pbOtherMutationPct carry a binding-site mutation. They reach \pbOtherComplexes complexes
+(PDB entry and ligand), \pbOtherComplexesOwnValue of which have a PDBbind value of their own;
+\pbOtherComplexesNew complexes in \pbOtherComplexesNewPdb PDB entries have neither a value of
+their own nor a ChEMBL or BindingDB link. Such transferred values follow the same rules as ChEMBL's, but they are not what
+PDBbind curated for these complexes: of the \pbOnlyPdbSpecific PDB entries that only PDBbind
+links at levels 1--4, \pbOtherOnlyPdb (\pbOtherOnlyPdbPct) owe their link to the value of
+another complex.
 
 PDBbind is the largest single gain in structures: \pbGainPdbAll PDB entries without any
 previous link (\pbGainPdbAllPct) and \pbGainPdbHq at high quality (\pbGainPdbHqPct). Its
@@ -708,6 +891,32 @@ Table~\ref{tab:overview} puts the resources side by side. Over all methods, \ltv
 \nPdbSpecific PDB entries at specific levels, \nPdbOnlyNew of them only through PDBbind or
 BindingDB. Without PDBbind, which cannot be redistributed, \sPdbCB PDB entries remain, of
 which \hPdbCB at high quality.
+
+Figure~\ref{fig:venn} compares all five resources on the one unit they share, the complex
+(PDB entry and ligand code); a triplet cannot be formed for PDBbind and BindingDB, whose rows
+carry no ChEMBL target. \ltv contains \vnAfInLtvPct of ActivityFinder's \vnAf complexes,
+\vnBcgInLtvPct of BioChemGraph's \vnBcg, \vnBdbInLtvPct of BindingDB's \vnBdb, and
+\vnPbInLtvPct of PDBbind's \vnPb. For the last two the overlap is partly by construction,
+since both are activity sources of \ltv; their own sections above give the comparisons that
+do not depend on it. The PDBbind set holds only the complexes PDBbind curated, whereas \ltv's
+set includes the other complexes to which its PDBbind values link. \vnAllFive complexes are in all five resources, \vnAfOnly only in
+ActivityFinder, and \vnLtvOnly only in \ltv. BindingDB counts as having a complex only when
+the PDB entry appears both in its ligand list and in the PDB list of a target chain; the ligand
+list alone names every entry that contains the ligand, whatever the protein (\vnBdbLigandList
+pairs).
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{figures/venn_five.pdf}
+\caption{Complexes (PDB entry, ligand code) with activity data in five resources: the
+published links of ActivityFinder, BioChemGraph's report of 2026-11-29, BindingDB's
+complexes (PDB entry in both its ligand and target-chain lists), the PDBbind v2020 index, and
+\ltv's entry links at levels 1--4 from all three sources. The PDBbind set holds only the complexes
+PDBbind curated; \ltv's set also holds the other complexes its PDBbind values link to. Region
+shading follows the count
+on a logarithmic scale; grey regions are empty. The union holds \vnUnion complexes.}
+\label{fig:venn}
+\end{figure}
 
 \begin{table}
 \caption{Overview, \ltv at Levels 1--4}
@@ -857,21 +1066,28 @@ annotated rules, and leaves the decision of which links to trust to the user. Re
 BioChemGraph's exact links, PDBbind's complexes, and BindingDB's own structure assignments at
 \bcgFoundPct, \pbSelfLinkedPct, and \bdbSelfLinkedPct shows that the rules recover what
 stricter or curated methods find; the annotations show where those links are weaker than they
-look (\bcgSharedMutated BioChemGraph triplets with a binding-site mutation, \bcgSharedChiralFlag
-with a racemate on the activity side). Over X-ray structures the dataset is \xPdbAllGain larger
-than ActivityFinder's in PDB entries, and a full rebuild takes \tTotal on a desktop computer,
-so it can follow every PDB and ChEMBL release.
+look (\bcgSharedMutated BioChemGraph triplets with a binding-site mutation in every link).
+Of ActivityFinder's published triplets, \ltv contains \tAfGIdFoundSpecificPct of those that
+ActivityFinder matched as identical molecules and links \tAfFoundPairSpecificPct of all PDB
+entry--ligand pairs at levels 1--4; most of the rest are deliberate differences in the
+identity and ligand thresholds. Over X-ray structures the dataset exceeds ActivityFinder's by
+\xPdbAllGain in PDB entries, and a full rebuild takes \tTotal on a desktop computer, so it
+can follow every PDB and ChEMBL release.
 
 The method has limitations. It does not read coordinates, so it cannot see incompletely
 modelled ligands, and contacts are limited to RCSB's precomputed neighbours. Coverage comes
-from the best single HSP, which loses ligand-binding-domain constructs whose alignments split
-into several HSPs (\bcgMissCoverage of the missed BioChemGraph triplets). Peptide ligands
+from the best single HSP, which loses constructs whose alignments split into several HSPs, such
+as segment-joined ligand-binding domains and GPCR fusions (\bcgMissCoverage of the missed BioChemGraph triplets). RDKit's
+standardization does not reach InChI's normal form for a few charge-separated and amidine
+structures (\nSameKeyNotLinked molecule pairs with the same InChIKey are not linked at levels
+1--4). Peptide ligands
 and multi-component (BIRD) ligands are not linked. The sources overlap: BindingDB's patents
 recur in ChEMBL, and many PDBbind values come from papers ChEMBL also curated; both are kept
-and labelled rather than merged. Finally, ChEMBL compounds without a chiral flag are treated
-as racemates, which turns many identical InChIKeys into stereo-subset links. All of these are
-recorded per link, so they can be filtered, and several can be addressed without changing
-the design.
+and labelled rather than merged. Finally, stereochemistry is only as good as the source's
+drawing: ChEMBL compounds drawn with stereocentres but measured as racemates are read as one
+enantiomer unless ChEMBL has curated them as racemates, and stereocentres that a tautomerism
+can invert are compared as drawn. All of these are recorded per link, so they can be
+filtered, and several can be addressed without changing the design.
 
 \section{Data and Software Availability}
 

@@ -125,6 +125,11 @@ docs alongside code):
   overview, comparison with ActivityFinder and BioChemGraph, issues found
 - `docs/comparison-activityfinder-biochemgraph-2026-12-08.md`: the same
   comparison with all three activity sources (source-independent units)
+- `docs/comparison-five-resources-2026-12-10.md`: ActivityFinder's published triplets
+  (reconstructed from its ActivityDB dump) and BioChemGraph's against LinktotheVast,
+  BindingDB and PDBbind on the D19 build, with every BioChemGraph miss explained; the
+  scripts behind the manuscript's numbers are in `paper/analysis/`, and
+  `paper/make_numbers.py` writes `paper/numbers.tex` from their output
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
 - `docs/decisions.md`: accepted/proposed decisions D1–D21 and open questions

@@ -32,19 +32,53 @@ Open:
 2. **D19/D20/D21 status:** all Proposed; the owner decides whether to accept them
    now that the full run is done (D20: once the full numbers are published, the allocation rules
    can't easily change).
-3. **Paper** (`paper/`): bring it to D19 (postponed by the owner on 2026-12-09).
-   Methods: "Standardization and Representations" (registration hash instead of
-   `chembl_structure_pipeline` + InChI; ChEMBL stereo absolute unless
-   `chirality = 0`; drawn-form fallback; stereo tie-break), the molecule-link table
-   (`identical`, `processed_identical`, `stereo_subset`, `stereo_different`), the 1/N
-   sample description, Discussion (chiral flag no longer read as racemic), public IDs
-   for data availability. Results and comparisons: `numbers.tex` comes from the
-   2026-12-08 run, so `compare.py` and `diversity.py`
-   (data/builds/comparison_2026-12-08/) must be rerun on the final build and
-   `make_diversity_numbers.py` regenerated (the full build is final now).
+3. **Paper** (`paper/`): brought to D19/D20/D21 on 2026-12-10, with all numbers regenerated
+   from the final build (`paper/analysis/`, `paper/make_numbers.py`) and the five-resource
+   comparison (`docs/comparison-five-resources-2026-12-10.md`). Open there: the owner's
+   decisions on case 20 (39 same-InChIKey pairs not linked) and on merging HSPs within a
+   sequence pair for constructs (D3; 860 BioChemGraph and 3,157 ActivityFinder triplets).
+   The five-set Venn diagram (`paper/analysis/venn_five.py`) is Figure 2 of the manuscript.
 4. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has
    none); a faster tie-break (only enumerate again when a stereo element lies on a
    tautomeric path) if the 30 % matter.
+5. **PDBbind activities linked to other complexes** (added and done 2026-12-10; queries
+   `pb_other_*` in `paper/analysis/validation.py`, paper section "PDBbind", `pbOther*`
+   macros). Full build, 16,263 PDBbind activities, 16,251 linked at all:
+   - 29,907 links to the own complex (several ligand copies). 7,520 activities also link to
+     other PDB entries (106,901 links, 16,169 entries, any level).
+   - At levels 1–4: 3,973 activities, 39,062 links (19,503 of them best links), 8,039 other
+     PDB entries. By level: 37,679 `identical`, 38 `stereo_subset`, 1,345
+     `stereo_different`; none `processed_identical`, because both sides register the same
+     CCD definition. Plus 67,839 `scaffold` links.
+   - Other entries per activity (levels 1–4): 0 for 12,290 activities, 1 for 1,920, 2–5 for
+     1,357, 6–20 for 500, 21–100 for 179, 126 for 17. The 17 are PDBbind benzamidine (`BEN`)
+     complexes with trypsin (2J9N, 3ATL, 1V2L, 1C5P, 1BTY, …). The entries they reach are
+     mostly bovine trypsin (P00760), but also rat trypsin, thrombin and other serine
+     proteases.
+   - Quality of the 39,062 links: 23,303 (60 %) clean (level 1–3, ≥ 95 % identity, no site
+     mutation, site coverage 1), 11,168 (29 %) with a binding-site mutation, 13,389 at 100 %
+     identity.
+   - The links reach 8,200 complexes (PDB entry, ligand):
+
+     | own PDBbind value | also ChEMBL/BindingDB | complexes | PDB entries |
+     | --- | --- | ---: | ---: |
+     | no | no | 3,111 | 3,059 |
+     | no | yes | 2,393 | 2,366 |
+     | yes | no | 1,331 | 1,331 |
+     | yes | yes | 1,365 | 1,365 |
+
+   - 2,812 PDB entries are linked at levels 1–4 only through the PDBbind value of another
+     complex: 27 % of the 10,439 entries that only PDBbind links at levels 1–4. The paper's
+     PDBbind gain therefore mixes curated and transferred values.
+   - Decided by the owner (2026-12-10): PDBbind values count on other complexes when they
+     match well enough, like any activity. They are part of LinktotheVast, including its set
+     in the five-set Venn diagram (paper Figure 2). Only the PDBbind set there is restricted to
+     PDBbind's own curated complexes.
+6. **BindingDB rows that ChEMBL imported** (added 2026-12-10, Q12): investigate again
+   whether the BindingDB patent rows ChEMBL imported (875,240, 55 % of BindingDB's
+   activities) can be removed easily, so that comparisons count each measurement once.
+   See Q12 in `docs/decisions.md` and `docs/bindingdb-integration-report-2026-12-08.md`
+   (`patent_overlap.sql`) for how they were matched.
 
 ## BindingDB as a third activity source (D18)
 
