@@ -1254,3 +1254,183 @@ WHERE NOT EXISTS (SELECT 1 FROM derived.molecule_links l
                     AND l.activity_molecule_id = am.activity_molecule_id
                     AND l.molecule_link_type_id <= 4);
 ```
+
+## 21. 2VT4: a PDBbind value reaches β1-receptor structures that PDBbind lacks (D17)
+
+A case where PDBbind as an activity source of LinktotheVast gives PDBbind's curated values
+more reach than PDBbind itself has. Found on 2026-12-10 in the full build (`todo.md` item 5;
+paper section "PDBbind").
+
+**2VT4** is the turkey β1-adrenergic receptor (SIFTS: P07700, chains A–D) with cyanopindolol
+(`P32`, four copies). It has **no line in the PDBbind v2020 index**, and neither ChEMBL nor
+BindingDB links to it:
+
+- **Molecule.** ChEMBL and BindingDB have cyanopindolol, but as the racemate (CHEMBL378501,
+  BindingDB monomer 81499, `stereo_subset` to `P32`) or as the other enantiomer
+  (CHEMBL1516015, (R), `stereo_different`). `P32` is (S)-cyanopindolol.
+- **Target.** Their activities are on rat and human β1 and β2 receptors (for example
+  CHEMBL3252, rat β1; CHEMBL210, human β2). None of these passes D3 against the turkey
+  receptor, so no ChEMBL or BindingDB target is linked to 2VT4's chains. Only PDBbind
+  targets are, because they are the crystallized turkey constructs themselves.
+
+**PDBbind 6H7O** (turkey β1 receptor with cyanopindolol, 2018) does have a value:
+
+```
+6h7o  2.80  2018  Kd=0.14nM     // 6h7o.pdf (P32) [Incomplete ligand] [Different ligand in assay: Ligand in binding assay is racemic mixture] ligand is cyanopindolol
+```
+
+The value is stored as Kd = 0.14 nM, pChEMBL 9.85. Linked like any activity, it reaches every
+cyanopindolol copy of 2VT4. All four links are:
+
+- `identical`;
+- 98.3 % identity over 98.4 % of the shorter sequence;
+- site coverage 1, no binding-site mutation;
+- best links.
+
+The same value reaches six PDB entries besides its own, none of them in PDBbind v2020 and
+none linked by another source at levels 1–4:
+
+| PDB entry | `P32` copies | identity | site mutation | best link |
+| --- | ---: | ---: | --- | --- |
+| 6H7O (own complex) | 2 | 100.0 % | no | yes |
+| 2VT4 | 4 | 98.3 % | no | yes |
+| 2YCX | 2 | 98.3 % | no | yes |
+| 2YCY | 2 | 98.3 % | no | yes |
+| 4BVN | 1 | 98.0 % | no | yes |
+| 5F8U | 2 | 98.3 % | no | yes |
+| 8DCS | 1 | 94.9 % | no | yes |
+
+All have full site coverage. Five of the six other entries meet the high-quality criteria.
+8DCS falls just below 95 % identity. It was released after PDBbind v2020, so PDBbind could not
+have contained it.
+
+**What this shows.** PDBbind curates one value for one complex. In LinktotheVast the same
+value becomes available for every structure of the same ligand on a matching protein, with
+the sequence identity and binding-site comparison stated per link. Here that is the only
+measured value these six structures get, because the measured ChEMBL and BindingDB proteins
+are other species. This is the effect counted in the paper: 3,973 PDBbind activities reach
+8,039 other PDB entries at levels 1–4, and 2,812 PDB entries owe their only link at these
+levels to the value of another complex.
+
+**Caveat: PDBbind's own notes are kept but not used.**
+
+- PDBbind says the Kd was measured on racemic cyanopindolol ("Different ligand in assay").
+- The note is stored (`pdbbind_staging.affinities.note`, copied to the activity's
+  `activity_comment`), but linking ignores it.
+- LinktotheVast registers PDBbind's ligand from the CCD (`P32`, the (S) enantiomer), so the
+  links show as `identical`.
+- A ChEMBL compound curated as a racemate would link as `stereo_subset`.
+- Using the notes ("racemic mixture" → register as a racemate; "Incomplete ligand",
+  "Different protein in assay" → flags) is `todo.md` item 7.
+
+**Look it up** (in `linker`):
+
+```sql
+SELECT d.pdb_id, d.pdbbind_pdb_id, d.ligand_auth_asym_id, d.molecule_link_type_id,
+       d.identity, d.site_coverage, d.has_site_mutation, d.is_best_link,
+       x.standard_type, x.standard_value, x.standard_units, x.pchembl_value
+FROM derived.entry_link_details d
+JOIN core.activity_entry_details x USING (activity_entry_id)
+WHERE d.activity_source = 'pdbbind' AND d.pdbbind_pdb_id = '6H7O'
+  AND d.molecule_link_type_id <= 4
+ORDER BY d.pdb_id, d.ligand_auth_asym_id;
+```
+
+## 22. 9RX1: a clean chain match to the fusion partner, caught by the binding site (D4)
+
+A case where the chain sequences match very well and no mutation is reported, yet the
+link is wrong. Comparing the sequences alone cannot tell; comparing the ligand's binding
+site per copy can. Found on 2026-12-10 in the explorer's new "PDB structures" tab of the
+molecule page (cyanopindolol, `P32`).
+
+**9RX1** (cryo-EM, 4.2 Å, released 2026-07-22) is the turkey β1-adrenergic receptor with
+E. coli AmpC β-lactamase inserted into its third intracellular loop: one chain A of
+654 residues. SIFTS maps it in three segments:
+
+| chain residues | UniProt | protein |
+| --- | --- | --- |
+| 3–208 | P07700 33–238 | β1 receptor, TM1 to TM5 |
+| 209–560 | P00811 25–376 | AmpC β-lactamase |
+| 561–645 | P07700 284–368 | β1 receptor, TM6 and TM7 |
+
+One copy of `P32` ((S)-cyanopindolol) sits in the receptor's orthosteric pocket and
+touches 11 residues of chain A (RCSB's neighbours): W117, T118, D121, V122, A208, S211,
+F306, F307, N310, F325 and N329 (chain positions 87, 88, 91, 92, 178, 181, 583, 584,
+587, 602, 606). All 11 are in the β1 segments.
+
+**What links.** All 101 entry links of 9RX1 go to **AmpC β-lactamase** (`CHEMBL2026`):
+
+- the target match is excellent: BLAST aligns the AmpC sequence (377 residues) to chain
+  residues 186–561 at **95.2 % identity over 99.7 %** of the shorter sequence, in one HSP;
+- no binding-site mutation;
+- best links (rank 1, the only target);
+- the molecules are 100 indoles from PubChem's AmpC qHTS (`CHEMBL1614530`, potency) and one
+  Ki (`CHEMBL649554`). All are `scaffold` links via the indole ring of cyanopindolol.
+
+The binding-site comparison shows the problem:
+
+- `n_site_residues` 11, `n_site_unaligned` 11, **`site_coverage` 0**;
+- none of the residues the ligand touches lies in the part of the chain that matches AmpC.
+
+Judged by the chain alignment alone, nothing marks this match as wrong. Identity and
+coverage are near perfect, and there is no substituted site residue to report, because the
+site residues are not in the alignment at all. A method that links proteins by sequence
+identity of the chain, as ActivityFinder does, has nothing that tells this match from a
+real one. (9RX1 itself is not in ActivityFinder's data: it is cryo-EM and was released
+after ActivityFinder's dump of 2025-04-25.) LinktotheVast compares the binding site of each
+ligand copy against the measured sequence (D4), so the link carries `site_coverage` 0. The
+high-quality criteria (`site_coverage = 1`) and the explorer show it as a site outside the
+matched protein. Here the molecule link is `scaffold`, which the level 1–4 counts leave out
+anyway; the site check would flag an `identical` link on this protein the same way.
+
+**What does not link: the real target.** PDBbind's value for 6H7O (turkey β1 receptor with
+`P32`, Kd 0.14 nM, case 21) reaches 2VT4, 8DCS and four other entries, but not 9RX1:
+
+- The 307-residue 6H7O construct aligns to 9RX1's chain in **two HSPs**, either side of the
+  AmpC insertion:
+  - chain 14–211 ↔ 6–203, 97.5 %;
+  - chain 559–645 ↔ 216–302, 95.4 %.
+- D3 takes identity and coverage from the best single HSP: 64.5 % coverage, below 70 %, so
+  the target is not linked.
+- Both HSPs together would cover 92.8 % at 96.8 % identity (276 of 285 aligned residues).
+  All 11 site residues lie in them and are identical in the alignment.
+- 8DCS is also a fusion (T4 lysozyme + β1 receptor, SIFTS P00720 + P07700), but with the
+  lysozyme at the N-terminus. The receptor aligns in one HSP there and the value links
+  (94.9 %, 96.4 % coverage).
+
+This is the GPCR-fusion group of the comparison report
+(`docs/comparison-five-resources-2026-12-10.md` §4.2) and the open decision on merging HSPs
+(D3/D15, `todo.md` item 3, case 10).
+
+**Open points (owner's decision, nothing changed):**
+
+- `site_coverage` 0 is recorded, but the link is still a best link and has no flag of its
+  own. A ligand that touches no residue of the matched protein could be excluded from best
+  links, or flagged (for example "site outside the matched protein").
+- Merging HSPs within one chain pair would link the β1 values to 9RX1 at full site
+  coverage. Together with the first point, the AmpC links would then lose the best-link rank
+  to the receptor's (best-link ranking puts `site_coverage` first).
+
+**Look it up** (in `linker`):
+
+```sql
+-- The links of 9RX1 and their binding-site comparison
+SELECT d.activity_target_id, d.molecule_link_type_id, count(*) AS links, d.identity,
+       d.shorter_coverage, d.n_site_residues, d.n_site_unaligned, d.site_coverage,
+       d.has_site_mutation, bool_and(d.is_best_link) AS best
+FROM derived.entry_link_details d
+WHERE d.pdb_id = '9RX1'
+GROUP BY 1, 2, 4, 5, 6, 7, 8, 9;
+
+-- The β1 construct of 6H7O against 9RX1's chain: two HSPs, around the insertion
+SELECT a.hsp_index, a.identity, a.alignment_length, a.structure_start, a.structure_end,
+       a.activity_start, a.activity_end, m.shorter_coverage, m.is_linked
+FROM core.structure_chains c
+JOIN derived.sequence_alignments a USING (structure_sequence_id)
+JOIN derived.sequence_matches m USING (structure_sequence_id, activity_sequence_id)
+WHERE c.pdb_id = '9RX1'
+  AND a.activity_sequence_id = (SELECT DISTINCT activity_sequence_id
+                                FROM derived.entry_link_details
+                                WHERE pdbbind_pdb_id = '6H7O' AND pdb_id = '6H7O')
+ORDER BY a.hsp_index;
+```

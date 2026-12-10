@@ -37,6 +37,13 @@ Open:
    comparison (`docs/comparison-five-resources-2026-12-10.md`). Open there: the owner's
    decisions on case 20 (39 same-InChIKey pairs not linked) and on merging HSPs within a
    sequence pair for constructs (D3; 860 BioChemGraph and 3,157 ActivityFinder triplets).
+   Example for the merging question: 9RX1 (`docs/cases.md` case 22), turkey β1 receptor with
+   AmpC β-lactamase inserted into ICL3. The 6H7O β1 construct (PDBbind Kd of `P32`) aligns
+   in two HSPs around the insertion. The best HSP covers 64.5 %, so the target is not linked.
+   Merged, the two HSPs would cover 92.8 % at 96.8 %, with all 11 site residues identical.
+   Instead 9RX1's only links are 101 `scaffold` links to AmpC (95.2 %, 99.7 % coverage) with
+   `site_coverage` 0. They are best links without a flag. Related decision: exclude or flag
+   links whose site lies outside the matched protein.
    The five-set Venn diagram (`paper/analysis/venn_five.py`) is Figure 2 of the manuscript.
 4. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has
    none); a faster tie-break (only enumerate again when a stereo element lies on a
@@ -79,6 +86,33 @@ Open:
    activities) can be removed easily, so that comparisons count each measurement once.
    See Q12 in `docs/decisions.md` and `docs/bindingdb-integration-report-2026-12-08.md`
    (`patent_overlap.sql`) for how they were matched.
+7. **Use PDBbind's index notes** (added 2026-12-10, from `docs/cases.md` case 21). The
+   bracketed notes of the PDBbind v2020 index are parsed and kept
+   (`pdbbind_staging.affinities.note`, the activity's `activity_comment`), but linking ignores
+   them.
+
+   Counts over all 19,037 index lines:
+
+   | note | lines | what it could change |
+   | --- | ---: | --- |
+   | Nonstandard assay | 545 | flag; maybe leave out of the high-quality subset |
+   | Different protein in assay | 300 | the measured protein is not the crystallized one; flag, or take the target from the note instead of the entry's sequences |
+   | Covalent complex | 197 | compare with the `is_covalent` flag of the structure side |
+   | Incomplete ligand | 156 | flag (ligand not fully modelled in the crystal) |
+   | Different ligand in assay | 134 | 54 of them say "racemic mixture": register the ligand as a racemate (AND group), so links become `stereo_subset` as for ChEMBL racemates; the others name another compound |
+   | Uncommon element | 96 | probably nothing |
+   | Multiple sites | 55 | flag |
+
+   - A few notes are free text: crystal mutants such as E402Q, or a ligand that is a peptide
+     or an adduct.
+   - Example: 6H7O, racemic cyanopindolol, whose value reaches 2VT4 and five more β1-receptor
+     entries as `identical` (case 21).
+   - First step: classify the notes in `ingestion/sources/pdbbind/index.py` (pure, testable)
+     into flags.
+   - Then decide per flag between:
+     - linking (racemate, different protein);
+     - the high-quality subset;
+     - an annotation only.
 
 ## BindingDB as a third activity source (D18)
 

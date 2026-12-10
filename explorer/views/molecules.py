@@ -11,7 +11,9 @@ from rdkit import Chem
 from common import (
     detect_molecule,
     has_column,
+    metric,
     molecule_index,
+    pdbbind_hidden_note,
     public_id_sql,
     public_number,
     query,
@@ -308,6 +310,59 @@ SELECT part_index, {vastmol}, smiles, scaffold_smiles, inchikey, n_heavy_atoms, 
 FROM core.{side}_molecule_parts WHERE {side}_molecule_id = :id ORDER BY part_index
 """
 
+# Every PDB entry with a ligand copy of the given structure molecules (by their CCD codes):
+# the entry's metadata, the protein chains the copies touch (RCSB's neighbours, ≤ ~5 Å) with
+# their names, organisms and UniProt accessions (SIFTS), and what the entry links to.
+PDB_SQL = """
+WITH codes AS (
+  SELECT comp_id, structure_molecule_id FROM core.structure_molecule_sources
+  WHERE structure_molecule_id = ANY(:ids)),
+inst AS (
+  SELECT l.entry_id AS pdb_id, c.structure_molecule_id,
+    string_agg(DISTINCT trim(l.comp_id), ', ') AS ligand, count(*) AS copies,
+    bool_or(l.is_subject_of_investigation) AS of_interest,
+    bool_or(l.is_covalent_to_polymer) AS covalent, array_agg(l.asym_id) AS asyms
+  FROM codes c JOIN pdb_staging.ligand_instances l ON l.comp_id = c.comp_id
+  GROUP BY 1, 2)
+SELECT i.pdb_id, i.ligand, i.structure_molecule_id, en.experimental_method AS method,
+  en.resolution, left(en.initial_release_date::text, 10) AS released, i.copies,
+  i.of_interest, i.covalent, ch.chains, ch.proteins, ch.organisms, ch.uniprot, {vasttar},
+  coalesce(lk.linked_activities, 0) AS linked_activities,
+  coalesce(lk.best_links, 0) AS best_links, lk.sources
+FROM inst i
+LEFT JOIN pdb_staging.entries en ON en.entry_id = i.pdb_id
+LEFT JOIN core.structure_entries e
+  ON e.pdb_id = i.pdb_id AND e.structure_molecule_id = i.structure_molecule_id
+LEFT JOIN core.structure_targets t ON t.structure_target_id = e.structure_target_id
+LEFT JOIN LATERAL (
+  SELECT string_agg(DISTINCT cc.target_auth_asym_id, ',') AS chains,
+    string_agg(DISTINCT sr.description, '; ') AS proteins,
+    string_agg(DISTINCT pc.organisms, '; ') AS organisms,
+    string_agg(DISTINCT su.accession, ' ') AS uniprot
+  FROM pdb_staging.ligand_chain_contacts cc
+  LEFT JOIN pdb_staging.seqres sr
+    ON sr.entry_id = cc.entry_id AND sr.auth_asym_id = cc.target_auth_asym_id
+  LEFT JOIN pdb_staging.polymer_chains pc
+    ON pc.entry_id = cc.entry_id AND pc.asym_id = cc.target_asym_id
+  LEFT JOIN pdb_staging.sifts_chain_uniprot su
+    ON su.entry_id = cc.entry_id AND su.auth_asym_id = cc.target_auth_asym_id
+  WHERE cc.entry_id = i.pdb_id AND cc.ligand_asym_id = ANY(i.asyms)
+    AND cc.target_kind = 'polymer') ch ON true
+LEFT JOIN LATERAL (
+  SELECT count(DISTINCT d.activity_entry_id) AS linked_activities,
+    count(*) FILTER (WHERE d.is_best_link) AS best_links,
+    string_agg(DISTINCT d.activity_source, ', ') AS sources
+  FROM derived.entry_link_details d
+  WHERE d.structure_entry_id = e.structure_entry_id) lk ON true
+ORDER BY en.initial_release_date DESC NULLS LAST, i.pdb_id
+"""
+STEREO_SQL = """
+SELECT DISTINCT l.structure_molecule_id FROM derived.molecule_links l
+JOIN derived.molecule_link_types lt USING (molecule_link_type_id)
+WHERE l.activity_molecule_id = ANY(:a) AND lt.name IN ('stereo_subset', 'stereo_different')
+LIMIT 200
+"""
+
 
 def vastmol(table: str, alias: str = "m") -> str:
     return public_id_sql(db, alias, table, "public_molecule_id", "vastmol")
@@ -322,8 +377,13 @@ stru.insert(
     1, "match", stru.structure_molecule_id.map(lambda i: "hit" if i in str_ids else "same part")
 )
 
-tab_a, tab_s, tab_l = st.tabs(
-    [f"Activity molecules ({len(act)})", f"Structure molecules ({len(stru)})", "Molecule links"]
+tab_a, tab_s, tab_p, tab_l = st.tabs(
+    [
+        f"Activity molecules ({len(act)})",
+        f"Structure molecules ({len(stru)})",
+        "PDB structures",
+        "Molecule links",
+    ]
 )
 
 with tab_a:
@@ -378,6 +438,101 @@ with tab_s:
             )
             st.markdown(f"**Parts of structure molecule {row.structure_molecule_id}**")
             show_table(parts, key="str_parts")
+
+with tab_p:
+    st.caption(
+        "PDB entries with a copy of the hit or of a structure molecule that shares a linkable "
+        "part with it (Structure molecules tab). Chains are the protein chains the copies touch "
+        "(RCSB's neighbours, ≤ ~5 Å), with their UniProt accessions from SIFTS. Linked "
+        "activities and best links count the entry links of all link types. Select a row to "
+        "open the entry."
+    )
+    stereo = st.checkbox(
+        "Also structures of stereoisomers (structure molecules linked to the activity "
+        "molecules as stereo_subset or stereo_different)",
+        key="mol_pdb_stereo",
+    )
+    stereo_ids = (
+        [
+            i
+            for i in ids(query(db, STEREO_SQL, {"a": all_act}), "structure_molecule_id")
+            if i not in all_str
+        ]
+        if stereo and all_act
+        else []
+    )
+    pdb_ids = all_str + stereo_ids
+    entries = (
+        query(
+            db,
+            PDB_SQL.format(
+                vasttar=public_id_sql(db, "t", "structure_targets", "public_target_id", "vasttar")
+            ),
+            {"ids": pdb_ids},
+        )
+        if pdb_ids
+        else pd.DataFrame()
+    )
+    if entries.empty:
+        hint = "" if stereo or not all_act else " Tick the box above to include stereoisomers."
+        st.info(
+            "No PDB entry contains the hit or a structure molecule sharing a part with it." + hint
+        )
+    else:
+        role = {i: "hit" for i in str_ids} | {i: "stereoisomer" for i in stereo_ids}
+        entries.insert(
+            2,
+            "match",
+            entries.structure_molecule_id.map(lambda i: role.get(i, "same part")),
+        )
+        c = st.columns(5)
+        metric(c[0], "PDB entries", entries.pdb_id.nunique())
+        metric(c[1], "Ligand codes", len(set(", ".join(entries.ligand).split(", "))))
+        metric(
+            c[2],
+            "UniProt accessions",
+            len({a for u in entries.uniprot.dropna() for a in u.split()}),
+        )
+        metric(
+            c[3],
+            "Entries with linked activities",
+            entries.loc[entries.linked_activities > 0, "pdb_id"].nunique(),
+            help="Entries whose copies of the molecule are linked to at least one activity.",
+        )
+        best = entries.resolution.min()
+        c[4].metric("Best resolution", f"{best:.2f} Å" if pd.notna(best) else "–")
+        pdbbind_hidden_note("Links to PDBbind measurements")
+
+        proteins = (
+            entries.assign(uniprot=entries.uniprot.fillna("(no UniProt)"))
+            .groupby(["uniprot", "proteins", "organisms"], dropna=False)
+            .agg(
+                pdb_entries=("pdb_id", "nunique"),
+                with_links=("linked_activities", lambda s: int((s > 0).sum())),
+                best_resolution=("resolution", "min"),
+                latest=("released", "max"),
+            )
+            .reset_index()
+            .sort_values("pdb_entries", ascending=False)
+        )
+        with st.expander(f"Proteins it is bound to ({len(proteins)})"):
+            show_table(proteins, draw=False, key="mol_pdb_proteins")
+
+        event = show_table(
+            entries.drop(columns="structure_molecule_id"),
+            draw=False,
+            key="mol_pdb_table",
+            select=True,
+            column_config={
+                "resolution": st.column_config.NumberColumn("resolution (Å)", format="%.2f")
+            },
+        )
+        row = selected_row(event, entries)
+        if row is not None and st.button(
+            f"Open {row.pdb_id} on the PDB entry page", icon=":material/view_in_ar:"
+        ):
+            st.session_state["pdb_code"] = row.pdb_id
+            st.switch_page("views/pdb_entry.py")
 
 with tab_l:
     where = "l.activity_molecule_id = ANY(:a) OR l.structure_molecule_id = ANY(:s)"
