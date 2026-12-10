@@ -19,7 +19,7 @@ Every session is opened with `default_transaction_read_only=on` and a
 
 | Page | What it shows |
 |---|---|
-| **Dashboard** | Build info, counts of entries, molecules, targets, and sequences per side and source, molecule/target/entry links by type, target types, histograms (molecular weight on a ~20 000-entry sample, heavy atoms, pChEMBL, sequence length, target-link identity and coverage, PDB resolution). Results are cached for 6 hours (*Clear cache* in the sidebar). The first load of the full database takes about 30 s. |
+| **Dashboard** | Build info, counts of entries, molecules, targets, and sequences per side and source, molecule/target/entry links by type, target types, histograms (molecular weight on a ~20 000-entry structure sample and a ~10 000-entry sample per activity source, heavy atoms, pChEMBL, sequence length, target-link identity and coverage, PDB resolution). Results are cached for 6 hours (*Clear cache* in the sidebar). The first load of the full database takes about 30 s. |
 | **Molecules** | Search by ChEMBL ID, public molecule ID (`VASTMOL…`, D20: the molecule and every molecule with it as a part), ChEMBL name or synonym, InChIKey, CCD code, BindingDB monomer ID (`BDBM…`), SMILES, or core key. For a ChEMBL ID, it shows the parent and salt forms from the ChEMBL hierarchy, the standardized core molecules, the same compound from the other sources (shared linkable part), the PDB ligands, and the molecule links. Select a row to see its parts. |
 | **Molecule links** | `derived.molecule_links` filtered by link type, activity source, subset direction (`stereo_subset`: structure ⊂ activity, activity ⊂ structure, equal sets), same InChI, tautomeric stereo only (`stereo_different`, from migration 0016), ligand (CCD) and activity molecule; key order or a random sample. Each row draws both whole molecules as registered (mixtures, salts and isotopes as recorded) and, where they differ from them, the compared parts. A summary per type and source counts directions and flags. Select a row to see both whole molecules and the compared parts drawn (a part also when it is the only one but differs, e.g. by isotopes), with the differences highlighted (toggle *Highlight differences*; `differences.py`: atoms and bonds outside the largest common substructure, and common atoms or bonds whose isotope, charge, hydrogen count, R/S or E/Z label, or stereo group differs; whole molecule against whole molecule, part against part) (CIP and enhanced-stereo labels), every string representation side by side with equality marked (CXSMILES, InChI, InChIKey of molecule and part, stereo-free SMILES, scaffold, stereoisomer count), the stereoisomer sets with the shared ones, the subset direction in words, and all parts of both molecules. Link type names come from the database, so databases before and after the rename (`parent`/`set_subset` → `processed_identical`/`stereo_subset`) both work. |
 | **Targets** | Activity targets by ChEMBL target ID, public target ID (`VASTTAR…`, D20: one per protein sequence set), UniProt accession (D21: also one that another source or SIFTS annotates to the same sequences), or name: sequences, UniProt accessions by source, linked structure targets with example PDB IDs, entry-link counts. A PDB ID shows the entry's chains, ligand × target entries, and linked activity targets. |
@@ -39,7 +39,31 @@ names; several mutations joined by `+`; D16). The names are ChEMBL's preferred
 names, without the build's `_variant<n>` suffix.
 
 Columns whose name contains `smiles` or `molfile` (or, failing those, `inchi`)
-are drawn with RDKit, for at most 500 rows per table.
+are drawn with RDKit, for at most 500 rows per table. A table cell's own preview
+stays small, so such tables have an *Enlarge a molecule* button: a dialog draws
+the chosen row's molecule across its width, and the drawing's full-screen button
+fills the screen (drawings are SVGs with four times their shown size as natural
+size, `common.ZOOM`, because Streamlit's full-screen view stops there).
+
+Where activity sources are compared in one histogram (activity molecular weight,
+pChEMBL values), each source is a step line of its own distribution (% of the
+source's entries, counts in the legend and tooltip): as stacked counts, PDBbind's
+16,000 entries are about 0.3 % of ChEMBL's and don't show. The pChEMBL chart can
+switch back to stacked counts.
+
+**Search suggestions** ([`suggest.py`](suggest.py)). The search fields for molecules
+(Molecules, Compare molecules, the ligand and molecule filters of Molecule links and
+Entry links) and for targets (Targets, Compare targets, Entry links) suggest names
+while one types: ChEMBL preferred names and synonyms, the CCD names of the build's
+PDB ligands, ChEMBL and BindingDB target names, UniProt genes and protein names
+(`uniprot_staging`). A suggestion (↑↓ and Enter, or a click) searches the identifier
+it stands for (and sets the search mode); Enter on its own searches the typed text
+at once, so IDs (VASTMOL…), InChIKeys and SMILES are searched as typed, also when
+pasted. The field is a small Streamlit component without a build step
+([`search_box.js`](search_box.js), [`search_box.css`](search_box.css)). The names
+are read once per database and tier (about 180,000 for molecules and 65,000 for
+targets on the full data, 2 s) and searched in memory (about 20 ms; exact first
+word, then prefix, then word start, then substring).
 
 All colours come from viridis (`common.VIRIDIS`). Each entity has a fixed
 position on it (ChEMBL, BindingDB, PDBbind; activity and structure side).

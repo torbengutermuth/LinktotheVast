@@ -15,6 +15,7 @@ from rdkit.Geometry import Point2D
 
 from common import (
     detect_molecule,
+    molecule_index,
     parse_molecule,
     query,
     show_table,
@@ -22,6 +23,7 @@ from common import (
     svg_uri,
     viridis,
 )
+from suggest import search_box
 
 db, chembl = sidebar()
 st.title("Compare molecules")
@@ -128,7 +130,14 @@ def candidates(term: str) -> pd.DataFrame:
 
 
 def pick(col, key: str, default: str) -> pd.Series | None:
-    term = col.text_input(f"Molecule {key}", value=default, key=f"cmpmol_{key}").strip()
+    with col:
+        term, _ = search_box(
+            f"cmpmol_{key}",
+            f"Molecule {key}",
+            lambda: molecule_index(db, chembl),
+            default=default,
+            placeholder="a name, ChEMBL ID, CCD code, SMILES …",
+        )
     if not term:
         return None
     df = candidates(term).reset_index(drop=True)
@@ -255,7 +264,7 @@ for col, row, mol, match, stereo in (
     with col:
         key = "" if pd.isna(row.molecule_id) else int(row.molecule_id)
         st.markdown(f"**{row.ids or ''}** · {row.side} {key}")
-        st.image(svg_uri(draw(mol, match, stereo)))
+        st.image(svg_uri(draw(mol, match, stereo)), width=520)
         st.code(row.smiles, language=None, wrap_lines=True)
 
 n_core = core.GetNumAtoms() if core is not None else 0

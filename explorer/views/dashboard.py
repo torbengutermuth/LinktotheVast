@@ -23,7 +23,7 @@ from common import (
 )
 
 db, _ = sidebar()
-st.title("LinktotheVast dataset")
+st.title("LinktotheVast")
 
 # --------------------------------------------------------------------------- build info
 info = query(db, "SELECT side, key, value FROM core.build_info")
@@ -210,7 +210,7 @@ with right:
     )
     histogram(
         ident,
-        "best sequence identity (%), last bin 99–100 includes 100",
+        ["best sequence identity (%)", "last bin 99–100 includes 100"],
         1,
         title="Target links: identity",
     )
@@ -221,7 +221,7 @@ with right:
     )
     histogram(
         cov,
-        "coverage of the shorter sequence (%), last bin 98–100 includes 100",
+        ["coverage of the shorter sequence (%)", "last bin 98–100 includes 100"],
         2,
         title="Target links: coverage",
     )
@@ -274,26 +274,31 @@ st.subheader("Molecules")
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Computing molecular weights on a sample …")
-def mw_sample(role: str, db: str, side: str, n_entries: int, target: int = 20_000) -> pd.DataFrame:
-    """Molecular weight of the largest linkable part, for every k-th entry (about ``target``).
+def mw_sample(
+    role: str, db: str, side: str, n_entries: int, source: str, target: int = 10_000
+) -> pd.DataFrame:
+    """Molecular weight of the largest linkable part, for every k-th entry of one source
+    (about ``target`` entries; all of a smaller source).
 
-    ``role`` (the tier) only keys the cache (query() reads it from the session): a public
-    session must not get the licensed sample. Every k-th key instead of TABLESAMPLE, because public
-    sessions read views, which can't be sampled."""
+    One sample per source, so that PDBbind (16,000 entries) isn't lost among ChEMBL's 11
+    million. ``role`` (the tier) only keys the cache (query() reads it from the session): a
+    public session must not get the licensed sample. Every k-th key instead of TABLESAMPLE,
+    because public sessions read views, which can't be sampled."""
     k = max(1, n_entries // target)
     if side == "activity":
         sql = f"""
         SELECT e.source, (SELECT p.smiles FROM core.activity_molecule_parts p
                           WHERE p.activity_molecule_id = e.activity_molecule_id AND p.is_linkable
                           ORDER BY p.n_heavy_atoms DESC LIMIT 1) AS smiles
-        FROM core.activity_entries e WHERE e.activity_entry_id % {k} = 0"""
+        FROM core.activity_entries e
+        WHERE e.source = :source AND e.activity_entry_id % {k} = 0"""
     else:
         sql = f"""
         SELECT 'pdb' AS source, (SELECT p.smiles FROM core.structure_molecule_parts p
                           WHERE p.structure_molecule_id = e.structure_molecule_id AND p.is_linkable
                           ORDER BY p.n_heavy_atoms DESC LIMIT 1) AS smiles
         FROM core.structure_entries e WHERE e.structure_entry_id % {k} = 0"""
-    df = query(db, sql).dropna()
+    df = query(db, sql, {"source": source}).dropna()
     weights = {}
     for smi in df.smiles.unique():
         mol = Chem.MolFromSmiles(smi)
@@ -304,9 +309,12 @@ def mw_sample(role: str, db: str, side: str, n_entries: int, target: int = 20_00
     return df.groupby(["source", "bin"], as_index=False).size().rename(columns={"size": "n"})
 
 
+entries_per_source = query(
+    db, "SELECT source, count(*) AS n FROM core.activity_entries GROUP BY 1 ORDER BY 1"
+)
 left, mid, right = st.columns(3, gap="large")
 with left:
-    mw_s = mw_sample(tier(), db, "structure", int(counts.structure_entries))
+    mw_s = mw_sample(tier(), db, "structure", int(counts.structure_entries), "pdb", 20_000)
     histogram(
         mw_s,
         "molecular weight (Da), ≥ 1500 in the last bin",
@@ -315,14 +323,24 @@ with left:
         title=f"Structure entries: MW (sample of {fmt(mw_s.n.sum())})",
     )
 with mid:
-    mw_a = mw_sample(tier(), db, "activity", int(counts.activity_entries))
+    mw_a = pd.concat(
+        [
+            mw_sample(tier(), db, "activity", int(r.n), r.source)
+            for r in entries_per_source.itertuples()
+        ]
+    )
     histogram(
         mw_a,
         "molecular weight (Da), ≥ 1500 in the last bin",
         25,
         color="source",
         colors=source_colors(),
-        title=f"Activity entries: MW (sample of {fmt(mw_a.n.sum())})",
+        title="Activity entries: MW (sample per source)",
+        share=True,
+    )
+    st.caption(
+        "About 10,000 entries per source (all of a smaller one; sample size in the legend), "
+        "each source as a share of its own sample."
     )
 with right:
     heavy = query(
@@ -340,7 +358,7 @@ with right:
     side = st.radio("Side", ["activity", "structure"], horizontal=True, key="heavy_side")
     histogram(
         heavy[heavy.side == side],
-        "heavy atoms of the largest linkable part (≥ 100 in the last bin)",
+        ["heavy atoms of the largest linkable part", "≥ 100 in the last bin"],
         1,
         bar_color=side_colors()[side],
         title="Unique molecules: heavy atoms",
@@ -380,6 +398,17 @@ with left:
         """,
     )
     pchembl["bin"] = pchembl["bin"].astype(float)
+    as_share = (
+        st.radio(
+            "Show",
+            ["share per source", "counts (stacked)"],
+            horizontal=True,
+            key="pchembl_share",
+            help="Stacked counts are dominated by ChEMBL; PDBbind's 16,000 values are "
+            "about 0.3 % of them and don't show as bars.",
+        )
+        == "share per source"
+    )
     histogram(
         pchembl,
         "pChEMBL value (clipped to 2–12)",
@@ -387,6 +416,7 @@ with left:
         color="source",
         colors=source_colors(),
         title=f"pChEMBL values ({fmt(pchembl.n.sum())} entries with one)",
+        share=as_share,
     )
 with right:
     stypes = query(

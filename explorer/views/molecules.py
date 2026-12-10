@@ -11,6 +11,7 @@ from rdkit import Chem
 from common import (
     detect_molecule,
     has_column,
+    molecule_index,
     public_id_sql,
     public_number,
     query,
@@ -19,6 +20,7 @@ from common import (
     show_table,
     sidebar,
 )
+from suggest import search_box
 
 db, chembl = sidebar()
 st.title("Molecules")
@@ -37,12 +39,15 @@ MODES = [
 ]
 
 c1, c2 = st.columns([3, 1])
-term = c1.text_input(
-    "Search",
-    key="mol_q",
-    placeholder="CHEMBL941, imatinib, STI, VASTMOL12, KTUFNOKKBVMGRW-UHFFFAOYSA-N, BDBM13530, "
-    "a SMILES …",
-).strip()
+with c1:
+    term, hint = search_box(
+        "mol_q",
+        "Search",
+        lambda: molecule_index(db, chembl),
+        placeholder="imatinib, CHEMBL941, STI, VASTMOL12, an InChIKey, BDBM13530, a SMILES …",
+        help="Type a name to get suggestions (ChEMBL names and synonyms, PDB ligands); "
+        "IDs, InChIKeys and SMILES are searched as typed (first entry, or Enter).",
+    )
 mode = c2.selectbox("Search by", MODES, key="mol_mode")
 
 
@@ -54,7 +59,8 @@ if not term:
     )
     st.stop()
 
-mode = detect_molecule(term) if mode == "Auto" else mode
+if mode == "Auto":
+    mode = hint or detect_molecule(term)
 st.caption(f"Searching by **{mode}**")
 
 ids = lambda df, col: [int(x) for x in df[col].dropna().unique()]  # noqa: E731

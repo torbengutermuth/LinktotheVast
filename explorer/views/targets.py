@@ -15,19 +15,25 @@ from common import (
     selected_row,
     show_table,
     sidebar,
+    target_index,
     target_label,
     target_sequence_sql,
 )
+from suggest import search_box
 
 db, _ = sidebar()
 st.title("Targets")
 
 c1, c2 = st.columns([3, 1])
-term = c1.text_input(
-    "Search",
-    key="tgt_q",
-    placeholder="CHEMBL203, P00533, kinase, 3QRJ, VASTTAR12 …",
-).strip()
+with c1:
+    term, hint = search_box(
+        "tgt_q",
+        "Search",
+        lambda: target_index(db),
+        placeholder="ABL1, kinase, CHEMBL203, P00533, 3QRJ, VASTTAR12 …",
+        help="Type a name or gene to get suggestions (ChEMBL and BindingDB targets, UniProt "
+        "genes and proteins); IDs are searched as typed (first entry, or Enter).",
+    )
 mode = c2.selectbox(
     "Search by",
     [
@@ -65,7 +71,8 @@ if not term:
         "preferred name, organism), or a PDB entry by its ID."
     )
     st.stop()
-mode = detect(term) if mode == "Auto" else mode
+if mode == "Auto":
+    mode = hint or detect(term)
 st.caption(f"Searching by **{mode}**")
 
 

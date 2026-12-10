@@ -10,7 +10,8 @@ import pandas as pd
 import streamlit as st
 from Bio.Align import PairwiseAligner, substitution_matrices
 
-from common import MAIN, palette_color, query, show_table, sidebar, viridis
+from common import MAIN, palette_color, query, show_table, sidebar, target_index, viridis
+from suggest import search_box
 
 db, _ = sidebar()
 st.title("Compare targets")
@@ -64,7 +65,14 @@ def candidates(term: str) -> pd.DataFrame:
 
 
 def pick(col, key: str, default: str) -> pd.Series | None:
-    term = col.text_input(f"Target {key}", value=default, key=f"cmptgt_{key}").strip()
+    with col:
+        term, _ = search_box(
+            f"cmptgt_{key}",
+            f"Target {key}",
+            lambda: target_index(db),
+            default=default,
+            placeholder="a name, gene, ChEMBL ID, UniProt accession, PDB ID …",
+        )
     if not term:
         return None
     df = candidates(term).reset_index(drop=True)

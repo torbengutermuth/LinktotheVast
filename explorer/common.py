@@ -22,10 +22,12 @@ import base64
 import os
 import re
 import time
+import zlib
 from functools import lru_cache
 from pathlib import Path
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import streamlit as st
 from dotenv import dotenv_values
@@ -33,6 +35,8 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.Draw import rdMolDraw2D
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Engine, make_url
+
+from suggest import make_index, shorten
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -349,6 +353,8 @@ def sidebar() -> tuple[str, str | None]:
     if licensed() and st.sidebar.button("Clear cache"):
         st.cache_data.clear()
         draw_svg.cache_clear()
+        _molecule_index.clear()
+        _target_index.clear()
     return db, chembl
 
 
@@ -445,7 +451,7 @@ def show_molecule(
     if uri is None:
         st.caption("(no drawing)")
     else:
-        st.image(uri, caption=caption)
+        st.image(uri, caption=caption, width=width)
 
 
 def detect_molecule(t: str) -> str:
@@ -465,7 +471,29 @@ def detect_molecule(t: str) -> str:
     return "Name (ChEMBL)"
 
 
-def svg_uri(svg: str) -> str:
+#: Natural size of a drawn molecule relative to its drawing size. The SVG scales without loss,
+#: but Streamlit's full-screen view shows an image at most at its natural size: drawings are
+#: shown at their drawing size (``st.image(width=...)``, table cells) and fill the screen
+#: when enlarged.
+ZOOM = 4
+
+
+def enlarge_svg(svg: str, factor: float = ZOOM) -> str:
+    """The root element's width and height times ``factor``; the viewBox keeps the drawing."""
+    start = svg.find("<svg")
+    if start < 0:
+        return svg
+    end = svg.index(">", start)
+
+    def scale(m: re.Match) -> str:
+        return f"{m.group(1)}='{float(m.group(2)) * factor:g}px'"
+
+    root = re.sub(r"\b(width|height)='([\d.]+)(?:px)?'", scale, svg[start:end])
+    return svg[:start] + root + svg[end:]
+
+
+def svg_uri(svg: str, factor: float = ZOOM) -> str:
+    svg = enlarge_svg(svg, factor) if factor != 1 else svg
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
@@ -506,15 +534,192 @@ def show_table(
         height=height,
         key=key,
     )
-    if select:
-        return st.dataframe(shown, on_select="rerun", selection_mode="single-row", **kwargs)
-    st.dataframe(shown, **kwargs)
-    return None
+    event = (
+        st.dataframe(shown, on_select="rerun", selection_mode="single-row", **kwargs)
+        if select
+        else st.dataframe(shown, **kwargs)
+    )
+    if mol_cols:
+        # A table cell's preview is as small as Streamlit makes it: a dialog draws one large.
+        zoom_key = f"{key or zlib.crc32(','.join(map(str, df.columns)).encode())}__zoom"
+        if st.button(
+            "Enlarge a molecule", key=zoom_key, icon=":material/zoom_in:", type="tertiary"
+        ):
+            enlarge_dialog(df.reset_index(drop=True), mol_cols)
+    return event if select else None
+
+
+@st.dialog("Molecule", width="large")
+def enlarge_dialog(df: pd.DataFrame, mol_cols: list[str]) -> None:
+    """One molecule of a table, drawn across the dialog (its full-screen button fills the
+    screen); rows are named by their first columns."""
+    label_cols = [c for c in df.columns if c not in mol_cols][:3]
+
+    def label(i: int) -> str:
+        values = [str(df.at[i, c]) for c in label_cols if pd.notna(df.at[i, c])]
+        return f"{i + 1}: " + " · ".join(values)[:120]
+
+    i = st.selectbox("Row", range(len(df)), format_func=label)
+    col = st.radio("Column", mol_cols, horizontal=True) if len(mol_cols) > 1 else mol_cols[0]
+    representation = df.at[i, col]
+    svg = draw_svg(representation, 900, 600)
+    if svg is None:
+        st.caption("(no drawing)")
+        return
+    st.image(svg_uri(svg), width="stretch")
+    st.caption("The full-screen button at the drawing's top right fills the screen.")
+    st.code(representation, language=None, wrap_lines=True)
 
 
 def selected_row(event, df: pd.DataFrame) -> pd.Series | None:
     rows = event.selection.rows if event is not None else []
     return df.iloc[rows[0]] if rows else None
+
+
+# --------------------------------------------------------------------------- suggestions
+
+
+def _labelled(df: pd.DataFrame, label, text, term, mode: str, weight=0) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=["text", "label", "term", "mode", "weight"])
+    weights = weight(df) if callable(weight) else weight
+    return pd.DataFrame(
+        {"label": label(df), "text": text(df), "term": term(df), "mode": mode, "weight": weights}
+    )
+
+
+def _optional(database: str, sql: str) -> pd.DataFrame:
+    """A table that a sample or an older database may not have gives no suggestions."""
+    try:
+        return query(database, sql)
+    except Exception:  # noqa: BLE001
+        return pd.DataFrame()
+
+
+@st.cache_resource(ttl=CACHE_TTL, show_spinner="Reading names for suggestions …")
+def _molecule_index(tier: str, database: str, chembl: str | None) -> pd.DataFrame:
+    del tier  # keys the cache: query() reads the tier from the session
+    frames = []
+    ccd = _optional(
+        database,
+        """SELECT DISTINCT trim(s.comp_id) AS code, coalesce(c.name, '') AS name
+           FROM core.structure_molecule_sources s
+           LEFT JOIN pdb_staging.ccd_components c ON c.comp_id = trim(s.comp_id)""",
+    )
+    frames.append(
+        _labelled(
+            ccd,
+            lambda d: d.code + " · " + shorten(d["name"]) + " (PDB ligand)",
+            lambda d: d.code + " " + d["name"],
+            lambda d: d.code,
+            "CCD code",
+        )
+    )
+    if chembl:
+        names = _optional(
+            chembl,
+            "SELECT chembl_id, pref_name FROM molecule_dictionary WHERE pref_name IS NOT NULL",
+        )
+        frames.append(
+            _labelled(
+                names,
+                lambda d: shorten(d.pref_name) + " · " + d.chembl_id,
+                lambda d: d.pref_name + " " + d.chembl_id,
+                lambda d: d.chembl_id,
+                "ChEMBL ID",
+            )
+        )
+        synonyms = _optional(
+            chembl,
+            """SELECT DISTINCT s.synonyms AS synonym, md.chembl_id, md.pref_name
+               FROM molecule_synonyms s JOIN molecule_dictionary md USING (molregno)""",
+        )
+        if not synonyms.empty:
+            other = synonyms.pref_name.notna() & (
+                synonyms.pref_name.str.lower() != synonyms.synonym.str.lower()
+            )
+            of = " (" + shorten(synonyms.pref_name, 40) + ")"
+            synonyms["of"] = np.where(other, of, "")
+        frames.append(
+            _labelled(
+                synonyms,
+                lambda d: shorten(d.synonym) + " · " + d.chembl_id + d["of"],
+                lambda d: d.synonym + " " + d.chembl_id,
+                lambda d: d.chembl_id,
+                "ChEMBL ID",
+                weight=1,  # after preferred names and CCD codes that match as well
+            )
+        )
+    return make_index(frames)
+
+
+@st.cache_resource(ttl=CACHE_TTL, show_spinner="Reading names for suggestions …")
+def _target_index(tier: str, database: str) -> pd.DataFrame:
+    del tier
+    frames = []
+    chembl = _optional(
+        database,
+        """SELECT DISTINCT ON (chembl_id) chembl_id, coalesce(pref_name, name) AS name,
+                  coalesce(organism, '') AS organism
+           FROM core.activity_targets WHERE source = 'chembl' AND chembl_id IS NOT NULL
+           ORDER BY chembl_id, mutation NULLS FIRST""",
+    )
+    frames.append(
+        _labelled(
+            chembl,
+            lambda d: shorten(d["name"]) + " · " + d.chembl_id + " · " + d.organism,
+            lambda d: d["name"] + " " + d.chembl_id,
+            lambda d: d.chembl_id,
+            "ChEMBL target ID",
+        )
+    )
+    bindingdb = _optional(
+        database,
+        """SELECT DISTINCT name, coalesce(organism, '') AS organism FROM core.activity_targets
+           WHERE source = 'bindingdb' AND name IS NOT NULL""",
+    )
+    frames.append(
+        _labelled(
+            bindingdb,
+            lambda d: shorten(d["name"]) + " · " + shorten(d.organism, 40) + " (BindingDB)",
+            lambda d: d["name"],
+            lambda d: d["name"],
+            "Name",
+            weight=1,
+        )
+    )
+    uniprot = _optional(
+        database,
+        """SELECT requested_accession AS accession, coalesce(gene, '') AS gene,
+                  coalesce(protein_name, '') AS protein, coalesce(reviewed, false) AS reviewed
+           FROM uniprot_staging.sequences WHERE sequence IS NOT NULL""",
+    )
+    if not uniprot.empty:
+        # UniProt's protein name, without the alternative names in parentheses.
+        uniprot["short"] = shorten(uniprot.protein.str.split(" (", regex=False).str[0])
+    frames.append(
+        _labelled(
+            uniprot,
+            lambda d: d.gene + " · " + d.short + " · " + d.accession + " (UniProt)",
+            lambda d: d.gene + " " + d.protein + " " + d.accession,
+            lambda d: d.accession,
+            "UniProt accession",
+            weight=lambda d: np.where(d.reviewed, 0, 2),  # Swiss-Prot before TrEMBL
+        )
+    )
+    return make_index(frames)
+
+
+def molecule_index(database: str, chembl: str | None) -> pd.DataFrame:
+    """Names for the molecule search fields: CCD components in the build, ChEMBL preferred
+    names and synonyms (:mod:`suggest`)."""
+    return _molecule_index(tier(), database, chembl)
+
+
+def target_index(database: str) -> pd.DataFrame:
+    """Names for the target search fields: ChEMBL targets (canonical), BindingDB target
+    names, UniProt genes and protein names of the annotated accessions (:mod:`suggest`)."""
+    return _target_index(tier(), database)
 
 
 # --------------------------------------------------------------------------- charts
@@ -576,16 +781,24 @@ def bar_chart(
 
 def histogram(
     df: pd.DataFrame,
-    x_title: str,
+    x_title: str | list[str],
     width: float,
     color: str | None = None,
     colors: dict | None = None,
     title: str | None = None,
     bar_color: str | None = None,
+    share: bool = False,
 ):
-    """Pre-binned histogram: ``df`` has columns ``bin`` (left edge) and ``n``."""
+    """Pre-binned histogram: ``df`` has columns ``bin`` (left edge) and ``n``.
+
+    A list as ``x_title`` is one line per item. With ``color`` and ``share``, each group is a
+    step line of its own distribution (% of the group's count) instead of a stacked bar, so a
+    small group (PDBbind next to ChEMBL) is as visible as a large one."""
     df = df.assign(bin=pd.to_numeric(df["bin"]).astype(float), n=pd.to_numeric(df["n"]))
     df["bin_end"] = df["bin"] + width
+    if color and share:
+        _distribution(df, x_title, color, colors, title)
+        return
     tooltip = [
         alt.Tooltip("bin:Q", title="from", format=",.4~f"),
         alt.Tooltip("bin_end:Q", title="to", format=",.4~f"),
@@ -606,3 +819,52 @@ def histogram(
             binSpacing=1, color=bar_color or palette_color(MAIN)
         )
     st.altair_chart(mark.encode(**enc), width="stretch", height=330 if color else 300)
+
+
+def share_per_group(df: pd.DataFrame, color: str) -> pd.DataFrame:
+    """Rows of a pre-binned histogram with ``share`` (% of the group's total), sorted, and one
+    closing row per group at the last bin's end, so a step line covers the last bin too."""
+    df = df.groupby([color, "bin", "bin_end"], as_index=False).n.sum()
+    df["share"] = 100 * df.n / df.groupby(color).n.transform("sum")
+    df = df.sort_values([color, "bin"])
+    last = df.groupby(color, as_index=False).tail(1).copy()
+    last["bin"] = last["bin_end"]
+    last["n"] = 0  # the closing point carries no count of its own
+    return pd.concat([df.assign(closing=False), last.assign(closing=True)], ignore_index=True)
+
+
+def _distribution(
+    df: pd.DataFrame, x_title, color: str, colors: dict | None, title: str | None
+) -> None:
+    data = share_per_group(df, color)
+    totals = df.groupby(color).n.sum()
+    data["group"] = data[color].map(lambda g: f"{g} ({totals[g]:,})")
+    domain = (
+        [d for d in colors if d in set(data[color])] if colors else sorted(data[color].unique())
+    )
+    labels = {g: f"{g} ({totals[g]:,})" for g in domain}
+    scale = alt.Scale(
+        domain=[labels[d] for d in domain],
+        range=[colors[d] for d in domain] if colors else alt.Undefined,
+    )
+    legend = alt.Legend(orient="top", title=None, padding=4)
+    base = alt.Chart(data, title=title).encode(
+        x=alt.X("bin:Q", title=x_title),
+        y=alt.Y("share:Q", title="% of source"),
+        color=alt.Color("group:N", scale=scale, legend=legend),
+    )
+    line = base.mark_line(interpolate="step-after", strokeWidth=2)
+    points = (
+        base.transform_filter("!datum.closing")
+        .mark_point(size=60, opacity=0)
+        .encode(
+            tooltip=[
+                alt.Tooltip(f"{color}:N"),
+                alt.Tooltip("bin:Q", title="from", format=",.4~f"),
+                alt.Tooltip("bin_end:Q", title="to", format=",.4~f"),
+                alt.Tooltip("share:Q", title="%", format=".2f"),
+                alt.Tooltip("n:Q", title="count", format=","),
+            ]
+        )
+    )
+    st.altair_chart(line + points, width="stretch", height=330)

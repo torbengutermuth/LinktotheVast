@@ -33,7 +33,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
-COPY app.py common.py auth.py differences.py residues.py molstar.py uniprot.py ./
+COPY app.py common.py auth.py differences.py residues.py molstar.py uniprot.py suggest.py search_box.js search_box.css ./
 COPY --from=build /app/static ./static
 COPY views ./views
 COPY deploy/manage_users.py ./deploy/manage_users.py

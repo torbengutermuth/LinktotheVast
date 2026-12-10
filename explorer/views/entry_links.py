@@ -12,6 +12,7 @@ from common import (
     licensed,
     link_types,
     link_types_key,
+    molecule_index,
     pdbbind_hidden_note,
     public_id_sql,
     query,
@@ -19,10 +20,12 @@ from common import (
     show_molecule,
     show_table,
     sidebar,
+    target_index,
     target_sequence_sql,
 )
+from suggest import search_box
 
-db, _ = sidebar()
+db, chembl = sidebar()
 st.title("Entry links")
 pdbbind_hidden_note("Links to PDBbind measurements")
 
@@ -30,22 +33,31 @@ for k, v in {"el_target": "", "el_pdb": "", "el_ligand": "", "el_molecule": ""}.
     st.session_state.setdefault(k, v)
 
 c = st.columns(4)
-target = (
-    c[0]
-    .text_input(
-        "Activity target", key="el_target", help="ChEMBL target ID, UniProt accession, or name part"
+with c[0]:
+    target, _ = search_box(
+        "el_target",
+        "Activity target",
+        lambda: target_index(db),
+        help="ChEMBL target ID, UniProt accession, or name part; type for suggestions",
     )
-    .strip()
-)
 pdbs = c[1].text_input("PDB IDs", key="el_pdb", help="One or more, separated by spaces").strip()
-ligand = c[2].text_input("Ligand (CCD code)", key="el_ligand").strip().upper()
-molecule = (
-    c[3]
-    .text_input(
-        "Activity molecule", key="el_molecule", help="ChEMBL ID or BindingDB monomer ID (BDBM…)"
+with c[2]:
+    ligand, _ = search_box(
+        "el_ligand",
+        "Ligand (CCD code)",
+        lambda: molecule_index(db, None),
+        modes={"CCD code"},
+        help="A CCD code; type a code or ligand name for suggestions",
     )
-    .strip()
-)
+    ligand = ligand.upper()
+with c[3]:
+    molecule, _ = search_box(
+        "el_molecule",
+        "Activity molecule",
+        lambda: molecule_index(db, chembl),
+        modes={"ChEMBL ID"},
+        help="ChEMBL ID or BindingDB monomer ID (BDBM…); type a name for suggestions",
+    )
 c = st.columns([3, 2, 1, 1, 1])
 type_names = link_types(db)
 types = c[0].multiselect(

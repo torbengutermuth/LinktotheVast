@@ -21,6 +21,7 @@ from common import (
     licensed,
     link_types,
     link_types_key,
+    molecule_index,
     parse_molecule,
     pdbbind_hidden_note,
     query,
@@ -31,6 +32,7 @@ from common import (
     sidebar,
 )
 from differences import Differences, differences
+from suggest import search_box
 
 #: subset_direction -> how it reads.
 DIRECTIONS = {
@@ -40,7 +42,7 @@ DIRECTIONS = {
 }
 MAX_ISOMERS_SHOWN = 64
 
-db, _ = sidebar()
+db, chembl = sidebar()
 st.title("Molecule links")
 pdbbind_hidden_note("Links to PDBbind molecules")
 
@@ -70,12 +72,23 @@ direction = c[2].selectbox(
     "in the other's.",
 )
 c = st.columns([2, 2, 1, 1, 1, 1])
-ligand = c[0].text_input("Ligand (CCD code)", key="ml_ligand").strip().upper()
-molecule = (
-    c[1]
-    .text_input("Activity molecule", key="ml_molecule", help="ChEMBL ID or BindingDB ID (BDBM…)")
-    .strip()
-)
+with c[0]:
+    ligand, _ = search_box(
+        "ml_ligand",
+        "Ligand (CCD code)",
+        lambda: molecule_index(db, None),
+        modes={"CCD code"},
+        help="A CCD code; type a code or ligand name for suggestions",
+    )
+    ligand = ligand.upper()
+with c[1]:
+    molecule, _ = search_box(
+        "ml_molecule",
+        "Activity molecule",
+        lambda: molecule_index(db, chembl),
+        modes={"ChEMBL ID"},
+        help="ChEMBL ID or BindingDB ID (BDBM…); type a name for suggestions",
+    )
 same_inchi = c[2].selectbox("Same InChI", ["any", "yes", "no"], key="ml_inchi")
 tautomeric = (
     c[3].selectbox(
