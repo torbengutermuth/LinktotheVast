@@ -1,7 +1,7 @@
 """PDBbind and BindingDB as validation sets (D9) on the current build, for the paper.
 
 Usage: uv run python paper/analysis/validation.py <database>   (linker)
-Writes data/builds/paper_2026-12-10/validation_<database>.json. Read-only except for session
+Writes data/builds/paper_2026-12-11/validation_<database>.json. Read-only except for session
 temp tables.
 
 Consolidates the queries of data/builds/pdbbind_report_2026-12-03/{pdbbind_report,followup}.py
@@ -31,7 +31,7 @@ from sqlalchemy.engine import make_url
 
 from linktothevast.config import get_settings
 
-OUT = Path("data/builds/paper_2026-12-10")
+OUT = Path("data/builds/paper_2026-12-11")
 
 HQ = """lvl <= 3 AND identity >= 95 AND NOT has_site_mutation AND site_coverage = 1
         AND pchembl_value IS NOT NULL

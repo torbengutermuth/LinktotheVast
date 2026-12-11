@@ -1,6 +1,6 @@
 """Write paper/numbers.tex: every number of the manuscript as a LaTeX command.
 
-Usage: uv run python paper/make_numbers.py [build_dir]   (default data/builds/paper_2026-12-10)
+Usage: uv run python paper/make_numbers.py [build_dir]   (default data/builds/paper_2026-12-11)
 
 Reads the JSON files the scripts in paper/analysis/ write into the build directory:
 
@@ -24,7 +24,7 @@ import json
 import sys
 from pathlib import Path
 
-BUILD = Path(sys.argv[1] if len(sys.argv) > 1 else "data/builds/paper_2026-12-10")
+BUILD = Path(sys.argv[1] if len(sys.argv) > 1 else "data/builds/paper_2026-12-11")
 OUT = Path(__file__).with_name("numbers.tex")
 
 
@@ -136,6 +136,11 @@ def main() -> None:
     put("nBlastHits", n(int(ri[("sequence_alignments", "n_hits")])))
     put("nSequenceMatches", n(int(ri[("sequence_alignments", "n_matches")])))
     put("nLinkedSequencePairs", n(int(ri[("target_links", "n_linked_sequence_pairs")])))
+    put("nLinkedPairsChained", n(run["linked_pairs_chained"]), "more than one HSP")
+    put("nLinkedPairsOnlyChained", n(run["linked_pairs_only_chained"]), "not with the best HSP")
+    # [run 2026-12-10] compare_triplets.py before the D3 amendment (best single HSP):
+    # BioChemGraph triplets missed with identity >= 90 % and coverage < 70 %.
+    put("bcgMissCoverageBestHsp", n(860), "best single HSP, data/builds/paper_2026-12-10")
     put("nTargetLinks", n(int(ri[("target_links", "n_target_links")])))
     put("nLinkedStructureTargets", n(int(ri[("target_links", "n_linked_structure_targets")])))
     put("nLinkedActivityTargets", n(int(ri[("target_links", "n_linked_activity_targets")])))
@@ -155,6 +160,8 @@ def main() -> None:
     el = {r["name"]: r for r in run["entry_links_by_type"]}
     put("nEntryLinks", n(run["entry_links"]))
     put("nEntryLinksMutation", n(run["entry_links_mutation"]))
+    put("nSiteOutsideMatch", n(run["site_outside_match_links"]), "site coverage 0")
+    put("nSiteOutsideMatchBest", n(run["site_outside_match_best"]))
     put("nEntryLinkIdentical", n(el["identical"]["links"]))
     put("nEntryLinkProcessedIdentical", n(el["processed_identical"]["links"]))
     put("nEntryLinkStereoSubset", n(el["stereo_subset"]["links"]))
@@ -170,6 +177,56 @@ def main() -> None:
     put("nBestCopiesChembl", n(best["chembl"]["copies"]))
     put("nBestCopiesPdbbind", n(best["pdbbind"]["copies"]))
     put("nBestCopiesBindingdb", n(best["bindingdb"]["copies"]))
+    # Best targets with several sequences, per source (run_numbers best_multi_*).
+    reasons = {
+        "site_coverage": "Site",
+        "no_mutation": "Mutation",
+        "matched_sequences": "Matched",
+        "bit_score": "BitScore",
+        "identity": "Identity",
+        "type": "Type",
+    }
+    for src, tag in (("chembl", "Chembl"), ("bindingdb", "Bindingdb"), ("pdbbind", "Pdbbind")):
+        bm = row(run["best_multi_sequence"], activity_source=src)
+        put(f"nBmCopies{tag}", n(bm["copies"]), "copies with a best link of this source")
+        put(f"nBmMulti{tag}", n(bm["multi"]), "best target with > 1 sequence")
+        put(f"pctBmMulti{tag}", pct(bm["multi"], bm["copies"], 1))
+        put(f"nBmSeveral{tag}", n(bm["several"]), "contact chains match > 1 of its sequences")
+        put(f"pctBmSeveral{tag}", pct(bm["several"], bm["multi"], 0), "of nBmMulti")
+        put(f"nBmCopiesSpecific{tag}", n(bm["copies_l14"]), "levels 1-4")
+        put(f"nBmMultiSpecific{tag}", n(bm["multi_l14"]))
+        put(f"pctBmMultiSpecific{tag}", pct(bm["multi_l14"], bm["copies_l14"], 1))
+        put(f"nBmSeveralSpecific{tag}", n(bm["several_l14"]))
+        put(
+            f"nBmMultiOverSingle{tag}", n(bm["multi_over_single"]), "single-sequence candidate lost"
+        )
+        put(f"nBmSingleOverMulti{tag}", n(bm["single_over_multi"]), "several-sequence lost")
+        why = {
+            r["reason"]: r["copies"]
+            for r in run["best_multi_over_single_reason"]
+            if r["activity_source"] == src
+        }
+        for key, name in reasons.items():
+            put(f"nBmWhy{name}{tag}", n(why.get(key, 0)), "first criterion that differs")
+    types = {
+        "PROTEIN COMPLEX": "Complex",
+        "PROTEIN COMPLEX GROUP": "ComplexGroup",
+        "PROTEIN FAMILY": "Family",
+        "PROTEIN-PROTEIN INTERACTION": "Ppi",
+        "PROTEIN NUCLEIC-ACID COMPLEX": "NucleicAcid",
+    }
+    bt = [r for r in run["best_multi_by_type"] if r["activity_source"] == "chembl"]
+    for t_, name in types.items():
+        r_ = row(bt, target_type=t_)
+        put(f"nBmType{name}Chembl", n(r_["copies"]))
+        put(f"nBmType{name}SeveralChembl", n(r_["several"]))
+    rest = [r for r in bt if r["target_type"] not in types]
+    put(
+        "nBmTypeOtherChembl",
+        n(sum(r["copies"] for r in rest)),
+        ", ".join(r["target_type"] for r in rest),
+    )
+    put("nBmTypeOtherSeveralChembl", n(sum(r["several"] for r in rest)))
     put("nVastMol", n(run["public_molecules"]))
     put("nVastTar", n(run["public_targets"]))
     put("nVastAct", n(run["public_activities"]))
@@ -306,6 +363,7 @@ def main() -> None:
         ("blastDbsize", "$10^{9}$"),
         ("blastMaxTargets", "5{,}000"),
         ("blastMaxHsps", "10"),
+        ("hspMaxOverlap", "50"),  # sequences/hsp_chain.py MAX_OVERLAP
         ("blastChunk", "2{,}000"),
         ("thrContact", "5\\,\\AA"),
         ("thrScaffoldAtoms", "7"),

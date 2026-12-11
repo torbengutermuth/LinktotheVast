@@ -356,14 +356,30 @@ BLOSUM62\cite{Henikoff1992BLOSUM}, composition-based statistics 2) against a dat
 distinct activity sequences (\nBlastActivitySeqs), in chunks of \blastChunk queries, keeping
 up to \blastMaxTargets targets and \blastMaxHsps HSPs per query down to
 E\,$\leq$\,\thrSearchEvalue. The database size is fixed at \blastDbsize letters, so that
-E-values mean the same in a subset run and a full run. The search keeps \nBlastHits hits; a
-sequence pair is stored if its best HSP reaches \thrStoreIdentity identity over
-\thrStoreCoverage of the shorter sequence, together with BLAST's trace-back string (btop),
-which reproduces the alignment residue by residue. A stored pair is \emph{linked} if its best
-HSP has at least \thrIdentity identity, covers at least \thrCoverage of the shorter sequence,
-and has E\,$\leq$\,\thrEvalue (\nLinkedSequencePairs of \nSequenceMatches stored pairs).
-Coverage is the span of the alignment over the sequence length. Two targets are linked if any
-of their sequence pairs is (\nTargetLinks target links).
+E-values mean the same in a subset run and a full run. The search keeps \nBlastHits hits.
+
+Crystallized constructs are often not a contiguous piece of the measured protein: a
+ligand-binding domain joined from two segments of the receptor, a GPCR with a fusion partner
+in one of its loops, a kinase domain without its insert. BLAST reports such a pair as several
+HSPs, none of which covers enough of the shorter sequence on its own. The HSPs of a sequence
+pair are therefore \emph{chained}: starting from the best HSP (by bit score), every further
+HSP with at least \thrStoreIdentity identity is added, best first, if it is collinear with all
+HSPs in the chain, i.e.\ in the same order on both sequences, overlapping by at most
+\hspMaxOverlap residues on either, and not contained in one of them. The overlap is needed
+because BLAST extends an HSP a little into the inserted partner. A repeat that aligns twice
+to the same stretch is not chained. Identity is computed over the chain's alignment columns,
+counting a position that a better HSP already aligns only once (from BLAST's trace-back
+string, btop, which reproduces each alignment residue by residue); coverage is the union of
+the spans over the sequence length; bit scores are summed; the E-value is the best HSP's.
+
+A sequence pair is stored if its chain reaches \thrStoreIdentity identity over
+\thrStoreCoverage of the shorter sequence, together with the btop of every HSP. A stored pair
+is \emph{linked} if the chain has at least \thrIdentity identity, covers at least
+\thrCoverage of the shorter sequence, and the best HSP has E\,$\leq$\,\thrEvalue
+(\nLinkedSequencePairs of \nSequenceMatches stored pairs). \nLinkedPairsChained linked pairs
+need more than one HSP, and \nLinkedPairsOnlyChained of them would not be linked with their
+best HSP alone. Two targets are linked if any of their sequence pairs is (\nTargetLinks target
+links).
 
 Hit files are cached under a fingerprint of the BLAST version, the parameters, and both
 sequence sets, and sequences are named by their MD5 hash. Rebuilding the core tables
@@ -384,15 +400,22 @@ chimeric proteins, protein--protein interactions); for single proteins, families
 selectivity groups the sequences are alternatives, and the one fitting the binding site best
 is used.
 
-Each neighbouring residue of the copy on a matched chain is then looked up in the stored
-alignment with the chain's best activity sequence and classified as identical, substituted, a
-gap (no residue in the activity sequence), or unaligned (outside the alignment). Substitutions
+Each neighbouring residue of the copy on a matched chain is then looked up in the chained
+HSPs of the chain's best activity sequence (where two HSPs overlap, the better one decides)
+and classified as identical, substituted, a gap (no residue in the activity sequence), or
+unaligned (outside the alignment). Substitutions
 and gaps are recorded as binding-site mutations with residue names and PDB numbers, and the
 fraction of binding-site residues that could be compared is stored as \emph{site coverage}.
 Site coverage separates a complex that is fully matched from a single subunit that happens to
 align better: in farnesyltransferase (PDB 1O5M), the merged identity of the
 $\alpha\beta$ complex is lower than that of geranylgeranyltransferase~I, which shares only the
-$\alpha$ subunit, but the latter covers only three of 15 binding-site residues.
+$\alpha$ subunit, but the latter covers only three of 15 binding-site residues. A site
+coverage of 0 means that the ligand touches none of the matched protein's residues. In PDB
+9RX1, a $\beta_1$-adrenergic receptor with AmpC $\beta$-lactamase in its third intracellular
+loop, the chain matches AmpC at 95\,\% identity over AmpC's full length, so cyanopindolol in
+the receptor's pocket is linked to AmpC measurements of other indoles, although none of its
+binding-site residues lies in AmpC. Such links are kept but flagged (\nSiteOutsideMatch entry
+links); the ranking below puts them last.
 
 Every entry link stores the molecule level, the matched parts, the merged and best-pair
 identity, bit score, coverage, site coverage, the list of mutations, and the copy's covalent
@@ -513,6 +536,73 @@ best links (ligand copies) & \nBestLinks (\nBestLinkCopies) \\
 \quad ChEMBL & \nBestLinksChembl (\nBestCopiesChembl) \\
 \quad BindingDB & \nBestLinksBindingdb (\nBestCopiesBindingdb) \\
 \quad PDBbind & \nBestLinksPdbbind (\nBestCopiesPdbbind) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Best Links to Targets with Several Sequences}
+
+Most activity targets are single proteins, but ChEMBL also records measurements on protein
+complexes, complex groups, protein--protein interactions, and protein families, and BindingDB
+on complexes named by their subunits. Table~\ref{tab:multiseq} shows how often the best link
+of a ligand copy goes to a target with more than one sequence. For ChEMBL this is the case for
+\nBmMultiChembl of the \nBmCopiesChembl copies with a ChEMBL best link (\pctBmMultiChembl;
+\pctBmMultiSpecificChembl at levels 1--4), for BindingDB for \nBmMultiBindingdb of
+\nBmCopiesBindingdb (\pctBmMultiBindingdb). PDBbind's target is the crystallized entry's own
+set of protein chains, so its several-sequence targets (\pctBmMultiPdbbind) are simply
+multi-chain entries.
+
+In \nBmSeveralChembl ChEMBL copies (\pctBmSeveralChembl of those above) and
+\nBmSeveralBindingdb BindingDB copies, the ligand touches chains that match more than one of
+the target's sequences, so the binding site lies between subunits and only the complex
+describes it: colchicine-site ligands between $\alpha$- and $\beta$-tubulin (e.g., PDB 1SA0),
+GABA and benzodiazepine-site ligands of GABA$_\mathrm{A}$ receptors, farnesyltransferase and
+geranylgeranyltransferase~I ligands, integrin $\alpha_\mathrm{IIb}\beta_3$ antagonists, nicotine
+between the $\alpha_4$ and $\beta_2$ subunits of the nicotinic receptor (PDB 5KXI), NMDA
+receptor modulators at the GluN1/GluN2 interface, and, in BindingDB, KRas G12C inhibitors that
+bind together with cyclophilin~A (PDB 9BG0). For families none is counted: their sequences
+are alternatives, and only the one fitting the binding site best is compared.
+
+A target gains nothing from merely having several sequences: only matched sequences count,
+and target type, the last ranking criterion, puts single proteins first. Where a copy also had a
+single-sequence candidate at the same molecule level, the several-sequence target won in
+\nBmMultiOverSingleChembl ChEMBL copies. In \nBmWhySiteChembl of them it covered more of the
+binding site, as in farnesyltransferase (PDB 1O5M) above, where the single subunit covers only
+the residues on its own chain. In \nBmWhyBitScoreChembl the group or family contains the
+crystallized isoform or species and the single-protein target only a close relative (tubulin
+and AMPA receptor isotypes). In \nBmWhyMutationChembl the single protein's binding site
+carried a mutation. The reverse, a single protein ranked above a several-sequence candidate,
+happened in \nBmSingleOverMultiChembl ChEMBL copies.
+
+\begin{table}
+\caption{Best Links to Targets with Several Sequences (Ligand Copies). PDBbind's target is the
+crystallized entry's set of chains.}
+\label{tab:multiseq}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & ChEMBL & BindingDB & PDBbind \\
+\midrule
+copies with a best link & \nBmCopiesChembl & \nBmCopiesBindingdb & \nBmCopiesPdbbind \\
+\quad best target with several sequences & \nBmMultiChembl & \nBmMultiBindingdb & \nBmMultiPdbbind \\
+\quad\quad binding site on more than one of them & \nBmSeveralChembl & \nBmSeveralBindingdb & \nBmSeveralPdbbind \\
+copies with a best link at levels 1--4 & \nBmCopiesSpecificChembl & \nBmCopiesSpecificBindingdb & \nBmCopiesSpecificPdbbind \\
+\quad best target with several sequences & \nBmMultiSpecificChembl & \nBmMultiSpecificBindingdb & \nBmMultiSpecificPdbbind \\
+\quad\quad binding site on more than one of them & \nBmSeveralSpecificChembl & \nBmSeveralSpecificBindingdb & \nBmSeveralSpecificPdbbind \\
+\midrule
+several-sequence target ranked above a single protein & \nBmMultiOverSingleChembl & \nBmMultiOverSingleBindingdb & \nBmMultiOverSinglePdbbind \\
+\quad by site coverage & \nBmWhySiteChembl & \nBmWhySiteBindingdb & \nBmWhySitePdbbind \\
+\quad by absence of a site mutation & \nBmWhyMutationChembl & \nBmWhyMutationBindingdb & \nBmWhyMutationPdbbind \\
+\quad by bit score or identity & \nBmWhyBitScoreChembl{}/\nBmWhyIdentityChembl & \nBmWhyBitScoreBindingdb{}/\nBmWhyIdentityBindingdb & \nBmWhyBitScorePdbbind{}/\nBmWhyIdentityPdbbind \\
+single protein ranked above a several-sequence target & \nBmSingleOverMultiChembl & \nBmSingleOverMultiBindingdb & \nBmSingleOverMultiPdbbind \\
+\midrule
+\multicolumn{4}{@{}l}{ChEMBL best targets with several sequences by type (binding site on more than one)} \\
+\quad protein complex & \nBmTypeComplexChembl{} (\nBmTypeComplexSeveralChembl) & & \\
+\quad protein complex group & \nBmTypeComplexGroupChembl{} (\nBmTypeComplexGroupSeveralChembl) & & \\
+\quad protein family & \nBmTypeFamilyChembl{} (\nBmTypeFamilySeveralChembl) & & \\
+\quad protein--protein interaction & \nBmTypePpiChembl{} (\nBmTypePpiSeveralChembl) & & \\
+\quad protein--nucleic-acid complex & \nBmTypeNucleicAcidChembl{} (\nBmTypeNucleicAcidSeveralChembl) & & \\
+\quad chimeric protein, selectivity group & \nBmTypeOtherChembl{} (\nBmTypeOtherSeveralChembl) & & \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -676,9 +766,11 @@ SMILES without stereo; InChI layers: InChI cut after the hydrogen or the connect
 The \tAfMissed triplets that \ltv's ChEMBL links miss fall into a few groups. Most are
 deliberate: \tAfMissTargetEighty have a best alignment of 80--90\,\% identity, below our
 threshold, and \tAfMissMoleculeLayers match only on InChI layers that ignore stereo, charge, and
-bond orders, which \ltv does not use. \tAfMissTargetCoverage reach $\geq$\,\thrIdentity
-identity but cover less than \thrCoverage of the shorter sequence, almost all of them
-ligand-binding-domain constructs of ionotropic glutamate receptors (see below). At
+bond orders, which \ltv does not use. Many of the former are paralogs just below the threshold,
+such as the ligand-binding domains of GluA3 and GluA4 against GluA2 constructs (89--90\,\%).
+Only \tAfMissTargetCoverage reach $\geq$\,\thrIdentity identity but cover less than
+\thrCoverage of the shorter sequence even with chained HSPs, mostly kainate-receptor GluK3
+ligand-binding domains (see below). At
 ActivityFinder's identical levels, \tAfMissMoleculeIdentical triplets have no molecule link,
 \tAfMissMoleculeIdenticalOtherLigand of them because ActivityFinder's ligand, assembled from the
 coordinates, is not the CCD component it is named after: peptidic inhibitors built from several
@@ -729,29 +821,31 @@ total & \bcgMissed \\
 \end{table}
 
 \paragraph{Why BioChemGraph finds links that \ltv misses.}
-Almost all misses (\bcgMissTarget) are targets: SIFTS maps the chain to the same UniProt
-accession, but the sequences do not pass our alignment rule. Three kinds of construct
-dominate.
+Most misses (\bcgMissTarget) are targets: SIFTS maps the chain to the same UniProt
+accession, but the sequences do not pass our alignment rule. Chaining HSPs recovers the
+constructs that BLAST splits into pieces --- the S1S2 ligand-binding domains of AMPA, kainate,
+and NMDA receptors, joined from two discontinuous segments by a short linker, and GPCRs with
+T4 lysozyme or BRIL in a loop; with the best single HSP alone, these accounted for
+\bcgMissCoverageBestHsp of BioChemGraph's triplets. Three kinds of construct remain.
 \begin{itemize}
-  \item \emph{Ligand-binding domains assembled from two segments} (\bcgMissCoverage triplets).
-    The S1S2 constructs of AMPA, kainate, and NMDA receptors join two discontinuous pieces of
-    the extracellular domain by a short linker; BLAST aligns them at up to 100\,\% identity, but
-    its best single HSP covers only 51--58\,\% of the construct. GPCRs crystallized as fusions
-    with T4 lysozyme or BRIL, such as the adenosine A$_{2\mathrm{A}}$ and $\beta_2$-adrenergic
-    receptors, behave alike, with 97--98\,\% identity over 56--59\,\% of the shorter
-    sequence.
   \item \emph{Constructs with deleted or exchanged segments} (\bcgMissIdentityEighty and
-    \bcgMissIdentitySeventy triplets): kinase domains without their insert (VEGFR2, CSF1R),
-    Bcl-2 and Bcl-x$_\mathrm{L}$ with a replaced loop, the vitamin D receptor ligand-binding
-    domain without its insertion region. The gaps lower the identity of the single alignment to
-    73--88\,\%.
+    \bcgMissIdentitySeventy triplets) that BLAST aligns as one HSP with a long gap: kinase
+    domains without their insert (VEGFR2, CSF1R), Bcl-2 and Bcl-x$_\mathrm{L}$ with a
+    replaced loop, the vitamin D receptor ligand-binding domain without its insertion region,
+    chimeric GABA$_\mathrm{A}$ receptors. The gaps lower the identity to 73--90\,\%; in
+    stabilized GPCR fusions (A$_{2\mathrm{A}}$, $\beta_2$-adrenergic) the fusion junction and
+    the point mutations do the same.
   \item \emph{Fusions with a large partner} (\bcgMissNoAlignment triplets without a stored
     alignment): Mcl-1 crystallized as a fusion with maltose-binding protein, whose Mcl-1 part
     covers less than half of the full-length protein, the shorter of the two sequences.
+  \item \emph{Pieces that still do not reach the coverage} (\bcgMissCoverage triplets): GPCRs
+    with truncated termini whose chained receptor part covers 66--69\,\% of the full-length
+    receptor (5-HT$_{2\mathrm{A}}$, 5-HT$_{2\mathrm{B}}$, CB$_1$); GluK3 ligand-binding
+    domains, where BLAST extends the S1 alignment 58 residues into S2, beyond the overlap
+    allowed for chaining; and concanavalin~A, whose mature form is a circular permutation of
+    the precursor, so its two pieces come in the opposite order.
 \end{itemize}
-These are the cases where an accession-based mapping is the better judge, and \ltv's
-coverage rule, which takes the best single HSP, is too strict; merging HSPs that align
-consecutive parts of the same sequence would recover most of them. The remaining
+These are the cases where an accession-based mapping is the better judge. The remaining
 \bcgMissNonTarget misses are ligands that touch only unlinked chains (\bcgMissContact, mostly
 cryo-EM structures), multi-component BIRD ligands (\bcgMissBird), ligands on our exclusion list
 (\bcgMissUnwanted: azide, the detergent C8E, cysteine), components that RCSB does not list as
@@ -1075,9 +1169,10 @@ identity and ligand thresholds. Over X-ray structures the dataset exceeds Activi
 can follow every PDB and ChEMBL release.
 
 The method has limitations. It does not read coordinates, so it cannot see incompletely
-modelled ligands, and contacts are limited to RCSB's precomputed neighbours. Coverage comes
-from the best single HSP, which loses constructs whose alignments split into several HSPs, such
-as segment-joined ligand-binding domains and GPCR fusions (\bcgMissCoverage of the missed BioChemGraph triplets). RDKit's
+modelled ligands, and contacts are limited to RCSB's precomputed neighbours. Chaining HSPs
+recovers constructs that BLAST splits into pieces, but not constructs aligned as one HSP with
+a long gap, circular permutations, or receptors whose construct covers less than \thrCoverage
+of the full-length sequence (\bcgMissTarget of the missed BioChemGraph triplets are targets). RDKit's
 standardization does not reach InChI's normal form for a few charge-separated and amidine
 structures (\nSameKeyNotLinked molecule pairs with the same InChIKey are not linked at levels
 1--4). Peptide ligands

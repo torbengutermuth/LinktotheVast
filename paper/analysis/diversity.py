@@ -29,7 +29,7 @@ from sqlalchemy.engine import make_url
 from linktothevast.config import get_settings
 
 RDLogger.DisableLog("rdApp.*")
-OUT = Path("data/builds/paper_2026-12-10/diversity.json")
+OUT = Path("data/builds/paper_2026-12-11/diversity.json")
 
 
 def engine(database: str):

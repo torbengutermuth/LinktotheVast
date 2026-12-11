@@ -39,10 +39,11 @@ Open:
    a sequence pair are chained for constructs (D3 amendment, `sequences/hsp_chain.py`), and
    links whose site lies outside the matched protein are flagged
    (`entry_link_details.site_outside_match`, D4), not excluded; 9RX1 (case 22) now links to
-   the 6H7O β1 value at full site coverage. **Still to do:** regenerate the paper numbers
-   (`paper/analysis/`, `paper/make_numbers.py`), the five-resource comparison and the D22
-   exports, which all predate the change (860 BioChemGraph and 3,157 ActivityFinder triplets
-   were in the HSP group).
+   the 6H7O β1 value at full site coverage. The paper's numbers were regenerated on the
+   chained build on 2026-12-11 (`data/builds/paper_2026-12-11/`, methods and the
+   BioChemGraph/ActivityFinder misses rewritten: BioChemGraph 92.6 % → 96.6 %). **Still to
+   do:** regenerate the D22 exports, which predate the change; the five-resource report
+   (2026-12-10) carries a note with the new numbers instead of a rewrite.
    The five-set Venn diagram (`paper/analysis/venn_five.py`) is Figure 2 of the manuscript.
 4. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has
    none); a faster tie-break (only enumerate again when a stereo element lies on a

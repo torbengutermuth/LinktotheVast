@@ -3,6 +3,23 @@
 This report compares five resources on the same links. The reference set is the triplets
 behind the ActivityFinder publication.
 
+> **Superseded numbers (2026-12-11).** This report describes the build before the D3
+> amendment (chained HSPs). The manuscript now uses the rerun on the chained build
+> (`data/builds/paper_2026-12-11/`, same scripts). The main changes:
+>
+> | | 2026-12-10 | 2026-12-11 |
+> | --- | ---: | ---: |
+> | BioChemGraph triplets recovered | 19,984 (92.6 %) | 20,851 (96.6 %) |
+> | BioChemGraph misses, coverage < 70 % | 860 | 54 |
+> | ActivityFinder triplets at levels 1–4 | 57.5 % | 61.8 % |
+> | ActivityFinder misses, coverage < 70 % | 3,157 | 158 |
+>
+> The groups in §4.2 that chaining resolves are the S1S2 ligand-binding domains and the GPCR
+> fusions. The remaining coverage misses are:
+> - GPCRs with truncated termini (66–69 %);
+> - GluK3 ligand-binding domains, whose HSPs overlap by 58 residues;
+> - concanavalin A, a circular permutation.
+
 The five resources:
 
 - **ActivityFinder** (Ehmki, Gutermuth et al., *J. Chem. Inf. Model.* 2026, 66, 1013–1034).

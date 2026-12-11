@@ -3,7 +3,7 @@
 Usage: uv run python paper/analysis/compare_triplets.py [database]   (default linker)
 Reads data/activityfinder/2025-04-25/af_quadruplets.tsv (activityfinder_triplets.sql) and
 BioChemGraph's reports (data/biochemgraph/2026-11-29/), writes
-data/builds/paper_2026-12-10/compare_triplets_<database>.json. Read-only except for session
+data/builds/paper_2026-12-11/compare_triplets_<database>.json. Read-only except for session
 temp tables.
 
 A reference triplet is (PDB entry, ChEMBL target ID, ChEMBL molecule ID), as in the
@@ -43,7 +43,7 @@ from linktothevast.config import get_settings
 
 AF = Path("data/activityfinder/2025-04-25/af_quadruplets.tsv")
 BCG = Path("data/biochemgraph/2026-11-29")
-OUT = Path("data/builds/paper_2026-12-10")
+OUT = Path("data/builds/paper_2026-12-11")
 
 HQ = """lvl <= 3 AND identity >= 95 AND NOT has_site_mutation AND site_coverage = 1
         AND pchembl_value IS NOT NULL

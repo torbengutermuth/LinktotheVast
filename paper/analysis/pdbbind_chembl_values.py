@@ -30,7 +30,7 @@ from sqlalchemy import text
 from linktothevast.config import get_settings
 from linktothevast.db import make_engine, require_url
 
-HERE = Path("data/builds/paper_2026-12-10/pdbbind_chembl_values")
+HERE = Path("data/builds/paper_2026-12-11/pdbbind_chembl_values")
 EXACT = 0.002  # |log10(chembl / pdbbind)|
 PRECISION = 0.05
 LEVEL = {
