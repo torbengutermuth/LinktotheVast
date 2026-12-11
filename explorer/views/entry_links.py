@@ -25,7 +25,7 @@ from common import (
 )
 from suggest import search_box
 
-db, chembl = sidebar()
+db = sidebar()
 st.title("Entry links")
 pdbbind_hidden_note("Links to PDBbind measurements")
 
@@ -45,7 +45,7 @@ with c[2]:
     ligand, _ = search_box(
         "el_ligand",
         "Ligand (CCD code)",
-        lambda: molecule_index(db, None),
+        lambda: molecule_index(db, chembl_names=False),
         modes={"CCD code"},
         help="A CCD code; type a code or ligand name for suggestions",
     )
@@ -54,7 +54,7 @@ with c[3]:
     molecule, _ = search_box(
         "el_molecule",
         "Activity molecule",
-        lambda: molecule_index(db, chembl),
+        lambda: molecule_index(db),
         modes={"ChEMBL ID"},
         help="ChEMBL ID or BindingDB monomer ID (BDBM…); type a name for suggestions",
     )

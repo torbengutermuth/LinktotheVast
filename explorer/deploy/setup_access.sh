@@ -15,10 +15,6 @@ psql -d postgres \
     -v licensed_password="${EXPLORER_LICENSED_PASSWORD:?}" \
     -f - < sql/roles.sql
 for db in ${EXPLORER_DATABASES//,/ }; do
-    case $db in
-        chembl_*) file=sql/chembl_access.sql ;;
-        *) file=sql/linker_access.sql ;;
-    esac
-    echo "$db: $file"
-    psql -d "$db" -f - < "$file"
+    echo "$db: sql/linker_access.sql"
+    psql -d "$db" -f - < sql/linker_access.sql
 done

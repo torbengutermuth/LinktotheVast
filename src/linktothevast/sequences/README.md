@@ -39,12 +39,13 @@ Target linking itself lives next door, in
 3. **Store:** `derived.sequence_alignments` keeps every stored HSP with its
    identity, mismatches, gaps, start and end on both sequences, E-value, bit
    score, and `btop`; `derived.sequence_matches` keeps one row per sequence
-   pair with its best alignment, the coverages, and the flags
+   pair with its chained HSPs merged (`hsp_chain.py`, D3 amendment of
+   2026-12-11), the coverages, and the flags
    `is_best_for_structure`, `is_best_for_activity`, and `is_linked`.
    `derived.run_info` records the BLAST+ version, the parameters, and the
    thresholds.
 4. **Link targets:** two targets are linked if at least one of their sequence
-   pairs passes the rule of D3 (identity ≥ 90 % on the best HSP, the alignment
+   pairs passes the rule of D3 (identity ≥ 90 % over the chained HSPs, the alignment
    covering ≥ 70 % of the shorter sequence, E ≤ 1e-10). Every link keeps the
    strongest pair and how many sequences of each side are linked; nothing is
    ranked or filtered (D3).

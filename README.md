@@ -312,7 +312,8 @@ robust for large molecules). Both sides must be built with the same limit.
 `link sequences` compares every structure sequence with every activity
 sequence using BLAST+ and stores the alignments in
 `derived.sequence_alignments`, with one row per sequence pair in
-`derived.sequence_matches` (best alignment, coverages, best-match flags).
+`derived.sequence_matches` (the pair's chained HSPs merged, coverages, best-match flags;
+D3 amendment of 2026-12-11).
 `link targets` then applies the identity rule of D3 (≥ 90 % identity over
 ≥ 70 % of the shorter sequence, E ≤ 1e-10) and fills `derived.target_links`.
 The hits are cached per content under `DATA_DIR/blast/`, so a rebuild of

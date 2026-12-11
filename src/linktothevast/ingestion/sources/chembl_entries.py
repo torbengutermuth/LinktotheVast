@@ -1,6 +1,9 @@
 """Build the activity side of ``core`` from a restored ChEMBL database.
 
-Tables: ``activity_molecules`` (+ ``activity_molecule_sources``),
+Tables: ``activity_molecules`` (+ ``activity_molecule_sources``, and
+``activity_chembl_molecules`` / ``activity_molecule_names``: the ChEMBL family -- parent
+and salt forms -- of every kept compound with ChEMBL's names and synonyms, so the
+explorer needs no ChEMBL database),
 ``activity_sequences``, ``activity_targets`` (+ ``activity_target_sequences``),
 ``activity_documents``, ``activity_assays``, ``activity_entries`` (molecule,
 target, ChEMBL activity ID), and ``activity_entry_details`` (everything else).
@@ -94,6 +97,8 @@ TABLES = (
     "activity_molecule_parts",
     "activity_molecule_part_stereoisomers",
     "activity_molecule_sources",
+    "activity_chembl_molecules",
+    "activity_molecule_names",
     "activity_sequences",
     "activity_targets",
     "activity_target_sequences",
@@ -430,6 +435,49 @@ LEFT JOIN source src ON src.src_id = s.src_id
 WHERE s.assay_id IN ({LINKABLE_ASSAYS})
 """
 
+#: The ChEMBL family (``molecule_hierarchy``: the parent and every form with that parent)
+#: of each compound with a linkable activity, and the names and synonyms of those
+#: compounds. Restricted to the families of the kept source molecules in :data:`FILL`.
+CHEMBL_FAMILY = f"""
+WITH linkable AS (
+    SELECT DISTINCT molregno FROM activities WHERE assay_id IN ({LINKABLE_ASSAYS})
+), parents AS (
+    SELECT DISTINCT coalesce(h.parent_molregno, l.molregno) AS parent_molregno
+    FROM linkable l LEFT JOIN molecule_hierarchy h ON h.molregno = l.molregno
+)
+SELECT parent_molregno AS molregno FROM parents
+UNION
+SELECT h.molregno FROM molecule_hierarchy h
+WHERE h.parent_molregno IN (SELECT parent_molregno FROM parents)
+"""
+FAMILY_DDL = """
+CREATE TEMP TABLE tmp_chembl_molecules (
+    molregno bigint PRIMARY KEY, chembl_id text, pref_name text, parent_molregno bigint,
+    molecule_type text, max_phase numeric, full_mwt numeric, canonical_smiles text,
+    standard_inchi_key text
+)
+"""
+FAMILY_QUERY = f"""
+SELECT md.molregno, md.chembl_id, md.pref_name, h.parent_molregno, md.molecule_type,
+       md.max_phase, cp.full_mwt, cs.canonical_smiles, cs.standard_inchi_key
+FROM molecule_dictionary md
+LEFT JOIN molecule_hierarchy h ON h.molregno = md.molregno
+LEFT JOIN compound_properties cp ON cp.molregno = md.molregno
+LEFT JOIN compound_structures cs ON cs.molregno = md.molregno
+WHERE md.molregno IN ({CHEMBL_FAMILY})
+"""
+#: Preferred names (``name_type`` ``PREFERRED``) and synonyms with ChEMBL's ``syn_type``.
+NAMES_DDL = """
+CREATE TEMP TABLE tmp_molecule_names (molregno bigint, name text, name_type text)
+"""
+NAMES_QUERY = f"""
+SELECT molregno, pref_name, 'PREFERRED' FROM molecule_dictionary
+WHERE pref_name IS NOT NULL AND molregno IN ({CHEMBL_FAMILY})
+UNION
+SELECT molregno, synonyms, syn_type FROM molecule_synonyms
+WHERE synonyms IS NOT NULL AND molregno IN ({CHEMBL_FAMILY})
+"""
+
 DOCUMENTS_DDL = """
 CREATE TEMP TABLE tmp_documents (
     doc_id bigint PRIMARY KEY, chembl_id text, doc_type text, journal text, year integer,
@@ -490,6 +538,27 @@ FILL = [
     JOIN {C}.activity_molecules m
       ON m.registration_hash = t.registration_hash AND m.source = t.source
     WHERE t.source = '{SOURCE}'
+    """,
+    f"""
+    INSERT INTO {C}.activity_chembl_molecules
+        (activity_chembl_molecule_id, chembl_molregno, chembl_id, pref_name,
+         parent_molregno, molecule_type, max_phase, full_mwt, smiles, inchikey)
+    SELECT row_number() OVER (ORDER BY f.molregno), f.molregno, f.chembl_id, f.pref_name,
+           f.parent_molregno, f.molecule_type, f.max_phase, f.full_mwt, f.canonical_smiles,
+           f.standard_inchi_key
+    FROM tmp_chembl_molecules f
+    WHERE coalesce(f.parent_molregno, f.molregno) IN (
+        SELECT coalesce(k.parent_molregno, k.molregno)
+        FROM tmp_chembl_molecules k
+        JOIN {C}.activity_molecule_sources s ON s.chembl_molregno = k.molregno)
+    """,
+    f"""
+    INSERT INTO {C}.activity_molecule_names
+        (activity_molecule_name_id, activity_chembl_molecule_id, name, name_type)
+    SELECT row_number() OVER (ORDER BY c.activity_chembl_molecule_id, n.name_type, n.name),
+           c.activity_chembl_molecule_id, n.name, n.name_type
+    FROM tmp_molecule_names n
+    JOIN {C}.activity_chembl_molecules c ON c.chembl_molregno = n.molregno
     """,
     KEPT,
     "ANALYZE tmp_kept",
@@ -677,6 +746,8 @@ def _stage(
     for ddl, query, table in (
         (ASSAYS_DDL, ASSAYS_QUERY, "tmp_assays"),
         (DOCUMENTS_DDL, DOCUMENTS_QUERY, "tmp_documents"),
+        (FAMILY_DDL, FAMILY_QUERY, "tmp_chembl_molecules"),
+        (NAMES_DDL, NAMES_QUERY, "tmp_molecule_names"),
         (
             ACTIVITIES_DDL,
             ACTIVITIES_QUERY.replace(
@@ -690,7 +761,13 @@ def _stage(
         transfer(chembl, query, conn, table)
         conn.commit()
     conn.execute(text("CREATE INDEX ON tmp_activities (activity_id)"))
-    for table in ("tmp_targets", "tmp_target_sequences", "tmp_assays", "tmp_documents"):
+    for table in (
+        "tmp_targets",
+        "tmp_target_sequences",
+        "tmp_assays",
+        "tmp_documents",
+        "tmp_chembl_molecules",
+    ):
         conn.execute(text(f"ANALYZE {table}"))
     conn.execute(text("ANALYZE tmp_activities"))
     conn.commit()

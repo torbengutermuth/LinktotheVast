@@ -444,6 +444,43 @@ class ActivityMoleculeSource(Base):
     activity_molecule_id: Mapped[int] = _fk("activity_molecules")
 
 
+class ActivityChemblMolecule(Base):
+    """A ChEMBL compound in the family (``molecule_hierarchy``) of a kept ChEMBL source
+    molecule: the parent and all its salt and other forms, whether or not they are in
+    the build themselves. Copied by ``build activity`` (2026-12-11), so the explorer's
+    name search and its parent/salt-form table need no ChEMBL database."""
+
+    __tablename__ = "activity_chembl_molecules"
+    __table_args__ = SCHEMA
+
+    activity_chembl_molecule_id: Mapped[int] = _key()
+    chembl_molregno: Mapped[int] = mapped_column(BigInteger, unique=True)
+    chembl_id: Mapped[str] = mapped_column(Text)
+    pref_name: Mapped[str | None] = mapped_column(Text)
+    #: ChEMBL's parent (``molecule_hierarchy.parent_molregno``); NULL without a hierarchy row.
+    parent_molregno: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    molecule_type: Mapped[str | None] = mapped_column(Text)
+    max_phase: Mapped[float | None] = mapped_column(Numeric)
+    full_mwt: Mapped[float | None] = mapped_column(Numeric)
+    #: ChEMBL's ``canonical_smiles`` and ``standard_inchi_key`` as ChEMBL has them.
+    smiles: Mapped[str | None] = mapped_column(Text)
+    inchikey: Mapped[str | None] = mapped_column(Text)
+
+
+class ActivityMoleculeName(Base):
+    """A ChEMBL name of a compound in ``activity_chembl_molecules``: its preferred name
+    (``name_type`` ``PREFERRED``) or a synonym with ChEMBL's ``syn_type`` (``TRADE_NAME``,
+    ``INN``, ...)."""
+
+    __tablename__ = "activity_molecule_names"
+    __table_args__ = SCHEMA
+
+    activity_molecule_name_id: Mapped[int] = _key()
+    activity_chembl_molecule_id: Mapped[int] = _fk("activity_chembl_molecules")
+    name: Mapped[str] = mapped_column(Text)
+    name_type: Mapped[str] = mapped_column(Text)
+
+
 class ActivitySequence(Base):
     """A unique protein sequence from ChEMBL (target component or variant)."""
 
@@ -893,15 +930,21 @@ class SequenceAlignment(Base):
     bit_score: Mapped[float] = mapped_column(Float)
     score: Mapped[int] = mapped_column(Integer)
     btop: Mapped[str | None] = mapped_column(Text)
+    #: Part of the pair's chain of collinear HSPs (``sequences/hsp_chain.py``), which
+    #: ``sequence_matches`` merges and the binding-site comparison reads.
+    is_chained: Mapped[bool] = mapped_column(Boolean, server_default="false")
 
 
 class SequenceMatch(Base):
-    """The best alignment of a sequence pair, with the coverages, for querying.
+    """The (chained) alignment of a sequence pair, with the coverages, for querying.
 
     One row per (structure sequence, activity sequence) pair that has a stored
-    alignment: the best HSP's numbers plus what the identity rule of D3 needs.
-    Coverage is the alignment's span on a sequence divided by its length.
-    ``is_linked`` is set by ``link targets`` from the thresholds it ran with.
+    alignment. Since the D3 amendment of 2026-12-11 the numbers are those of the
+    pair's chain of collinear HSPs (``sequences/hsp_chain.py``): identity over
+    all chained columns, coverage as the union of their spans, bit score summed,
+    the best HSP's E-value; for a pair with one HSP, that HSP's. The best HSP
+    alone is kept in ``best_hsp_*``. ``is_linked`` is set by ``link targets``
+    from the thresholds it ran with.
     """
 
     __tablename__ = "sequence_matches"
@@ -929,8 +972,15 @@ class SequenceMatch(Base):
     shorter_coverage: Mapped[float] = mapped_column(Numeric(6, 3))
     evalue: Mapped[float] = mapped_column(Float)
     bit_score: Mapped[float] = mapped_column(Float)
+    #: Identical columns over the chained HSPs.
+    n_identical: Mapped[int | None] = mapped_column(Integer)
     #: Stored alignments of this pair.
     n_hsps: Mapped[int] = mapped_column(SmallInteger)
+    #: HSPs in the pair's chain (1: the best HSP alone).
+    n_chained_hsps: Mapped[int | None] = mapped_column(SmallInteger)
+    #: The best HSP's own identity and coverage of the shorter sequence.
+    best_hsp_identity: Mapped[float | None] = mapped_column(Numeric(6, 3))
+    best_hsp_shorter_coverage: Mapped[float | None] = mapped_column(Numeric(6, 3))
     #: Passes the identity rule of D3 with the thresholds of the last `link targets`.
     is_linked: Mapped[bool] = mapped_column(Boolean, server_default="false")
     #: The pair is this structure sequence's best match (by bit score), or the
@@ -1107,6 +1157,10 @@ class EntryLinkDetail(Base):
     #: (identical, substituted, or gap): 1.0 when the target accounts for the
     #: whole protein part of the site. NULL if the site has no protein residue.
     site_coverage: Mapped[float | None] = mapped_column(Numeric(4, 3))
+    #: ``site_coverage`` is 0: none of the binding-site residues lies in the aligned part
+    #: of the matched protein (the ligand sits on another part of the chain, e.g. a fusion
+    #: partner; ``docs/cases.md`` case 22). Flagged, not removed (2026-12-11).
+    site_outside_match: Mapped[bool | None] = mapped_column(Boolean)
     has_site_mutation: Mapped[bool] = mapped_column(Boolean)
     #: Space separated, e.g. ``A:I315T B:I315T``; NULL without mutations.
     site_mutations: Mapped[str | None] = mapped_column(Text)

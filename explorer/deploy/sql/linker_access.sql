@@ -64,6 +64,12 @@ CREATE VIEW pub_core.activity_molecule_sources AS
                   WHERE m.activity_molecule_id = s.activity_molecule_id
                     AND m.source IS DISTINCT FROM 'pdbbind');
 
+-- ChEMBL compounds (families of the build's ChEMBL molecules) and their names: no PDBbind rows.
+CREATE VIEW pub_core.activity_chembl_molecules AS
+    SELECT * FROM core.activity_chembl_molecules;
+CREATE VIEW pub_core.activity_molecule_names AS
+    SELECT * FROM core.activity_molecule_names;
+
 CREATE VIEW pub_core.activity_molecule_parts AS
     SELECT p.* FROM core.activity_molecule_parts p
     WHERE EXISTS (SELECT 1 FROM core.activity_molecules m

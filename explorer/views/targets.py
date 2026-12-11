@@ -21,7 +21,7 @@ from common import (
 )
 from suggest import search_box
 
-db, _ = sidebar()
+db = sidebar()
 st.title("Targets")
 
 c1, c2 = st.columns([3, 1])

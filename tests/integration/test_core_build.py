@@ -7,6 +7,7 @@ a small fake ChEMBL database with the tables and columns the build reads.
 from __future__ import annotations
 
 import csv
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -196,7 +197,10 @@ CREATE TABLE activities (activity_id bigint, assay_id bigint, doc_id bigint, rec
     bao_endpoint text, activity_comment text, data_validity_comment text,
     potential_duplicate smallint, action_type text, modality text, toid integer,
     src_id integer);
-CREATE TABLE molecule_dictionary (molregno bigint, chembl_id text, chirality smallint);
+CREATE TABLE molecule_dictionary (molregno bigint, chembl_id text, chirality smallint,
+    pref_name text, molecule_type text, max_phase numeric);
+CREATE TABLE molecule_synonyms (molregno bigint, synonyms text, syn_type text);
+CREATE TABLE compound_properties (molregno bigint, full_mwt numeric);
 CREATE TABLE compound_structures (molregno bigint, canonical_smiles text,
     standard_inchi_key text);
 CREATE TABLE molecule_hierarchy (molregno bigint, parent_molregno bigint);
@@ -291,7 +295,48 @@ def test_build_activity(tmp_path, make_pg_database):
     _unwanted_list(linker)
     _fake_chembl(chembl)
 
+    engine = make_engine(chembl)
+    with engine.begin() as conn:
+        # Imatinib (1) with a name and a synonym; its mesylate (9) has no activity but is in
+        # its ChEMBL family, and so is the TFA salt (6).
+        for statement in (
+            "UPDATE molecule_dictionary SET pref_name = 'IMATINIB', max_phase = 4 "
+            "WHERE molregno = 1",
+            "INSERT INTO molecule_dictionary (molregno, chembl_id, pref_name) "
+            "VALUES (9, 'CHEMBL1642', 'IMATINIB MESYLATE')",
+            "INSERT INTO molecule_hierarchy VALUES (1, 1), (6, 1), (9, 1)",
+            "INSERT INTO molecule_synonyms VALUES (1, 'Gleevec', 'TRADE_NAME'), "
+            "(1, 'STI-571', 'RESEARCH_CODE'), (3, 'Unkept', 'OTHER')",
+            "INSERT INTO compound_properties VALUES (1, 493.62)",
+        ):
+            conn.execute(text(statement))
+    engine.dispose()
+
     result = build_activity(linker, chembl, tmp_path, workers=1)
+
+    # ChEMBL families and names of the kept compounds, for the explorer.
+    family = _rows(
+        linker,
+        """SELECT chembl_id, pref_name, parent_molregno, max_phase, full_mwt
+           FROM core.activity_chembl_molecules WHERE coalesce(parent_molregno, 0) = 1
+           ORDER BY chembl_molregno""",
+    )
+    assert [f[0] for f in family] == ["CHEMBL941", "CHEMBL_TFA_SALT", "CHEMBL1642"]
+    assert family[0][1:] == ("IMATINIB", 1, 4, Decimal("493.62"))
+    assert _rows(
+        linker,
+        """SELECT c.chembl_id, n.name, n.name_type FROM core.activity_molecule_names n
+           JOIN core.activity_chembl_molecules c USING (activity_chembl_molecule_id)
+           ORDER BY 1, 3, 2""",
+    ) == [
+        ("CHEMBL1642", "IMATINIB MESYLATE", "PREFERRED"),
+        ("CHEMBL941", "IMATINIB", "PREFERRED"),
+        ("CHEMBL941", "STI-571", "RESEARCH_CODE"),
+        ("CHEMBL941", "Gleevec", "TRADE_NAME"),
+    ]
+    assert not _rows(
+        linker, "SELECT 1 FROM core.activity_chembl_molecules WHERE chembl_id = 'CHEMBL_NOSTRUCT'"
+    )
 
     entries = _rows(
         linker,

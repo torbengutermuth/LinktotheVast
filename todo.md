@@ -35,15 +35,14 @@ Open:
 3. **Paper** (`paper/`): brought to D19/D20/D21 on 2026-12-10, with all numbers regenerated
    from the final build (`paper/analysis/`, `paper/make_numbers.py`) and the five-resource
    comparison (`docs/comparison-five-resources-2026-12-10.md`). Open there: the owner's
-   decisions on case 20 (39 same-InChIKey pairs not linked) and on merging HSPs within a
-   sequence pair for constructs (D3; 860 BioChemGraph and 3,157 ActivityFinder triplets).
-   Example for the merging question: 9RX1 (`docs/cases.md` case 22), turkey β1 receptor with
-   AmpC β-lactamase inserted into ICL3. The 6H7O β1 construct (PDBbind Kd of `P32`) aligns
-   in two HSPs around the insertion. The best HSP covers 64.5 %, so the target is not linked.
-   Merged, the two HSPs would cover 92.8 % at 96.8 %, with all 11 site residues identical.
-   Instead 9RX1's only links are 101 `scaffold` links to AmpC (95.2 %, 99.7 % coverage) with
-   `site_coverage` 0. They are best links without a flag. Related decision: exclude or flag
-   links whose site lies outside the matched protein.
+   decision on case 20 (39 same-InChIKey pairs not linked). **Done 2026-12-11:** HSPs within
+   a sequence pair are chained for constructs (D3 amendment, `sequences/hsp_chain.py`), and
+   links whose site lies outside the matched protein are flagged
+   (`entry_link_details.site_outside_match`, D4), not excluded; 9RX1 (case 22) now links to
+   the 6H7O β1 value at full site coverage. **Still to do:** regenerate the paper numbers
+   (`paper/analysis/`, `paper/make_numbers.py`), the five-resource comparison and the D22
+   exports, which all predate the change (860 BioChemGraph and 3,157 ActivityFinder triplets
+   were in the HSP group).
    The five-set Venn diagram (`paper/analysis/venn_five.py`) is Figure 2 of the manuscript.
 4. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has
    none); a faster tie-break (only enumerate again when a stereo element lies on a

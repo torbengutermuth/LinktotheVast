@@ -24,7 +24,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from linktothevast.sequences.merge import MergedMatch, PairMatch, merge_matches
-from linktothevast.sequences.sites import SiteComparison, SiteResidue, compare_site
+from linktothevast.sequences.sites import Alignment, SiteComparison, SiteResidue, compare_site
 
 
 @dataclass(frozen=True)
@@ -33,9 +33,8 @@ class ChainPair:
 
     chain: str
     pair: PairMatch
-    btop: str
-    structure_start: int
-    activity_start: int
+    #: The pair's chained HSPs, best first: (btop, structure start, activity start).
+    alignments: tuple[Alignment, ...]
     residues: tuple[SiteResidue, ...]
     #: How the activity sequence is named in ``compared_pairs`` (its accession).
     label: str
@@ -66,15 +65,7 @@ def _best_pair_key(candidate: ChainPair) -> tuple:
 def _evaluate(chosen: Sequence[ChainPair]) -> TargetMatch:
     site = SiteComparison()
     for candidate in chosen:
-        site.add(
-            compare_site(
-                candidate.btop,
-                candidate.structure_start,
-                candidate.activity_start,
-                candidate.residues,
-                chain=candidate.chain,
-            )
-        )
+        site.add(compare_site(candidate.alignments, candidate.residues, chain=candidate.chain))
     labels = " ".join(f"{c.chain}:{c.label} {c.pair.identity:.1f}" for c in chosen)
     return TargetMatch(site, merge_matches(c.pair for c in chosen), labels, len(chosen))
 

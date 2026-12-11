@@ -34,7 +34,8 @@ keys: both sides must come from the same sample (D14) and registration (D19;
 [`target_links.py`](target_links.py) (`linktothevast link targets`) fills
 `derived.target_links` from the alignments that `link sequences` stored
 (`../sequences/`, decisions D3 and D15): two targets are linked if at least one
-of their sequence pairs reaches 90 % identity on its best HSP, covering 70 % of
+of their sequence pairs reaches 90 % identity over its chained HSPs (D3 amendment,
+2026-12-11), covering 70 % of
 the shorter sequence, with E ≤ 1e-10. Each link keeps the strongest linked
 sequence pair and how many sequences of each side are linked, out of how many
 the targets have. The thresholds are options, and the run records them in
@@ -54,7 +55,9 @@ molecule is linked to the ligand's, if a linked sequence pair joins a chain
 the copy touches to a sequence of the activity's target. Per (copy, activity
 target) it compares the binding site with the target's sequence
 (`../sequences/sites.py`): every neighbour residue on a compared chain is
-identical, substituted, gap, or unaligned in the best alignment's `btop`.
+identical, substituted, gap, or unaligned in the chained HSPs' `btop`s. A copy
+none of whose protein site residues is compared (`site_coverage` 0) is flagged
+`site_outside_match`.
 `derived.entry_links` holds the links; `derived.entry_link_details` one
 lookup row per link with all identifiers, the molecule link, the identity,
 and the binding-site mutations (`A:I315T`). [`selection.py`](selection.py)

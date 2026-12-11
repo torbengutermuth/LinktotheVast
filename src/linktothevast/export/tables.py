@@ -472,6 +472,14 @@ LIGAND_ACTIVITIES = Table(
             "outside the matched protein (e.g. on a fusion partner).",
         ),
         _c(
+            "site_outside_match",
+            "bool",
+            "d.site_outside_match",
+            "Flag: none of the copy's protein site residues lies within the matched protein "
+            "(site_coverage 0), e.g. a ligand of the fusion partner; empty without protein "
+            "site residues.",
+        ),
+        _c(
             "has_site_mutation",
             "bool",
             "d.has_site_mutation",
@@ -529,7 +537,8 @@ PDB_CHAIN_TARGETS = Table(
     description=(
         "Every protein chain of a PDB entry with a linkable ligand whose sequence matches a "
         "ChEMBL or BindingDB target sequence (identity ≥ 90 % over ≥ 70 % of the shorter "
-        "sequence, E ≤ 1e-10, best HSP), whether or not a ligand of the entry is linked to "
+        "sequence, E ≤ 1e-10, over the chained HSPs), whether or not a ligand of the entry is "
+        "linked to "
         "an activity on that target (`n_entry_links`). Covers only PDB entries with at least "
         "one linkable ligand."
     ),
@@ -620,12 +629,12 @@ PDB_CHAIN_TARGETS = Table(
             "asq.length",
             "Length of the matched target sequence.",
         ),
-        _c("identity", "float64", "m.identity", "Sequence identity (%) of the best HSP."),
+        _c("identity", "float64", "m.identity", "Sequence identity (%) over the chained HSPs."),
         _c(
             "shorter_coverage",
             "float64",
             "m.shorter_coverage",
-            "Coverage (%) of the shorter sequence by the best HSP.",
+            "Coverage (%) of the shorter sequence by the chained HSPs.",
         ),
         _c(
             "structure_coverage",
@@ -640,8 +649,21 @@ PDB_CHAIN_TARGETS = Table(
             "Coverage (%) of the target sequence.",
         ),
         _c("evalue", "float64", "m.evalue", "BLAST E-value of the best HSP."),
-        _c("bit_score", "float64", "m.bit_score", "BLAST bit score of the best HSP."),
+        _c("bit_score", "float64", "m.bit_score", "BLAST bit score, summed over the chained HSPs."),
         _c("n_hsps", "int64", "m.n_hsps", "HSPs BLAST reported for the pair."),
+        _c(
+            "n_chained_hsps",
+            "int64",
+            "m.n_chained_hsps",
+            "HSPs merged into the match: more than 1 for an interrupted construct, e.g. a "
+            "receptor with an inserted fusion partner (D3, 2026-12-11).",
+        ),
+        _c(
+            "best_hsp_shorter_coverage",
+            "float64",
+            "m.best_hsp_shorter_coverage",
+            "Coverage (%) of the shorter sequence by the best HSP alone.",
+        ),
         _c(
             "n_entry_links",
             "int64",

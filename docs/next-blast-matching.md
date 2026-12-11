@@ -69,8 +69,9 @@ uv run linktothevast link targets [--min-identity 90] [--min-coverage 70] \
 
 - `derived.sequence_alignments` — one row per stored HSP: identity, alignment
   length, mismatches, gaps, start/end on both sequences, E-value, bit score,
-  and **`btop`**. `hsp_index = 1` is the best alignment of the pair.
-- `derived.sequence_matches` — one row per sequence pair: its best alignment
+  and **`btop`**. `hsp_index = 1` is the best alignment of the pair; `is_chained`
+  marks the HSPs merged into the match (D3 amendment, 2026-12-11).
+- `derived.sequence_matches` — one row per sequence pair: its chained HSPs merged
   plus `structure_coverage`, `activity_coverage`, `shorter_coverage`,
   `n_hsps`, and the flags `is_best_for_structure`, `is_best_for_activity`,
   `is_linked`. **This is the "best aligned sequences" table**: for the best
@@ -384,7 +385,10 @@ in `derived.entry_link_details` for 3QRJ, the 8 T315I activities have
    HSP (by bit score) decides, and `--max-hsps 10` keeps the others for
    inspection. Note that coverage therefore does **not** sum several domains:
    a chain that matches a ChEMBL sequence in two separate blocks of 40 % each
-   does not reach 70 % and is not linked.
+   does not reach 70 % and is not linked. *Changed on 2026-12-11 (D3 amendment):*
+   collinear HSPs are chained and merged (`sequences/hsp_chain.py`), so an
+   interrupted construct (a fusion insert, an S1S2 domain) is judged as a whole;
+   two domains aligned to the same stretch are still not summed.
 
 **Open risks**
 

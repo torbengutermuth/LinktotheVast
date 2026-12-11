@@ -85,6 +85,14 @@ structure_targets ───┘                    └─ activity_targets (tid, 
   molecules with the same InChIKey share one molecule; each build reports
   these cases (`DATA_DIR/builds/<side>/molecule_duplicates.csv`) and the
   molecules that could not be standardized (`standardization_failures.csv`).
+- **`activity_chembl_molecules`** (2026-12-11, migration 0021): the ChEMBL family
+  (`molecule_hierarchy`: the parent and every form with that parent) of each kept ChEMBL
+  source molecule, also forms without a linkable activity: `chembl_molregno` (unique),
+  `chembl_id`, `pref_name`, `parent_molregno`, `molecule_type`, `max_phase`, `full_mwt`,
+  and ChEMBL's own `smiles`/`inchikey`. **`activity_molecule_names`**: their preferred
+  names (`name_type` `PREFERRED`) and synonyms (ChEMBL's `syn_type`). Both are filled by
+  `build activity`, so the explorer's name search and its parent/salt-form table need no
+  ChEMBL database.
 
 ### Sequences and targets
 
@@ -214,11 +222,14 @@ build.
   `n_identical`, `alignment_length`, `n_mismatches`, `n_gap_opens`, `n_gaps`,
   `structure_start`/`structure_end`, `activity_start`/`activity_end`,
   `evalue`, `bit_score`, `score`, and `btop` (BLAST's trace-back, which
-  reproduces the alignment residue by residue).
-- **`sequence_matches`** (implemented): one row per sequence pair with its best
-  alignment and the derived numbers for querying: `identity`,
+  reproduces the alignment residue by residue), and `is_chained` (the HSP belongs to
+  the pair's chain, D3 amendment of 2026-12-11).
+- **`sequence_matches`** (implemented): one row per sequence pair with its chained
+  HSPs merged (D3 amendment, 2026-12-11) and the derived numbers for querying:
+  `identity`, `n_identical`,
   `structure_coverage`, `activity_coverage`, `shorter_coverage` (the span of
   the alignment over the sequence's length), `evalue`, `bit_score`, `n_hsps`,
+  `n_chained_hsps`, `best_hsp_identity`, `best_hsp_shorter_coverage`,
   and the flags `is_best_for_structure`, `is_best_for_activity`, `is_linked`
   (set by `link targets` from the thresholds it used).
 - **`target_links`** (implemented, `linktothevast link targets`):
@@ -250,8 +261,9 @@ build.
   `n_contact_chains`, `n_compared_chains`, and the binding-site comparison:
   `n_site_residues`, `n_site_identical`, `n_site_substituted`,
   `n_site_gaps`, `n_site_unaligned`, `n_site_other_chain_residues`,
-  `site_coverage`, `has_site_mutation`, `site_mutations` (e.g. `A:I315T`),
-  `target_type`, and the best-link annotation (D4), per activity source:
+  `site_coverage`, `site_outside_match` (no protein site residue compared, i.e.
+  `site_coverage` 0; NULL without protein site residues; 2026-12-11),
+  `has_site_mutation`, `site_mutations` (e.g. `A:I315T`), `target_type`, and the best-link annotation (D4), per activity source:
   `target_rank` (rank of the link's target among the copy's targets of the
   same source at the copy's best molecule level in that source; NULL below
   it), `is_best_link`, `n_best_targets`. The best links of all copies:

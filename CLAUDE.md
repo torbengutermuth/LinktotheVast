@@ -8,7 +8,8 @@ LinktotheVast (package and CLI `linktothevast`) links **activity entries** (ChEM
 **structure entries** (PDB, PDBbind). A pair is linked only when their
 molecules are linked (RDKit-based registry: `identical` / `processed_identical` /
 `stereo_subset` / `stereo_different` / `scaffold`; `parent` and `set_subset` before 2026-12-09) **and** their targets are linked
-(BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10).
+(BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10, over the
+pair's chained HSPs since 2026-12-11).
 
 **Status:** early. Implemented: downloading PDB and ChEMBL, loading them into
 PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
@@ -45,7 +46,10 @@ stable public IDs (D20, schema `ids`, migration 0018) with UniProt accessions pe
 SIFTS as fourth PDB part, migration 0019; their UniProt sequences in `uniprot_staging`,
 `download|load uniprot`) are built on the sample and the full `linker` (2026-12-10, at 0019,
 data release `2026.12`; D19 "Full run with the fourth step"). `registry build|compare` (schema `registry`, lwreg's tables, sample
-only) is the cross-check (`docs/cases.md` case 17).
+only) is the cross-check (`docs/cases.md` case 17). On 2026-12-11 the D3 amendment (chained HSPs, `sequences/hsp_chain.py`), the
+`site_outside_match` flag (D4) and the ChEMBL family/name tables for the explorer (migrations
+0020, 0021) were run on the sample and the full `linker` (link steps again; the ChEMBL tables
+filled once for the existing builds, filled by `build activity` from now on).
 
 ## Commands
 
@@ -180,7 +184,9 @@ ingestion/entries.py      shared build steps: spawn pool registration (registrat
                           (DATA_DIR/builds/<side>/), core.build_info
 ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
 ingestion/sources/chembl_entries.py build_activity: define_targets (one variant target per
-                          variant sequence, <name>_variant<n>, D16), COPY from
+                          variant sequence, <name>_variant<n>, D16); the kept compounds'
+                          ChEMBL families and names (activity_chembl_molecules,
+                          activity_molecule_names: the explorer needs no ChEMBL DB); COPY from
                           chembl_<v> into session temp tables, SQL → core.activity_*
 ingestion/sources/pdbbind/ D17: index.py (pure parsers, ChEMBL-style normalization: nM, pChEMBL
                           only for "=", ChEMBL's UO/QUDT/BAO IDs), download.py (registers a
@@ -201,7 +207,12 @@ linking/sides.py          require_matching_builds: both sides from comparable bu
 linking/target_links.py   link_targets: D3 rule over derived.sequence_matches -> target_links
 linking/entry_links.py    link_entries: per ligand copy, molecule link AND linked sequence pair on a
                           touched chain -> entry_links; binding-site comparison -> entry_link_details
-sequences/sites.py        compare_site: neighbour residues through btop (identical/substituted/gap/unaligned)
+sequences/sites.py        compare_site: neighbour residues through the chained HSPs' btops
+                          (identical/substituted/gap/unaligned); site_coverage 0 is flagged
+                          entry_link_details.site_outside_match (kept, not excluded)
+sequences/hsp_chain.py    D3 amendment (2026-12-11): chain a pair's collinear HSPs (>= 70 %,
+                          overlap <= 10) and merge identity, coverage, bit score; used by
+                          search.chain_pairs; sequence_alignments.is_chained marks the chain
 sequences/merge.py        merge_matches: distinct compared pairs -> merged identity, bit score, coverage
 sequences/target_match.py match_target: per (copy, target) which pairs count (several only for
                           complex-like target types), compared and merged

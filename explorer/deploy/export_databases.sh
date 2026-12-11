@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Dump the databases the public explorer serves, on the workstation (repository compose.yaml).
 #
-#   explorer/deploy/export_databases.sh OUTDIR [DATABASE ...]    # default: linker chembl_37
+#   explorer/deploy/export_databases.sh OUTDIR [DATABASE ...]    # default: linker
 #
 # One custom-format dump per database (OUTDIR/<db>.dump), for restore_databases.sh on the
-# server. linker is ~50 GB and chembl_37 ~22 GB in the database; the dumps are a fraction of
-# that, but check the free space of OUTDIR first.
+# server. linker is ~50 GB in the database; the dump is a fraction of that, but check the
+# free space of OUTDIR first. No ChEMBL database is needed: the explorer reads ChEMBL's names
+# and salt forms from linker (core.activity_chembl_molecules, built by build activity).
 #
 # The linker dump CONTAINS PDBbind data (logged-in users see it), and PDBbind may not be
 # redistributed: copy it only to the server (scp/rsync over ssh), never to a shared place.
@@ -14,7 +15,7 @@ set -euo pipefail
 
 out=${1:?usage: export_databases.sh OUTDIR [DATABASE ...]}
 shift
-if [[ $# -gt 0 ]]; then databases=("$@"); else databases=(linker chembl_37); fi
+if [[ $# -gt 0 ]]; then databases=("$@"); else databases=(linker); fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
 

@@ -113,3 +113,13 @@ def test_sequence_panel_gets_the_structure_colours_and_readable_letters():
     assert "rgb(193, 21, 79)" in css and "rgb(0, 106, 128)" in css
     assert "rgb(154, 154, 154)" not in css and "rgb(230, 184, 0)" not in css
     assert css in molstar.viewer_html(view)
+
+
+def test_chained_hsps_cover_both_sides_of_an_insertion():
+    from residues import compare_chain_hsps
+
+    # Structure 1-3 and 7-9 align to activity 1-3 and 4-6; 4-6 is an inserted partner.
+    chain = compare_chain_hsps("MKTGGGAYQ", [("3", 1, 1), ("1YF1", 7, 4)])
+    counts = chain.counts()
+    assert (counts["identical"], counts["substituted"], counts["unaligned"]) == (5, 1, 3)
+    assert chain.by_position()[8].activity_residue == "F"

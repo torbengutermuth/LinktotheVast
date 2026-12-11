@@ -298,11 +298,6 @@ def linker_databases() -> list[str]:
     return sorted(names, key=lambda d: (d != "linker", d))
 
 
-def chembl_databases() -> list[str]:
-    names = [d for d in databases() if re.fullmatch(r"chembl_\d+", d)]
-    return sorted(names, key=lambda d: -int(d.split("_")[1]))
-
-
 @st.cache_resource
 def _lockout():
     from auth import Lockout
@@ -341,21 +336,19 @@ def _login_box() -> None:
         )
 
 
-def sidebar() -> tuple[str, str | None]:
-    """Database pickers shared by all pages; returns (linker database, ChEMBL database)."""
+def sidebar() -> str:
+    """Database picker shared by all pages; returns the linker database."""
     if public_mode():
         _login_box()
     linkers = linker_databases()
-    chembls = chembl_databases()
     db = st.sidebar.selectbox("Linker database", linkers, key="linker_db")
-    chembl = st.sidebar.selectbox("ChEMBL database", chembls, key="chembl_db") if chembls else None
     st.sidebar.caption("Read-only connections. Statistics are cached for 6 hours.")
     if licensed() and st.sidebar.button("Clear cache"):
         st.cache_data.clear()
         draw_svg.cache_clear()
         _molecule_index.clear()
         _target_index.clear()
-    return db, chembl
+    return db
 
 
 def pdbbind_hidden_note(what: str = "PDBbind data") -> None:
@@ -597,7 +590,7 @@ def _optional(database: str, sql: str) -> pd.DataFrame:
 
 
 @st.cache_resource(ttl=CACHE_TTL, show_spinner="Reading names for suggestions …")
-def _molecule_index(tier: str, database: str, chembl: str | None) -> pd.DataFrame:
+def _molecule_index(tier: str, database: str, chembl_names: bool) -> pd.DataFrame:
     del tier  # keys the cache: query() reads the tier from the session
     frames = []
     ccd = _optional(
@@ -615,10 +608,13 @@ def _molecule_index(tier: str, database: str, chembl: str | None) -> pd.DataFram
             "CCD code",
         )
     )
-    if chembl:
+    if chembl_names:
+        # ChEMBL's names of the build's compounds and their salt forms, copied by
+        # ``build activity`` (core.activity_chembl_molecules, activity_molecule_names).
         names = _optional(
-            chembl,
-            "SELECT chembl_id, pref_name FROM molecule_dictionary WHERE pref_name IS NOT NULL",
+            database,
+            """SELECT chembl_id, pref_name FROM core.activity_chembl_molecules
+               WHERE pref_name IS NOT NULL""",
         )
         frames.append(
             _labelled(
@@ -630,9 +626,11 @@ def _molecule_index(tier: str, database: str, chembl: str | None) -> pd.DataFram
             )
         )
         synonyms = _optional(
-            chembl,
-            """SELECT DISTINCT s.synonyms AS synonym, md.chembl_id, md.pref_name
-               FROM molecule_synonyms s JOIN molecule_dictionary md USING (molregno)""",
+            database,
+            """SELECT DISTINCT n.name AS synonym, c.chembl_id, c.pref_name
+               FROM core.activity_molecule_names n
+               JOIN core.activity_chembl_molecules c USING (activity_chembl_molecule_id)
+               WHERE n.name_type <> 'PREFERRED'""",
         )
         if not synonyms.empty:
             other = synonyms.pref_name.notna() & (
@@ -710,10 +708,11 @@ def _target_index(tier: str, database: str) -> pd.DataFrame:
     return make_index(frames)
 
 
-def molecule_index(database: str, chembl: str | None) -> pd.DataFrame:
-    """Names for the molecule search fields: CCD components in the build, ChEMBL preferred
-    names and synonyms (:mod:`suggest`)."""
-    return _molecule_index(tier(), database, chembl)
+def molecule_index(database: str, *, chembl_names: bool = True) -> pd.DataFrame:
+    """Names for the molecule search fields: CCD components in the build and, unless
+    ``chembl_names`` is false, ChEMBL preferred names and synonyms of the build's
+    compounds (:mod:`suggest`)."""
+    return _molecule_index(tier(), database, chembl_names)
 
 
 def target_index(database: str) -> pd.DataFrame:

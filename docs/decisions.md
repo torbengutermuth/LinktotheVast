@@ -109,7 +109,8 @@ How the types combine and are computed:
 - Two targets are linked if at least one sequence pair between them passes
   the identity rule below.
 - **Identity rule [Q2]:**
-  - identity ≥ 90 % on the best HSP;
+  - identity ≥ 90 % over the chained HSPs (best HSP only until 2026-12-11; amendment
+    below);
   - the alignment covers ≥ 70 % of the shorter sequence;
   - E-value ≤ 1e-10;
   - sequences shorter than 30 residues are not BLASTed.
@@ -126,6 +127,64 @@ How the types combine and are computed:
     version and parameters recorded per run;
   - structure sequences are the PDB entity sequences (SEQRES);
   - for ChEMBL activities on variants, the variant sequence is used.
+- **Amendment: chained HSPs** (decided by the owner on 2026-12-11, `sequences/hsp_chain.py`).
+  BLAST reports an interrupted construct as several HSPs. Examples:
+  - a GPCR with a fusion partner inserted into a loop aligns before and after the
+    insertion;
+  - an S1S2 glutamate-receptor domain (two pieces joined by a Gly-Thr linker) aligns to
+    both pieces;
+  - a kinase without its insert domain aligns on either side of the deletion.
+
+  With the best HSP alone such pairs failed the 70 % coverage (9RX1 against the 6H7O
+  β1-adrenergic construct: 64.5 %, `docs/cases.md` case 22). Now:
+  - **The chain** starts with the best HSP (bit score) and adds the others, best first,
+    if each has ≥ 70 % identity (the storage threshold) and is collinear with every
+    chained HSP: in the same order on both sequences, overlapping by at most 50 residues
+    on either, and not contained in one. A repeat that aligns twice to the same stretch
+    is not chained. The overlap is needed because BLAST extends an HSP into the
+    inserted partner while the score holds: 31 residues for the A2a-BRIL fusions (4EIY)
+    and for 6OHR (PLD1 with a deleted loop) against rat PLD1. On the full data a limit of 10 linked 4
+    more pairs than the best HSP alone would, 30 linked 406, 50 linked 843 and 75 linked
+    852.
+  - **Merged values:**
+    - identity = identical / aligned columns, where a column whose structure or activity
+      position a better HSP already aligned is not counted again (from the `btop`), so
+      an overlap counts once;
+    - coverage = the union of the spans;
+    - bit score = Σ;
+    - E-value = the best HSP's.
+
+    They are stored in `sequence_matches`, so the storage thresholds (D15), this rule,
+    the entry links and the exports all use them. `n_chained_hsps`,
+    `best_hsp_identity` and `best_hsp_shorter_coverage` keep the best HSP's own values.
+    `sequence_alignments.is_chained` marks the chained HSPs.
+  - **Binding-site comparison** (D4) runs through all chained HSPs: a site split by the
+    insertion is compared on both sides of it.
+
+  **On the 1/10 sample:**
+  - 630 sequence pairs now link that did not before: GluA/kainate S1S2 (best HSP about
+    55 % coverage, chained 99 %), Kit without its kinase insert, DDB1ΔBPB, BACE1 isoforms,
+    A2a-BRIL, PDBbind constructs;
+  - 4 pairs no longer link: the best HSP had 90–92 % identity over 72–83 % coverage,
+    the chain 88–90 % over 98–100 %;
+  - linked pairs went from 28,179 to 28,805, entry links from 71,281 to 77,082.
+
+  **On the full data** (`linker`, 2026-12-11, `link sequences --reload-only`, `link
+  targets`, `link entries`):
+
+  | | before | chained |
+  | --- | ---: | ---: |
+  | linked sequence pairs | 284,532 | 288,535 (4,049 new, 46 lost) |
+  | target links | 552,436 | 559,554 |
+  | entry links | 3,447,165 | 3,502,330 |
+  | entry links, levels 1–4, without PDBbind | 665,162 | 693,057 |
+  | entry links, levels 1–4, all sources | 734,016 | 763,202 |
+  | best links | 914,471 | 930,810 |
+
+  Examples (cases 22–25): 9RX1 to the 6H7O β1 construct, 1FTJ to GluA2 (99.2 % over
+  98.9 %), 4EIY to A2a (92.7 % over 76.5 %), 1T46 to Kit (98.1 % over 100 %). The 46 lost pairs are borderline: their
+  best HSP passed narrowly, and the chain as a whole is just under 90 %.
+  `site_outside_match` marks 1,531 links (572 ChEMBL, 11 BindingDB, 948 PDBbind).
 
 ### D4. Entry links: Accepted (implemented 2026-12-03)
 
@@ -158,7 +217,15 @@ are linked **and** their targets are linked. Each entry link records:
   mutations, listed as `chain:<structure residue><PDB number><activity
   residue>` (`-` for a gap). Unaligned residues are counted separately.
   Residues on touched chains without a linked sequence are not compared, only
-  counted.
+  counted. Since 2026-12-11 the alignment is the pair's chained HSPs (D3 amendment); the
+  best HSP decides where two overlap.
+- **Site outside the match** (owner decision 2026-12-11: flag, do not exclude):
+  `entry_link_details.site_outside_match` is true when none of the copy's protein site
+  residues could be compared (`site_coverage` 0), e.g. a ligand of the fusion partner
+  linked through the receptor's sequence (9RX1's AmpC ligands, case 22). It is NULL for a
+  copy without protein site residues. Such links stay in the data and in the exports
+  (`ligand_activities.site_outside_match`); `site_coverage` already ranks them last among
+  a copy's targets.
 - **Two tables:** `derived.entry_links` holds only the links (structure
   entry, ligand copy, activity entry); `derived.entry_link_details` is a 1:1
   lookup table with everything about a link (identifiers, molecule link,
@@ -471,8 +538,10 @@ sample and run on the full data on 2026-12-03.
   the rule can be relaxed without a new search.
 - **Coverage** is the alignment's span on a sequence (`end - start + 1`) over
   that sequence's length, not the alignment length, which insertions can make
-  longer than the sequence. Identity and coverage come from the best HSP, so
-  coverage is not summed over several domains.
+  longer than the sequence. Identity and coverage come from the pair's chained HSPs
+  (D3 amendment, 2026-12-11; the best HSP alone before): collinear HSPs only, so two
+  domains aligned to the same stretch are not summed. Chaining runs in Python per chunk
+  (`search.chain_pairs`) on the pairs with several HSPs; single-HSP pairs stay in SQL.
 - **Fixed `-dbsize`** (1e9 letters): an E-value depends on the size of the
   searched database, and without this the threshold of D3 would mean something
   different in a sample build (D14) than in a full one.
@@ -1194,7 +1263,7 @@ without PDBbind. The owner decided:
 Implemented as `linktothevast export [--with-pdbbind]` (`export/tables.py`,
 `export/write.py`):
 
-- **Tables:** `ligand_activities` (76 columns: structure, activity value, assay,
+- **Tables:** `ligand_activities` (77 columns: structure, activity value, assay,
   document, target, and the link with its binding-site comparison, best link and a
   high-quality flag, the manuscript's definition), `pdb_chain_targets` (one row per PDB
   protein chain, activity target and matched target sequence where

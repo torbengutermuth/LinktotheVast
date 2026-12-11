@@ -3,9 +3,11 @@
 The binding site of a ligand copy is the set of residues RCSB lists within
 ~5 Å of it (``pdb_staging.ligand_neighbor_residues``), each with its position
 in the chain's entity sequence (``target_seq_id``, the 1-based index into the
-stored SEQRES sequence). Given the best BLAST alignment between that chain's
-sequence (the query) and an activity sequence (the subject), every residue
-falls into one class (decided 2026-12-03, decision D4):
+stored SEQRES sequence). Given the BLAST alignment between that chain's
+sequence (the query) and an activity sequence (the subject) -- the pair's chained
+HSPs (``sequences/hsp_chain.py``), so a site split by an inserted fusion partner
+is compared on both sides of the insertion -- every residue falls into one class
+(decided 2026-12-03, decision D4):
 
 - ``identical``: the activity sequence has the same residue there;
 - ``substituted``: it has another residue (``X`` counts as a residue like
@@ -59,20 +61,26 @@ class SiteComparison:
         self.mutations.extend(other.mutations)
 
 
+#: One HSP: BLAST's ``btop`` with its ``qstart`` (structure) and ``sstart`` (activity).
+Alignment = tuple[str, int, int]
+
+
 def compare_site(
-    btop: str,
-    structure_start: int,
-    activity_start: int,
+    alignments: Sequence[Alignment],
     residues: Iterable[SiteResidue],
     *,
     chain: str = "",
 ) -> SiteComparison:
-    """Classify each binding-site residue through the alignment ``btop`` (module docstring).
+    """Classify each binding-site residue through the alignments (module docstring).
 
-    ``structure_start``/``activity_start`` are BLAST's ``qstart``/``sstart``;
-    ``chain`` (author chain ID) prefixes the mutation labels.
+    ``alignments`` are the pair's chained HSPs, best first; where two overlap, the
+    earlier one decides. ``chain`` (author chain ID) prefixes the mutation labels.
     """
-    aligned = {c.query_position: c for c in columns(btop, structure_start, activity_start)}
+    aligned = {}
+    for btop, structure_start, activity_start in alignments:
+        for column in columns(btop, structure_start, activity_start):
+            if column.query_position is not None:
+                aligned.setdefault(column.query_position, column)
     result = SiteComparison()
     for residue in residues:
         result.n_residues += 1

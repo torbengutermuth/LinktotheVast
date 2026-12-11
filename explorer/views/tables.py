@@ -13,7 +13,7 @@ from sqlalchemy import exc
 
 from common import databases, licensed, query, run, show_table, sidebar
 
-linker_db, _ = sidebar()
+linker_db = sidebar()
 st.title("Tables & SQL")
 
 dbs = databases()

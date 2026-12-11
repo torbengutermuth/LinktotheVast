@@ -9,8 +9,12 @@
    activity set as the database) into one tabular hit file per chunk.
 3. Loads the hit files into ``derived.sequence_alignments`` (all stored HSPs,
    with BLAST's trace-back) and ``derived.sequence_matches`` (one row per
-   sequence pair: its best alignment, the coverages, and the best-match flags),
-   mapping the MD5s back to the current keys.
+   sequence pair: its chained alignment, the coverages, and the best-match flags),
+   mapping the MD5s back to the current keys. A pair with several HSPs is
+   merged over its collinear HSPs (``sequences/hsp_chain.py``, D3 amendment of
+   2026-12-11), so an interrupted construct (a GPCR with an inserted fusion
+   partner, a two-segment ligand-binding domain) is judged as a whole; the
+   chained HSPs are marked ``is_chained``.
 
 Why it is organized this way:
 
@@ -32,8 +36,8 @@ Why it is organized this way:
   threshold costs a reload, not a new search.
 
 A sequence pair's hits all come from the same chunk (a query sequence is in
-exactly one chunk), so the per-pair work -- ranking the HSPs, picking the best
-one -- is done per chunk file and the staging table stays small.
+exactly one chunk), so the per-pair work -- ranking and chaining the HSPs --
+is done per chunk file and the staging table stays small.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ import subprocess
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +56,7 @@ from sqlalchemy import Connection, text
 
 from linktothevast.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
 from linktothevast.ingestion.base import Manifest, utc_now
+from linktothevast.ingestion.entries import copy_rows
 from linktothevast.linking.sides import (
     MUST_MATCH_SEQUENCES,
     LinkError,
@@ -58,6 +64,13 @@ from linktothevast.linking.sides import (
 )
 from linktothevast.sequences import blast
 from linktothevast.sequences.fasta import MIN_SEQUENCE_LENGTH, write_fasta
+from linktothevast.sequences.hsp_chain import (
+    MAX_OVERLAP,
+    MIN_HSP_IDENTITY,
+    Hsp,
+    chain_hsps,
+    merge_chain,
+)
 from linktothevast.sequences.rules import (
     STORE_MIN_COVERAGE,
     STORE_MIN_IDENTITY,
@@ -105,6 +118,10 @@ class SearchResult:
     n_alignments: int = 0
     n_matches: int = 0
     n_linked_matches: int = 0
+    #: Pairs with several HSPs that were chained (D3 amendment), and stored matches
+    #: whose chain has more than one HSP.
+    n_multi_hsp_pairs: int = 0
+    n_chained_matches: int = 0
     seconds: dict[str, float] = field(default_factory=dict)
 
 
@@ -274,6 +291,7 @@ def search_chunks(
 
 HITS_DDL = """
 CREATE TEMP TABLE tmp_hits (
+    hit_id bigserial,
     structure_md5 text, activity_md5 text, identity numeric, alignment_length integer,
     n_mismatches integer, n_gap_opens integer, n_gaps integer,
     structure_start integer, structure_end integer, activity_start integer, activity_end integer,
@@ -290,21 +308,66 @@ SHORTER_COVERAGE = (
     f"ELSE {ACTIVITY_COVERAGE} END"
 )
 
-#: The best alignment of every sequence pair in the chunk, with its coverages.
-BEST_DDL = f"""
-CREATE TEMP TABLE tmp_best AS
-SELECT DISTINCT ON (h.structure_md5, h.activity_md5)
-       h.structure_md5, h.activity_md5, h.identity, h.alignment_length, h.n_mismatches,
-       h.n_gaps, h.evalue, h.bit_score,
-       COUNT(*) OVER (PARTITION BY h.structure_md5, h.activity_md5) AS n_hsps,
-       {STRUCTURE_COVERAGE} AS structure_coverage,
-       {ACTIVITY_COVERAGE} AS activity_coverage,
-       {SHORTER_COVERAGE} AS shorter_coverage
-FROM tmp_hits h
-ORDER BY h.structure_md5, h.activity_md5, h.bit_score DESC, h.evalue, h.alignment_length DESC
+#: HSPs per sequence pair of the chunk, and the best HSP identity.
+PAIRS_DDL = """
+CREATE TEMP TABLE tmp_pairs AS
+SELECT structure_md5, activity_md5, COUNT(*) AS n_hsps, max(identity) AS max_identity
+FROM tmp_hits GROUP BY 1, 2
 """
 
-#: Pairs worth storing: the thresholds apply to the pair's best alignment, so a
+#: The HSPs of the pairs with several, for chaining in Python (``sequences/hsp_chain.py``);
+#: a pair none of whose HSPs reaches the storage identity cannot be stored anyway.
+MULTI_HITS = """
+SELECT h.structure_md5, h.activity_md5, h.hit_id, h.identity, h.n_identical,
+       h.alignment_length, h.n_mismatches, h.n_gaps, h.structure_start, h.structure_end,
+       h.activity_start, h.activity_end, h.structure_length, h.activity_length, h.evalue,
+       h.bit_score, h.btop
+FROM tmp_hits h
+JOIN tmp_pairs p ON p.structure_md5 = h.structure_md5 AND p.activity_md5 = h.activity_md5
+WHERE p.n_hsps > 1 AND p.max_identity >= :min_identity
+ORDER BY h.structure_md5, h.activity_md5
+"""
+
+CHAINED_DDL = "CREATE TEMP TABLE tmp_chained (hit_id bigint PRIMARY KEY)"
+MERGED_DDL = """
+CREATE TEMP TABLE tmp_merged (
+    structure_md5 text, activity_md5 text, identity numeric, n_identical integer,
+    alignment_length integer, n_mismatches integer, n_gaps integer,
+    evalue double precision, bit_score double precision, structure_coverage numeric,
+    activity_coverage numeric, shorter_coverage numeric, best_hsp_identity numeric,
+    best_hsp_shorter_coverage numeric, n_chained_hsps integer
+)
+"""
+MERGED_COLUMNS = (
+    "structure_md5", "activity_md5", "identity", "n_identical", "alignment_length",
+    "n_mismatches", "n_gaps", "evalue", "bit_score", "structure_coverage", "activity_coverage",
+    "shorter_coverage", "best_hsp_identity", "best_hsp_shorter_coverage", "n_chained_hsps",
+)  # fmt: skip
+
+#: Every sequence pair of the chunk with its (chained) match: a pair with one HSP as it
+#: is, a pair with several as merged in Python (D3 amendment, 2026-12-11).
+BEST_DDL = f"""
+CREATE TEMP TABLE tmp_best AS
+SELECT h.structure_md5, h.activity_md5, h.identity, h.n_identical, h.alignment_length,
+       h.n_mismatches, h.n_gaps, h.evalue, h.bit_score, p.n_hsps,
+       {STRUCTURE_COVERAGE} AS structure_coverage,
+       {ACTIVITY_COVERAGE} AS activity_coverage,
+       {SHORTER_COVERAGE} AS shorter_coverage,
+       h.identity AS best_hsp_identity, {SHORTER_COVERAGE} AS best_hsp_shorter_coverage,
+       1 AS n_chained_hsps
+FROM tmp_hits h
+JOIN tmp_pairs p ON p.structure_md5 = h.structure_md5 AND p.activity_md5 = h.activity_md5
+WHERE p.n_hsps = 1
+UNION ALL
+SELECT m.structure_md5, m.activity_md5, m.identity, m.n_identical, m.alignment_length,
+       m.n_mismatches, m.n_gaps, m.evalue, m.bit_score, p.n_hsps, m.structure_coverage,
+       m.activity_coverage, m.shorter_coverage, m.best_hsp_identity,
+       m.best_hsp_shorter_coverage, m.n_chained_hsps
+FROM tmp_merged m
+JOIN tmp_pairs p ON p.structure_md5 = m.structure_md5 AND p.activity_md5 = m.activity_md5
+"""
+
+#: Pairs worth storing: the thresholds apply to the pair's (chained) match, so a
 #: stored pair keeps all of its alignments.
 KEPT_DDL = """
 CREATE TEMP TABLE tmp_kept AS
@@ -317,28 +380,33 @@ INSERT_ALIGNMENTS = f"""
 INSERT INTO {D}.sequence_alignments
     (structure_sequence_id, activity_sequence_id, hsp_index, identity, n_identical,
      alignment_length, n_mismatches, n_gap_opens, n_gaps, structure_start, structure_end,
-     activity_start, activity_end, evalue, bit_score, score, btop)
+     activity_start, activity_end, evalue, bit_score, score, btop, is_chained)
 SELECT s.structure_sequence_id, a.activity_sequence_id,
        row_number() OVER (
            PARTITION BY s.structure_sequence_id, a.activity_sequence_id
-           ORDER BY h.bit_score DESC, h.evalue, h.structure_start, h.activity_start),
+           ORDER BY h.bit_score DESC, h.evalue, h.structure_start, h.activity_start, h.hit_id),
        h.identity, h.n_identical, h.alignment_length, h.n_mismatches, h.n_gap_opens, h.n_gaps,
        h.structure_start, h.structure_end, h.activity_start, h.activity_end,
-       h.evalue, h.bit_score, h.score, h.btop
+       h.evalue, h.bit_score, h.score, h.btop,
+       k.n_hsps = 1 OR c.hit_id IS NOT NULL
 FROM tmp_hits h
 JOIN tmp_kept k ON k.structure_md5 = h.structure_md5 AND k.activity_md5 = h.activity_md5
 JOIN {C}.structure_sequences s ON s.sequence_md5 = h.structure_md5
 JOIN {C}.activity_sequences a ON a.sequence_md5 = h.activity_md5
+LEFT JOIN tmp_chained c ON c.hit_id = h.hit_id
 ON CONFLICT DO NOTHING
 """
 
 INSERT_MATCHES = f"""
 INSERT INTO {D}.sequence_matches
-    (structure_sequence_id, activity_sequence_id, identity, alignment_length, n_mismatches,
-     n_gaps, structure_coverage, activity_coverage, shorter_coverage, evalue, bit_score, n_hsps)
-SELECT s.structure_sequence_id, a.activity_sequence_id, b.identity, b.alignment_length,
-       b.n_mismatches, b.n_gaps, b.structure_coverage, b.activity_coverage, b.shorter_coverage,
-       b.evalue, b.bit_score, LEAST(k.n_hsps, 32767)
+    (structure_sequence_id, activity_sequence_id, identity, n_identical, alignment_length,
+     n_mismatches, n_gaps, structure_coverage, activity_coverage, shorter_coverage, evalue,
+     bit_score, n_hsps, n_chained_hsps, best_hsp_identity, best_hsp_shorter_coverage)
+SELECT s.structure_sequence_id, a.activity_sequence_id, b.identity, b.n_identical,
+       b.alignment_length, b.n_mismatches, b.n_gaps, b.structure_coverage,
+       b.activity_coverage, b.shorter_coverage, b.evalue, b.bit_score,
+       LEAST(k.n_hsps, 32767), LEAST(b.n_chained_hsps, 32767), b.best_hsp_identity,
+       b.best_hsp_shorter_coverage
 FROM tmp_best b
 JOIN tmp_kept k ON k.structure_md5 = b.structure_md5 AND k.activity_md5 = b.activity_md5
 JOIN {C}.structure_sequences s ON s.sequence_md5 = b.structure_md5
@@ -368,6 +436,60 @@ FROM ranked r
 WHERE r.structure_sequence_id = m.structure_sequence_id
   AND r.activity_sequence_id = m.activity_sequence_id
 """
+
+
+def chain_pairs(conn: Connection, *, min_identity: float) -> int:
+    """Chain the HSPs of every pair with several (``sequences/hsp_chain.py``) into
+    ``tmp_merged`` (one row per pair) and ``tmp_chained`` (the HSPs used); return the
+    number of pairs."""
+    result = conn.execute(text(MULTI_HITS), {"min_identity": min_identity})
+    merged_rows: list[tuple] = []
+    chained_ids: list[tuple[int]] = []
+    for (structure_md5, activity_md5), rows in groupby(result, key=lambda r: (r[0], r[1])):
+        hsps = [
+            Hsp(
+                hit_id=r.hit_id,
+                identity=float(r.identity),
+                n_identical=r.n_identical,
+                alignment_length=r.alignment_length,
+                n_mismatches=r.n_mismatches,
+                n_gaps=r.n_gaps,
+                structure_start=r.structure_start,
+                structure_end=r.structure_end,
+                activity_start=r.activity_start,
+                activity_end=r.activity_end,
+                structure_length=r.structure_length,
+                activity_length=r.activity_length,
+                evalue=r.evalue,
+                bit_score=r.bit_score,
+                btop=r.btop,
+            )
+            for r in rows
+        ]
+        match = merge_chain(chain_hsps(hsps))
+        merged_rows.append(
+            (
+                structure_md5,
+                activity_md5,
+                match.identity,
+                match.n_identical,
+                match.alignment_length,
+                match.n_mismatches,
+                match.n_gaps,
+                match.evalue,
+                match.bit_score,
+                match.structure_coverage,
+                match.activity_coverage,
+                match.shorter_coverage,
+                match.best_hsp_identity,
+                match.best_hsp_shorter_coverage,
+                match.n_chained,
+            )  # fmt: skip
+        )
+        chained_ids.extend((hit_id,) for hit_id in match.hit_ids)
+    copy_rows(conn, "tmp_merged", MERGED_COLUMNS, merged_rows)
+    copy_rows(conn, "tmp_chained", ("hit_id",), chained_ids)
+    return len(merged_rows)
 
 
 def copy_hits(conn: Connection, path: Path) -> int:
@@ -408,6 +530,14 @@ def load_hits(
         conn.execute(text("TRUNCATE tmp_hits"))
         result.n_hits += copy_hits(conn, path)
         conn.execute(text("ANALYZE tmp_hits"))
+        conn.execute(text(PAIRS_DDL))
+        conn.execute(text("CREATE INDEX ON tmp_pairs (structure_md5, activity_md5)"))
+        conn.execute(text("ANALYZE tmp_pairs"))
+        conn.execute(text(CHAINED_DDL))
+        conn.execute(text(MERGED_DDL))
+        result.n_multi_hsp_pairs += chain_pairs(conn, min_identity=min_identity)
+        conn.execute(text("ANALYZE tmp_merged"))
+        conn.execute(text("ANALYZE tmp_chained"))
         conn.execute(text(BEST_DDL))
         conn.execute(text(KEPT_DDL), {"min_identity": min_identity, "min_coverage": min_coverage})
         conn.execute(text("CREATE INDEX ON tmp_kept (structure_md5, activity_md5)"))
@@ -415,15 +545,18 @@ def load_hits(
         conn.execute(text("ANALYZE tmp_kept"))
         conn.execute(text(INSERT_ALIGNMENTS))
         conn.execute(text(INSERT_MATCHES))
-        conn.execute(text("DROP TABLE tmp_best, tmp_kept"))
+        conn.execute(text("DROP TABLE tmp_best, tmp_kept, tmp_pairs, tmp_merged, tmp_chained"))
         if index % 10 == 0 or index == n_chunks:
             logger.info("Loaded the hits of %d/%d chunks", index, n_chunks)
     conn.execute(text(FLAG_MATCHES), rule.params())
     result.n_alignments = conn.execute(
         text(f"SELECT COUNT(*) FROM {D}.sequence_alignments")
     ).scalar_one()
-    result.n_matches, result.n_linked_matches = conn.execute(
-        text(f"SELECT COUNT(*), COUNT(*) FILTER (WHERE is_linked) FROM {D}.sequence_matches")
+    result.n_matches, result.n_linked_matches, result.n_chained_matches = conn.execute(
+        text(
+            f"SELECT COUNT(*), COUNT(*) FILTER (WHERE is_linked), "
+            f"COUNT(*) FILTER (WHERE n_chained_hsps > 1) FROM {D}.sequence_matches"
+        )
     ).one()
 
 
@@ -565,6 +698,10 @@ def search_sequences(
                     "n_hits": result.n_hits,
                     "n_alignments": result.n_alignments,
                     "n_matches": result.n_matches,
+                    "hsp_chaining": json.dumps(
+                        {"max_overlap": MAX_OVERLAP, "min_hsp_identity": MIN_HSP_IDENTITY}
+                    ),
+                    "n_chained_matches": result.n_chained_matches,
                 },
             )
             conn.commit()

@@ -25,7 +25,7 @@ from common import (
 )
 from suggest import search_box
 
-db, chembl = sidebar()
+db = sidebar()
 st.title("Compare molecules")
 st.caption(
     "Each box takes a ChEMBL ID, ChEMBL name, InChIKey, CCD code, BindingDB monomer ID (BDBM…), "
@@ -71,27 +71,17 @@ def candidates(term: str) -> pd.DataFrame:
     by_source = """m.activity_molecule_id IN (SELECT activity_molecule_id
                    FROM core.activity_molecule_sources WHERE {})"""
     if mode == "ChEMBL ID":
-        df = act_rows(by_source.format("chembl_id = :c"), {"c": term.upper()})
-        if df.empty and chembl:  # not in core: show ChEMBL's own structure
-            df = query(
-                chembl,
-                """SELECT 'chembl only' AS side, NULL AS molecule_id, 'chembl' AS source,
-                          md.chembl_id AS ids, cs.canonical_smiles AS smiles,
-                          cs.standard_inchi_key AS inchikey
-                   FROM molecule_dictionary md JOIN compound_structures cs USING (molregno)
-                   WHERE md.chembl_id = :c""",
-                {"c": term.upper()},
-            )
-        return df
-    if mode == "Name (ChEMBL)" and chembl:
-        ids = query(
-            chembl,
-            """SELECT chembl_id FROM molecule_dictionary WHERE pref_name ILIKE :q
-               UNION SELECT md.chembl_id FROM molecule_synonyms s
-               JOIN molecule_dictionary md USING (molregno) WHERE s.synonyms ILIKE :q LIMIT 50""",
+        return act_rows(by_source.format("chembl_id = :c"), {"c": term.upper()})
+    if mode == "Name (ChEMBL)":
+        return act_rows(
+            by_source.format(
+                """chembl_molregno IN (SELECT c.chembl_molregno
+                   FROM core.activity_molecule_names n
+                   JOIN core.activity_chembl_molecules c USING (activity_chembl_molecule_id)
+                   WHERE n.name ILIKE :q)"""
+            ),
             {"q": f"%{term}%"},
-        ).chembl_id.tolist()
-        return act_rows(by_source.format("chembl_id = ANY(:c)"), {"c": ids})
+        )
     if mode == "InChIKey":
         return pd.concat(
             [str_rows("m.inchikey = :k", {"k": term}), act_rows("m.inchikey = :k", {"k": term})]
@@ -134,7 +124,7 @@ def pick(col, key: str, default: str) -> pd.Series | None:
         term, _ = search_box(
             f"cmpmol_{key}",
             f"Molecule {key}",
-            lambda: molecule_index(db, chembl),
+            lambda: molecule_index(db),
             default=default,
             placeholder="a name, ChEMBL ID, CCD code, SMILES …",
         )

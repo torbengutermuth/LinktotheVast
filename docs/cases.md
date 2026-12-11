@@ -590,8 +590,9 @@ molecule) triplets (92.3 %). Four cases explain most of the differences:
   not linked at 99 % identity.** The S1S2 construct joins two segments of the
   receptor with a GT linker. BLAST reports two HSPs, and the best one covers
   only 55 % of the 264-residue construct, below the 70 % rule. Same for
-  NMDA GluN1 LBDs and A2a-BRIL fusions: 859 BioChemGraph triplets. **Open:**
-  coverage over all HSPs (D3/D15).
+  NMDA GluN1 LBDs and A2a-BRIL fusions: 859 BioChemGraph triplets. **Resolved
+  2026-12-11** (D3 amendment: chained HSPs): 1FTJ now links to GluA2 at 99.2 % over
+  98.9 % (best link), 4EIY to A2a at 92.7 % over 76.5 %.
 - **Rosiglitazone (BRL) in 1FM6, 2PRG, 3DZY, ...** BioChemGraph links the
   InChIKey-identical stereo form CHEMBL121106. We also link the racemate
   CHEMBL121 (`set_subset`) with 240 activities, high quality.
@@ -1402,29 +1403,36 @@ This is the GPCR-fusion group of the comparison report
 (`docs/comparison-five-resources-2026-12-10.md` §4.2) and the open decision on merging HSPs
 (D3/D15, `todo.md` item 3, case 10).
 
-**Open points (owner's decision, nothing changed):**
+**Decided and implemented on 2026-12-11** (owner: "fix 4 and flag links without binding
+site coverage"; D3 amendment, D4):
 
-- `site_coverage` 0 is recorded, but the link is still a best link and has no flag of its
-  own. A ligand that touches no residue of the matched protein could be excluded from best
-  links, or flagged (for example "site outside the matched protein").
-- Merging HSPs within one chain pair would link the β1 values to 9RX1 at full site
-  coverage. Together with the first point, the AmpC links would then lose the best-link rank
-  to the receptor's (best-link ranking puts `site_coverage` first).
+- **HSPs are chained** (`sequences/hsp_chain.py`). The two β1 HSPs are collinear, so the
+  6H7O construct now links to 9RX1's chain at **96.8 % identity over 92.8 %** of the
+  shorter sequence. PDBbind's Kd of `P32` (0.14 nM) reaches 9RX1 as an `identical` link
+  with all 11 site residues compared and identical (`site_coverage` 1, best PDBbind link).
+- **Flag, not exclusion:** the 101 AmpC links keep their rows and stay ChEMBL's best links
+  for this copy (AmpC is the only ChEMBL target they reach; best links are ranked per
+  source), but carry `site_outside_match` = true. The flag is in `entry_link_details` and
+  in the export (`ligand_activities.site_outside_match`). On the full data it marks 1,531
+  links (572 ChEMBL, 11 BindingDB, 948 PDBbind).
+- ChEMBL's own β1 values do not reach 9RX1: the ChEMBL target is the full-length turkey
+  receptor (483 residues), of which the chain holds 291 residues (60 %).
 
 **Look it up** (in `linker`):
 
 ```sql
 -- The links of 9RX1 and their binding-site comparison
-SELECT d.activity_target_id, d.molecule_link_type_id, count(*) AS links, d.identity,
-       d.shorter_coverage, d.n_site_residues, d.n_site_unaligned, d.site_coverage,
-       d.has_site_mutation, bool_and(d.is_best_link) AS best
+SELECT d.activity_source, d.activity_target_id, d.molecule_link_type_id, count(*) AS links,
+       d.identity, d.shorter_coverage, d.n_site_residues, d.n_site_unaligned,
+       d.site_coverage, d.site_outside_match, bool_and(d.is_best_link) AS best
 FROM derived.entry_link_details d
 WHERE d.pdb_id = '9RX1'
-GROUP BY 1, 2, 4, 5, 6, 7, 8, 9;
+GROUP BY 1, 2, 3, 5, 6, 7, 8, 9, 10;
 
 -- The β1 construct of 6H7O against 9RX1's chain: two HSPs, around the insertion
-SELECT a.hsp_index, a.identity, a.alignment_length, a.structure_start, a.structure_end,
-       a.activity_start, a.activity_end, m.shorter_coverage, m.is_linked
+SELECT a.hsp_index, a.is_chained, a.identity, a.alignment_length, a.structure_start,
+       a.structure_end, a.activity_start, a.activity_end, m.identity AS chained_identity,
+       m.shorter_coverage, m.best_hsp_shorter_coverage, m.is_linked
 FROM core.structure_chains c
 JOIN derived.sequence_alignments a USING (structure_sequence_id)
 JOIN derived.sequence_matches m USING (structure_sequence_id, activity_sequence_id)
@@ -1433,4 +1441,116 @@ WHERE c.pdb_id = '9RX1'
                                 FROM derived.entry_link_details
                                 WHERE pdbbind_pdb_id = '6H7O' AND pdb_id = '6H7O')
 ORDER BY a.hsp_index;
+```
+
+## 23. 1FTJ: a GluA2 ligand-binding domain made of two pieces (D3 amendment)
+
+The first of three links that chaining HSPs added on 2026-12-11 (D3 amendment,
+`sequences/hsp_chain.py`). Before, the best HSP alone had to cover 70 % of the shorter
+sequence. In each of these cases the binding site lies partly in the piece it missed.
+
+**1FTJ** (X-ray, 1.9 Å, 2000) is the rat GluA2 ligand-binding domain with glutamate
+(`GLU`). The "S1S2" construct is not a contiguous part of the receptor: segment S1
+(before the first transmembrane helix) and segment S2 (between helices M3 and M4) are
+joined by a Gly-Thr linker. The 263-residue chain therefore aligns to GluA2 (883 residues)
+in two HSPs:
+
+| HSP | identity | chain | GluA2 (CHEMBL4016) |
+| --- | ---: | --- | --- |
+| 1 (best) | 98.6 % | 119–263 | 652–796 (S2) |
+| 2 | 100 % | 3–117 | 413–527 (S1) |
+
+- **Before:** the best HSP covers 55.1 % of the chain (the shorter sequence), so no GluA2
+  target was linked, although the chain is GluA2's own sequence.
+- **Now:** chained, 99.2 % identity over 98.9 %. The same holds for every AMPA and kainate
+  target in ChEMBL at ≥ 90 % (GluA2–4, rat and human, the AMPA groups).
+- **The site needs both pieces.** Glutamate (copy E) touches 9 residues: Y61, P89, T91 and
+  R96 in S1 (HSP 2) and L138, G141, S142, T143 and E193 in S2 (HSP 1). With the best HSP
+  alone, 4 of 9 would be unaligned. All 9 are compared now and identical.
+- **Links:** for copy E, identical links to 12 human and 9 rat GluA2 activities (pChEMBL
+  4.2–6.6; rat GluA2 is the best ChEMBL link), plus GluA3, GluA4 and the AMPA groups.
+
+On the full data, the GluA2 group alone gains best ChEMBL links on 149 PDB entries
+(2,347 `identical` best links). This is the group that case 10 counted against
+BioChemGraph (859 triplets).
+
+## 24. 4EIY: A2a-BRIL, where the HSPs overlap by 31 residues (D3 amendment)
+
+**4EIY** (X-ray, 1.8 Å, 2012) is the human adenosine A2a receptor with BRIL
+(apocytochrome b562) in place of its third intracellular loop, bound to ZM241385 (`ZMA`).
+The 447-residue chain aligns to A2a (CHEMBL251, 412 residues) in two HSPs:
+
+| HSP | identity | chain | A2a |
+| --- | ---: | --- | --- |
+| 1 (best) | 90.9 % | 27–258 | 2–233 |
+| 2 | 88.8 % | 322–437 | 203–316 |
+
+- **The overlap.** On A2a, the two HSPs share residues 203–233. BLAST extends HSP 1 past
+  the insertion point into the first ~25 residues of BRIL while the score holds. With a
+  maximum overlap of 10 residues, the first version of the rule did not chain them. The
+  limit is 50, and an overlapping column counts once, for the better HSP (decisions D3).
+  On the full data, 843 pairs link with 50 that a limit of 10 left out. Most are GPCR
+  fusions like this one (A2a, AT1R), and kinases with a deleted insert (PDGFRA, SRPK1).
+- **Before:** 56.3 % coverage, not linked. **Now:** 92.7 % identity over 76.5 %, linked.
+- **The site.** ZMA touches 13 residues: L85, F168, E169 and M177 (HSP 1); W246, L249,
+  H250, N253, H264, L267, M270, Y271 and I274 in TM6 and TM7, after BRIL (HSP 2). With the
+  best HSP alone, 9 of 13 would be unaligned. Now all 13 are compared and identical.
+- **Links:** 97 `identical` ChEMBL links (pChEMBL 5.4–10.0), the best ChEMBL link; 5
+  BindingDB and 2 PDBbind. Before, 4EIY had no ChEMBL or BindingDB link to A2a.
+
+## 25. 1T46: Kit without its kinase insert domain (D3 amendment)
+
+**1T46** (X-ray, 1.6 Å, 2004) is the human Kit kinase domain with imatinib (`STI`). The
+construct lacks the kinase insert domain (KID), so the 313-residue chain aligns to Kit
+(CHEMBL1936, 976 residues) in two HSPs, one per lobe:
+
+| HSP | identity | chain | Kit |
+| --- | ---: | --- | --- |
+| 1 (best) | 96.8 % | 124–313 | 746–935 (C-lobe) |
+| 2 | 100 % | 1–129 | 565–693 (N-lobe) |
+
+Kit residues 694–745 (the KID) are missing; the HSPs overlap by 6 chain residues.
+
+- **Before:** 60.7 % coverage, not linked. **Now:** 98.1 % identity over 100 %.
+- **The site.** Imatinib touches 21 residues. 13 are in the N-lobe (HSP 2): L595, V603,
+  A621, K623, E640, V643, L644, L647, V654, T670, Y672, C673, G676. 8 are in the C-lobe
+  and DFG motif (HSP 1): C788, I789, H790, R791, L799, C809, D810, F811. With the best HSP
+  alone, 13 of 21 would be unaligned.
+- **Links:** 103 `identical` ChEMBL links to Kit (pChEMBL 5.0–7.9), the best ChEMBL link,
+  and 8 to BindingDB's Kit. Variant targets (D16) link too. Where the variant changes a
+  site residue, the substitution is reported (e.g. 20 of 21 identical for `Kit_variant2`).
+
+Not every chained pair adds links. 6OHR (PLD1 with a deleted loop, ligand `MKG`) was
+already linked to human PLD1 through its best HSP (72.3 % coverage). Chaining
+only added the rat PLD1 sequence (identity 88.7 % for the best HSP, 90.6 % chained), which
+has no activity of the molecule.
+
+**Look it up** (in `linker`, for cases 23–25):
+
+```sql
+-- The HSPs of a chain against a target, which are chained, and the merged match
+SELECT ch.pdb_id, ch.auth_asym_id, a.hsp_index, a.is_chained, a.identity,
+       a.structure_start, a.structure_end, a.activity_start, a.activity_end,
+       m.identity AS chained_identity, m.shorter_coverage, m.best_hsp_shorter_coverage,
+       m.is_linked
+FROM core.structure_chains ch
+JOIN derived.sequence_alignments a USING (structure_sequence_id)
+JOIN derived.sequence_matches m USING (structure_sequence_id, activity_sequence_id)
+JOIN core.activity_target_sequences ats USING (activity_sequence_id)
+JOIN core.activity_targets t USING (activity_target_id)
+WHERE (ch.pdb_id, t.chembl_id) IN (('1FTJ', 'CHEMBL4016'), ('4EIY', 'CHEMBL251'),
+                                   ('1T46', 'CHEMBL1936'))
+  AND t.mutation IS NULL AND ch.auth_asym_id = 'A'
+ORDER BY 1, 3;
+
+-- Links that exist only because of chaining, per target (best ChEMBL links)
+SELECT t.name, count(DISTINCT d.pdb_id) AS entries,
+       count(*) FILTER (WHERE d.molecule_link_type_id = 1) AS identical
+FROM derived.entry_link_details d
+JOIN derived.sequence_matches m USING (structure_sequence_id, activity_sequence_id)
+JOIN core.activity_targets t USING (activity_target_id)
+WHERE m.n_chained_hsps > 1
+  AND NOT (m.best_hsp_identity >= 90 AND m.best_hsp_shorter_coverage >= 70)
+  AND d.activity_source = 'chembl' AND d.is_best_link
+GROUP BY 1 ORDER BY 3 DESC;
 ```

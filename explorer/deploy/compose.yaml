@@ -52,7 +52,7 @@ services:
       EXPLORER_MODE: public
       EXPLORER_PUBLIC_DATABASE_URL: postgresql+psycopg://explorer_public:${EXPLORER_PUBLIC_PASSWORD:?}@postgres:5432/linker
       EXPLORER_LICENSED_DATABASE_URL: postgresql+psycopg://explorer_licensed:${EXPLORER_LICENSED_PASSWORD:?}@postgres:5432/linker
-      EXPLORER_DATABASES: ${EXPLORER_DATABASES:-linker,chembl_37}
+      EXPLORER_DATABASES: ${EXPLORER_DATABASES:-linker}
       EXPLORER_USERS_FILE: /state/users.json
     volumes:
       - explorer_state:/state

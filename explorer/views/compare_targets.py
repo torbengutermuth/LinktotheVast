@@ -13,7 +13,7 @@ from Bio.Align import PairwiseAligner, substitution_matrices
 from common import MAIN, palette_color, query, show_table, sidebar, target_index, viridis
 from suggest import search_box
 
-db, _ = sidebar()
+db = sidebar()
 st.title("Compare targets")
 st.caption(
     "Each box takes a ChEMBL target ID, UniProt accession, name, PDB ID (its structure targets), "

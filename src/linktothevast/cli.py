@@ -791,6 +791,7 @@ def link_sequences_command(
     typer.echo(
         f"  sequence_matches: {result.n_matches} ({result.n_linked_matches} pass the identity rule)"
     )
+    typer.echo(f"  of these merged from several HSPs: {result.n_chained_matches}")
     for step, seconds in result.seconds.items():
         typer.echo(f"  {step}: {seconds:.0f} s")
 

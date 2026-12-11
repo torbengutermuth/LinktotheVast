@@ -4,7 +4,7 @@
 #   cd explorer/deploy && docker compose up -d postgres && ./restore_databases.sh
 #
 # Each <db>.dump replaces the database <db> (pg_restore --clean --create, which also restores
-# database settings such as ChEMBL's search_path). Stop the explorer first when updating
+# database settings). Stop the explorer first when updating
 # (docker compose stop explorer), then run setup_access.sh: roles keep their passwords, the
 # grants and views are made again. Ends with ANALYZE (a restore has no statistics).
 set -euo pipefail

@@ -27,10 +27,10 @@ from common import (
     target_label,
     target_sequence_sql,
 )
-from residues import CLASSES, NOT_COMPARED, classify_site, compare_chain
+from residues import CLASSES, NOT_COMPARED, classify_site, compare_chain_hsps
 from uniprot import ReferenceComparison, compare_to_reference
 
-db, _ = sidebar()
+db = sidebar()
 st.title("PDB entry")
 pdbbind_hidden_note("Links to PDBbind measurements")
 
@@ -406,14 +406,17 @@ with tabs[0]:
             key=f"pdb_3d_target_{pdb}_{copy}",
         )
 
-        # Per chain of the entry: the target's linked sequence with the best alignment.
+        # Per chain of the entry: the target's linked sequence with the best (chained)
+        # alignment; its chained HSPs, best first (D3 amendment, 2026-12-11).
         compared = pd.DataFrame()
         if target3d is not None:
             compared = query(
                 db,
                 """SELECT ch.asym_id, ch.auth_asym_id, ss.sequence, ats.accession,
                           m.activity_sequence_id, m.identity, m.bit_score,
-                          al.btop, al.structure_start, al.activity_start
+                          array_agg(al.btop ORDER BY al.hsp_index) AS btops,
+                          array_agg(al.structure_start ORDER BY al.hsp_index) AS s_starts,
+                          array_agg(al.activity_start ORDER BY al.hsp_index) AS a_starts
                    FROM core.structure_chains ch
                    JOIN core.structure_sequences ss USING (structure_sequence_id)
                    JOIN derived.sequence_matches m
@@ -423,13 +426,17 @@ with tabs[0]:
                     AND ats.activity_target_id = :t
                    JOIN derived.sequence_alignments al
                      ON al.structure_sequence_id = m.structure_sequence_id
-                    AND al.activity_sequence_id = m.activity_sequence_id AND al.hsp_index = 1
+                    AND al.activity_sequence_id = m.activity_sequence_id
+                    AND (al.is_chained OR al.hsp_index = 1)
                    WHERE ch.pdb_id = :p
+                   GROUP BY 1, 2, 3, 4, 5, 6, 7
                    ORDER BY ch.asym_id, m.bit_score DESC""",
                 {"p": pdb, "t": target3d},
             ).drop_duplicates("asym_id")
         chain_cmp = {
-            r.asym_id: compare_chain(r.sequence, r.btop, r.structure_start, r.activity_start)
+            r.asym_id: compare_chain_hsps(
+                r.sequence, list(zip(r.btops, r.s_starts, r.a_starts, strict=True))
+            )
             for r in compared.itertuples()
         }
         auth = dict(zip(chains.asym_id, chains.chain, strict=False))

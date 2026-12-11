@@ -6,7 +6,7 @@ import streamlit as st
 
 from common import has_table, licensed, public_mode, query, scalar, sidebar
 
-db, _ = sidebar()
+db = sidebar()
 st.title("About LinktotheVast")
 
 st.markdown(

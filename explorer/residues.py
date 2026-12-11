@@ -1,13 +1,14 @@
 """Which residues of a PDB chain differ from an activity target's sequence: the 3D view's colours.
 
 ``link entries`` compares a ligand copy's binding site with the activity target through the
-best BLAST alignment of each touched chain's sequence with a target sequence, and stores
-only counts and labels (``entry_link_details.n_site_*``, ``site_mutations``). The viewer
-needs every residue, so this module repeats that classification (``linktothevast``'s
-``sequences/btop.py`` and ``sequences/sites.py``, D4) for a whole chain, from the same
-stored alignment (``derived.sequence_alignments``: ``btop``, ``structure_start``,
-``activity_start``). Positions are 1-based indices into the chain's SEQRES sequence, which
-are the mmCIF ``label_seq_id`` that Mol* selects by.
+chained BLAST HSPs (D3 amendment, 2026-12-11) of each touched chain's sequence with a target
+sequence, and stores only counts and labels (``entry_link_details.n_site_*``,
+``site_mutations``). The viewer needs every residue, so this module repeats that
+classification (``linktothevast``'s ``sequences/btop.py`` and ``sequences/sites.py``, D4)
+for a whole chain, from the same stored alignments (``derived.sequence_alignments`` with
+``is_chained``: ``btop``, ``structure_start``, ``activity_start``; best first, the earlier
+one wins where two overlap). Positions are 1-based indices into the chain's SEQRES
+sequence, which are the mmCIF ``label_seq_id`` that Mol* selects by.
 
 - ``identical``: the activity sequence has the same residue there;
 - ``substituted``: it has another one;
@@ -84,6 +85,31 @@ def compare_chain(
     structure_sequence: str, btop: str, structure_start: int, activity_start: int
 ) -> ChainComparison:
     """Classify every position of ``structure_sequence`` through one alignment (module doc)."""
+    return compare_chain_hsps(structure_sequence, [(btop, structure_start, activity_start)])
+
+
+def compare_chain_hsps(
+    structure_sequence: str, alignments: Iterable[tuple[str, int, int]]
+) -> ChainComparison:
+    """Classify every position through chained HSPs ``(btop, structure start, activity
+    start)``, best first; where two overlap, the earlier one decides (module doc)."""
+    classified: dict[int, Residue] = {}
+    insertions = 0
+    for btop, structure_start, activity_start in alignments:
+        hsp, n_inserted = _classify(structure_sequence, btop, structure_start, activity_start)
+        insertions += n_inserted
+        for position, residue in hsp.items():
+            classified.setdefault(position, residue)
+    residues = tuple(
+        classified.get(p) or Residue(p, structure_sequence[p - 1], UNALIGNED)
+        for p in range(1, len(structure_sequence) + 1)
+    )
+    return ChainComparison(residues, insertions)
+
+
+def _classify(
+    structure_sequence: str, btop: str, structure_start: int, activity_start: int
+) -> tuple[dict[int, Residue], int]:
     classified: dict[int, Residue] = {}
     insertions = 0
     q, s = structure_start, activity_start
@@ -108,11 +134,7 @@ def compare_chain(
             classified[q] = Residue(q, query, SUBSTITUTED, s, subject)
             q += 1
             s += 1
-    residues = tuple(
-        classified.get(p) or Residue(p, structure_sequence[p - 1], UNALIGNED)
-        for p in range(1, len(structure_sequence) + 1)
-    )
-    return ChainComparison(residues, insertions)
+    return classified, insertions
 
 
 def ranges(residues: Iterable[Residue], classes: Iterable[str]) -> list[tuple[str, int, int]]:

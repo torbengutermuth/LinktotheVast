@@ -3,11 +3,11 @@
 --   psql -v public_password=... -v licensed_password=... -f roles.sql
 --
 -- explorer_public    anonymous visitors: only the pub_core/pub_derived views (no PDBbind rows),
---                    pdb_staging, bindingdb_staging, uniprot_staging and ChEMBL
+--                    pdb_staging, bindingdb_staging, uniprot_staging
 -- explorer_licensed  logged-in users: everything, PDBbind included
 --
 -- Both are read-only, have no superuser or create rights and a statement timeout. The
--- privileges per database come from linker_access.sql and chembl_access.sql. Running the
+-- privileges per database come from linker_access.sql. Running the
 -- file again only resets the passwords and settings.
 
 \set ON_ERROR_STOP on

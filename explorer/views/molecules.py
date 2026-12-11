@@ -24,7 +24,7 @@ from common import (
 )
 from suggest import search_box
 
-db, chembl = sidebar()
+db = sidebar()
 st.title("Molecules")
 
 MODES = [
@@ -45,7 +45,7 @@ with c1:
     term, hint = search_box(
         "mol_q",
         "Search",
-        lambda: molecule_index(db, chembl),
+        lambda: molecule_index(db),
         placeholder="imatinib, CHEMBL941, STI, VASTMOL12, an InChIKey, BDBM13530, a SMILES …",
         help="Type a name to get suggestions (ChEMBL names and synonyms, PDB ligands); "
         "IDs, InChIKeys and SMILES are searched as typed (first entry, or Enter).",
@@ -72,16 +72,16 @@ act_ids: list[int] = []
 str_ids: list[int] = []
 
 if mode == "Name (ChEMBL)":
-    if not chembl:
-        st.error("No ChEMBL database found.")
-        st.stop()
+    # ChEMBL's names and synonyms, copied by ``build activity`` for the build's compounds
+    # and their salt forms (core.activity_chembl_molecules, activity_molecule_names).
     hits = query(
-        chembl,
+        db,
         """
-        SELECT chembl_id, pref_name FROM molecule_dictionary WHERE pref_name ILIKE :q
-        UNION
-        SELECT md.chembl_id, md.pref_name FROM molecule_synonyms s
-        JOIN molecule_dictionary md USING (molregno) WHERE s.synonyms ILIKE :q
+        SELECT DISTINCT c.chembl_id, c.pref_name
+        FROM core.activity_molecule_names n
+        JOIN core.activity_chembl_molecules c USING (activity_chembl_molecule_id)
+        WHERE n.name ILIKE :q
+        ORDER BY c.chembl_id
         LIMIT 200
         """,
         {"q": f"%{term}%"},
@@ -199,30 +199,31 @@ elif mode == "Structure molecule ID":
 
 # --------------------------------------------------------------------------- ChEMBL forms
 if chembl_id:
-    st.subheader(f"{chembl_id} in {chembl or 'ChEMBL'}: parent and salt forms")
-    forms = pd.DataFrame()
-    if chembl:
-        forms = query(
-            chembl,
-            """
-            WITH m AS (SELECT molregno FROM molecule_dictionary WHERE chembl_id = :id),
-            p AS (SELECT coalesce((SELECT h.parent_molregno FROM molecule_hierarchy h
-                                   JOIN m USING (molregno)), (SELECT molregno FROM m)) AS parent)
-            SELECT md.chembl_id, md.pref_name,
-              CASE WHEN md.molregno = p.parent THEN 'parent' ELSE 'salt / other form' END AS role,
-              md.molecule_type, md.max_phase, cp.full_mwt, cs.canonical_smiles,
-              cs.standard_inchi_key, md.molregno
-            FROM molecule_dictionary md CROSS JOIN p
-            LEFT JOIN molecule_hierarchy h ON h.molregno = md.molregno
-            LEFT JOIN compound_structures cs ON cs.molregno = md.molregno
-            LEFT JOIN compound_properties cp ON cp.molregno = md.molregno
-            WHERE md.molregno = p.parent OR h.parent_molregno = p.parent
-            ORDER BY (md.molregno = p.parent) DESC, md.chembl_id
-            """,
-            {"id": chembl_id},
-        )
+    st.subheader(f"{chembl_id} in ChEMBL: parent and salt forms")
+    # ChEMBL's molecule_hierarchy, copied by ``build activity`` for the families of the
+    # build's compounds (core.activity_chembl_molecules).
+    forms = query(
+        db,
+        """
+        WITH m AS (SELECT chembl_molregno, parent_molregno FROM core.activity_chembl_molecules
+                   WHERE chembl_id = :id),
+        p AS (SELECT coalesce(parent_molregno, chembl_molregno) AS parent FROM m)
+        SELECT c.chembl_id, c.pref_name,
+          CASE WHEN c.chembl_molregno = p.parent THEN 'parent' ELSE 'salt / other form' END
+            AS role,
+          c.molecule_type, c.max_phase, c.full_mwt, c.smiles AS canonical_smiles,
+          c.inchikey AS standard_inchi_key, c.chembl_molregno AS molregno
+        FROM core.activity_chembl_molecules c CROSS JOIN p
+        WHERE c.chembl_molregno = p.parent OR c.parent_molregno = p.parent
+        ORDER BY (c.chembl_molregno = p.parent) DESC, c.chembl_id
+        """,
+        {"id": chembl_id},
+    )
     if forms.empty:
-        st.warning(f"{chembl_id} is not in {chembl}.")
+        st.warning(
+            f"{chembl_id} is not in this build, nor a salt form of a compound in it (or the "
+            "build predates the ChEMBL family tables)."
+        )
         regnos = []
     else:
         show_table(forms, key="forms")

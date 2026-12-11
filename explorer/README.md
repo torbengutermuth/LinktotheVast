@@ -1,7 +1,7 @@
 # LinktotheVast explorer
 
 A read-only web front end for the databases on the LinktotheVast server
-(`linker`, `linker_sample`, `chembl_<v>`). It is a separate uv project and
+(`linker`, `linker_sample`). It is a separate uv project and
 doesn't import `src/linktothevast`; locally it only reads `DATABASE_URL` from
 the repository's `.env`. It can also run as a public website where PDBbind
 data need a login ([Public server](#public-server)).
@@ -20,7 +20,7 @@ Every session is opened with `default_transaction_read_only=on` and a
 | Page | What it shows |
 |---|---|
 | **Dashboard** | Build info, counts of entries, molecules, targets, and sequences per side and source, molecule/target/entry links by type, target types, histograms (molecular weight on a ~20 000-entry structure sample and a ~10 000-entry sample per activity source, heavy atoms, pChEMBL, sequence length, target-link identity and coverage, PDB resolution). Results are cached for 6 hours (*Clear cache* in the sidebar). The first load of the full database takes about 30 s. |
-| **Molecules** | Search by ChEMBL ID, public molecule ID (`VASTMOL…`, D20: the molecule and every molecule with it as a part), ChEMBL name or synonym, InChIKey, CCD code, BindingDB monomer ID (`BDBM…`), SMILES, or core key. For a ChEMBL ID, it shows the parent and salt forms from the ChEMBL hierarchy, the standardized core molecules, the same compound from the other sources (shared linkable part), the PDB ligands, the PDB structures that contain the molecule (method, resolution, release, the protein chains its copies touch with UniProt accessions, VASTTAR, linked activities; optionally also those of its stereoisomers; a summary per protein; select a row to open the PDB entry page), and the molecule links. Select a row to see its parts. |
+| **Molecules** | Search by ChEMBL ID, public molecule ID (`VASTMOL…`, D20: the molecule and every molecule with it as a part), ChEMBL name or synonym, InChIKey, CCD code, BindingDB monomer ID (`BDBM…`), SMILES, or core key. For a ChEMBL ID, it shows the parent and salt forms from the ChEMBL hierarchy (`core.activity_chembl_molecules`), the standardized core molecules, the same compound from the other sources (shared linkable part), the PDB ligands, the PDB structures that contain the molecule (method, resolution, release, the protein chains its copies touch with UniProt accessions, VASTTAR, linked activities; optionally also those of its stereoisomers; a summary per protein; select a row to open the PDB entry page), and the molecule links. Select a row to see its parts. |
 | **Molecule links** | `derived.molecule_links` filtered by link type, activity source, subset direction (`stereo_subset`: structure ⊂ activity, activity ⊂ structure, equal sets), same InChI, tautomeric stereo only (`stereo_different`, from migration 0016), ligand (CCD) and activity molecule; key order or a random sample. Each row draws both whole molecules as registered (mixtures, salts and isotopes as recorded) and, where they differ from them, the compared parts. A summary per type and source counts directions and flags. Select a row to see both whole molecules and the compared parts drawn (a part also when it is the only one but differs, e.g. by isotopes), with the differences highlighted (toggle *Highlight differences*; `differences.py`: atoms and bonds outside the largest common substructure, and common atoms or bonds whose isotope, charge, hydrogen count, R/S or E/Z label, or stereo group differs; whole molecule against whole molecule, part against part) (CIP and enhanced-stereo labels), every string representation side by side with equality marked (CXSMILES, InChI, InChIKey of molecule and part, stereo-free SMILES, scaffold, stereoisomer count), the stereoisomer sets with the shared ones, the subset direction in words, and all parts of both molecules. Link type names come from the database, so databases before and after the rename (`parent`/`set_subset` → `processed_identical`/`stereo_subset`) both work. |
 | **Targets** | Activity targets by ChEMBL target ID, public target ID (`VASTTAR…`, D20: one per protein sequence set), UniProt accession (D21: also one that another source or SIFTS annotates to the same sequences), or name: sequences, UniProt accessions by source, linked structure targets with example PDB IDs, entry-link counts. A PDB ID shows the entry's chains, ligand × target entries, and linked activity targets. |
 | **PDB entry** | Everything about one PDB code: method, resolution, release, DOI. Every ligand, drawn, with its status (kept, excluded by the unwanted list, or no linkable part), copies, contact chains, and link counts. Chains, and the activity targets linked to the entry's targets (with entry links here). The linked activity molecules, the assays and documents behind the links, and the activity values per standard type (counts, pChEMBL statistics, histogram). Also the measurements PDBbind and BindingDB attach to the entry themselves. Filters: one linked ligand, link types, best links only. The first tab is a **3D view** ([3D viewer](#3d-viewer)): choose a ligand copy and one of its linked activity targets; each chain and its sequence are coloured by how its residues compare with the target (click a residue in the sequence to zoom to it), the binding site shows side chains, and tables list the binding-site residues (with their UniProt position), the compared chains with their substitutions, and the differences of the chains and the target's sequences from their annotated UniProt entries ([3D viewer](#3d-viewer)). |
@@ -54,7 +54,9 @@ switch back to stacked counts.
 **Search suggestions** ([`suggest.py`](suggest.py)). The search fields for molecules
 (Molecules, Compare molecules, the ligand and molecule filters of Molecule links and
 Entry links) and for targets (Targets, Compare targets, Entry links) suggest names
-while one types: ChEMBL preferred names and synonyms, the CCD names of the build's
+while one types: ChEMBL preferred names and synonyms (of the build's compounds and their
+salt forms, copied into `core.activity_chembl_molecules` and `activity_molecule_names` by
+`build activity`, so no ChEMBL database is needed), the CCD names of the build's
 PDB ligands, ChEMBL and BindingDB target names, UniProt genes and protein names
 (`uniprot_staging`). A suggestion (↑↓ and Enter, or a click) searches the identifier
 it stands for (and sets the search mode); Enter on its own searches the typed text
@@ -138,7 +140,7 @@ the local explorer connects with `DATABASE_URL` and shows everything.
 | | anonymous visitor | logged-in user |
 |---|---|---|
 | PostgreSQL role | `explorer_public` | `explorer_licensed` |
-| reads | views in `pub_core`, `pub_derived`, `pub_ids` (the `core`/`derived`/`ids` tables without PDBbind rows), `pdb_staging`, `bindingdb_staging`, ChEMBL | `core`, `derived`, `ids`, all staging schemas incl. `pdbbind_staging`, ChEMBL |
+| reads | views in `pub_core`, `pub_derived`, `pub_ids` (the `core`/`derived`/`ids` tables without PDBbind rows), `pdb_staging`, `bindingdb_staging` | `core`, `derived`, `ids`, all staging schemas incl. `pdbbind_staging` |
 | free SQL, free `WHERE` | no | yes |
 
 [`deploy/sql/linker_access.sql`](deploy/sql/linker_access.sql) creates the
@@ -172,7 +174,7 @@ licence allows the use.
 | `EXPLORER_MODE` | `public` for a public server; default `local` |
 | `EXPLORER_PUBLIC_DATABASE_URL` | connection as `explorer_public` (any database name; the page picks the database) |
 | `EXPLORER_LICENSED_DATABASE_URL` | connection as `explorer_licensed` |
-| `EXPLORER_DATABASES` | databases offered, e.g. `linker,chembl_37` (otherwise all the role can connect to) |
+| `EXPLORER_DATABASES` | databases offered, e.g. `linker` (otherwise all the role can connect to) |
 | `EXPLORER_USERS_FILE` | the accounts file; default `explorer/users.json` |
 | `EXPLORER_STATEMENT_TIMEOUT_MS` | per-statement limit; default 120 000 anonymous, 300 000 otherwise |
 
@@ -184,14 +186,15 @@ with PostgreSQL 18, the explorer ([`Dockerfile`](deploy/Dockerfile)) and Caddy
 Streamlit's WebSocket through. Only Caddy's ports 80 and 443 are open. The
 image build fetches the 3D viewer ([3D viewer](#3d-viewer)), so it needs the
 npm registry once. The
-server needs about 60 GB of disk for `linker` and `chembl_37` and their dumps,
-4 cores and 8 GB of memory are enough for a few users at once.
+server needs disk for `linker` (about 50 GB in the database) and its dump; no ChEMBL
+database, since ChEMBL's names and salt forms are in `linker`.
+Four cores and 8 GB of memory are enough for a few users at once.
 
 1. On the workstation, dump the databases (custom format, the `pub_` views
    left out), and copy them to the server's `explorer/deploy/dumps/` over ssh:
 
    ```bash
-   explorer/deploy/export_databases.sh /path/with/space      # linker, chembl_37
+   explorer/deploy/export_databases.sh /path/with/space      # linker
    rsync -av /path/with/space/ server:LinktotheVast/explorer/deploy/dumps/
    ```
 
@@ -221,7 +224,6 @@ roles and views go into the existing databases:
 docker exec -i linktothevast-postgres-1 psql -U linker -d postgres \
     -v public_password=... -v licensed_password=... -f - < deploy/sql/roles.sql
 docker exec -i linktothevast-postgres-1 psql -U linker -d linker -f - < deploy/sql/linker_access.sql
-docker exec -i linktothevast-postgres-1 psql -U linker -d chembl_37 -f - < deploy/sql/chembl_access.sql
 ```
 
 The views depend on the `core`/`derived` tables. A migration that drops or

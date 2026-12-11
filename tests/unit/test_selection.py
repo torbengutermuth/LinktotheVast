@@ -40,9 +40,7 @@ def _pair(chain, structure_id, activity_id, bit, n_residues, label):
     return ChainPair(
         chain=chain,
         pair=PairMatch(structure_id, activity_id, 100.0, 100, 100, bit, 1e-50, 100.0, 100),
-        btop="100",
-        structure_start=1,
-        activity_start=1,
+        alignments=(("100", 1, 1),),
         residues=tuple(SiteResidue(p) for p in range(1, n_residues + 1)),
         label=label,
     )

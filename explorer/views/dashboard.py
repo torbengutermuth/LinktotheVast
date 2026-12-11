@@ -22,7 +22,7 @@ from common import (
     tier,
 )
 
-db, _ = sidebar()
+db = sidebar()
 st.title("LinktotheVast")
 
 # --------------------------------------------------------------------------- build info

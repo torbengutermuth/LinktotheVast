@@ -42,7 +42,7 @@ DIRECTIONS = {
 }
 MAX_ISOMERS_SHOWN = 64
 
-db, chembl = sidebar()
+db = sidebar()
 st.title("Molecule links")
 pdbbind_hidden_note("Links to PDBbind molecules")
 
@@ -76,7 +76,7 @@ with c[0]:
     ligand, _ = search_box(
         "ml_ligand",
         "Ligand (CCD code)",
-        lambda: molecule_index(db, None),
+        lambda: molecule_index(db, chembl_names=False),
         modes={"CCD code"},
         help="A CCD code; type a code or ligand name for suggestions",
     )
@@ -85,7 +85,7 @@ with c[1]:
     molecule, _ = search_box(
         "ml_molecule",
         "Activity molecule",
-        lambda: molecule_index(db, chembl),
+        lambda: molecule_index(db),
         modes={"ChEMBL ID"},
         help="ChEMBL ID or BindingDB ID (BDBM…); type a name for suggestions",
     )

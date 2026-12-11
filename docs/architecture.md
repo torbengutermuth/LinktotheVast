@@ -72,7 +72,7 @@ objects; a thin layer handles persistence.
    MD5, and builds a BLAST database from the smaller (activity) set.
 2. Runs `blastp` chunk by chunk (`link sequences`) and loads the hits into
    `derived.sequence_alignments` (with BLAST's `btop` trace-back) and
-   `derived.sequence_matches` (one row per sequence pair: the best alignment,
+   `derived.sequence_matches` (one row per sequence pair: the chained HSPs merged,
    the coverages, the best-match flags).
 3. Links targets that share at least one sequence pair passing the identity
    rule (`link targets`, D3), recording the strongest pair and the number of
