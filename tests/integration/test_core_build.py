@@ -17,6 +17,7 @@ from rdkit import Chem
 from sqlalchemy import text
 
 from linktothevast.db import make_engine
+from linktothevast.export.write import export_tables
 from linktothevast.ingestion.entries import SampleExtras, in_sample
 from linktothevast.ingestion.http import make_client
 from linktothevast.ingestion.sources.chembl_entries import build_activity
@@ -1255,6 +1256,45 @@ LEFT JOIN core.activity_documents d USING (activity_document_id)
 WHERE e.source = 'bindingdb'
 ORDER BY 1, 2
 """
+
+
+def test_export_variants(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    """D22: the public export has no PDBbind row; the internal one has them all."""
+    import pyarrow.parquet as pq
+
+    linker, chembl = _both_sides(tmp_path, make_pg_database, pdb_transport, no_sleep_policy)
+    _load_pdbbind(tmp_path, linker)
+    build_activity(linker, chembl, tmp_path, workers=1)
+    link_molecules(linker)
+    _fake_identical_matches(linker)
+    link_entries(linker)
+    by_source = dict(
+        _rows(
+            linker,
+            "SELECT activity_source, count(*) FROM derived.entry_link_details GROUP BY 1",
+        )
+    )
+    assert by_source.get("pdbbind")
+
+    public = export_tables(linker, tmp_path / "exports")
+    internal = export_tables(linker, tmp_path / "exports", with_pdbbind=True)
+
+    assert public.directory.name.endswith("_public")
+    assert internal.directory.name.endswith("_internal-with-pdbbind")
+    rows = {
+        name: pq.read_table(result.directory / "ligand_activities.parquet")
+        for name, result in (("public", public), ("internal", internal))
+    }
+    assert set(rows["public"].column("activity_source").to_pylist()) <= {"chembl", "bindingdb"}
+    assert rows["public"].num_rows == sum(n for s, n in by_source.items() if s != "pdbbind")
+    assert rows["internal"].num_rows == sum(by_source.values())
+    sources = pq.read_table(public.directory / "molecule_sources.parquet")
+    assert "pdbbind" not in sources.column("source").to_pylist()
+    assert "INTERNAL" in (internal.directory / "README.md").read_text()
+    assert "CC BY-SA 3.0" in (public.directory / "README.md").read_text()
+    # An existing export is kept unless --replace.
+    with pytest.raises(Exception, match="exists"):
+        export_tables(linker, tmp_path / "exports")
 
 
 def test_load_bindingdb(tmp_path, make_pg_database):

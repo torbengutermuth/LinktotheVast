@@ -1177,6 +1177,73 @@ SIFTS ("Activity sources + SIFTS for PDB").
   5 secondary, 1 demerged (P01562), 1 not found (W5Q7Q6, which redirects to
   A0A6P3YPB4).
 
+### D22. File exports for sharing: Proposed (2026-12-11)
+
+Asked by the owner (2026-12-10): besides sharing the database, export a ligand-focused
+version (all activities of all linkable protein–ligand complexes) and a target-focused
+version (all links between PDB entries and ChEMBL targets); the ligand version with and
+without PDBbind. The owner decided:
+
+- **Ligand version: one row per ligand copy and activity**, i.e. per entry link
+  (`derived.entry_link_details`). **Scaffold links in the same file**, filterable by
+  `molecule_link_level`.
+- **Target version: ChEMBL and BindingDB targets** (a source column). PDBbind's targets
+  are the complexes' own sequences and are left out.
+- **The PDBbind variant is internal only**, never published.
+
+Implemented as `linktothevast export [--with-pdbbind]` (`export/tables.py`,
+`export/write.py`):
+
+- **Tables:** `ligand_activities` (76 columns: structure, activity value, assay,
+  document, target, and the link with its binding-site comparison, best link and a
+  high-quality flag, the manuscript's definition), `pdb_chain_targets` (one row per PDB
+  protein chain, activity target and matched target sequence where
+  `sequence_matches.is_linked`, with the entry links between the entry and the target),
+  and lookups for what those reference: `molecules`, `molecule_sources` (VASTMOL → CCD
+  codes, ChEMBL IDs, BindingDB monomers), `target_sequences` (VASTTAR → sequences with
+  UniProt), `documents`. Rows refer to each other by the public IDs (D20), never by
+  generated keys.
+- **Format:** each table as Parquet (zstd, column descriptions as field metadata) and as
+  gzipped TSV (strings quoted as in CSV, so tabs and quotes in assay descriptions are
+  safe); `README.md` with contents, licence, source versions and the data dictionary
+  generated from the column definitions; `manifest.json` with row counts and SHA-256.
+  Directory `DATA_DIR/exports/linktothevast_<release>_public` or
+  `…_internal-with-pdbbind` (`_sample` for D14), written as `<name>.partial` and renamed
+  when complete.
+- **The PDBbind rule** is applied once, to the entry links (`activity_source <>
+  'pdbbind'`); the lookup tables then hold only what the exported rows reference and drop
+  PDBbind's source rows. Best links are ranked per activity source (D4), so leaving out
+  PDBbind changes no other row. The writer checks every row of the public variant and
+  aborts on a `pdbbind` source value. The explorer's `pub_*` views are not used: they
+  exist only where the explorer roles are set up.
+- **One snapshot:** all tables are read in one REPEATABLE READ transaction; the export
+  refuses builds and links with different data releases or samples.
+- **Licence:** the public variant is CC BY-SA 3.0 (ChEMBL's share-alike licence), with
+  attribution to PDB, ChEMBL, BindingDB, SIFTS and UniProt.
+- **Scope of the target table:** only PDB entries with a linkable ligand (136,228 of
+  263,889), because only their chains go into the sequence search. A complete
+  chain–target map would need all protein chains in BLAST; open (`todo.md` item 8).
+- **Full run (2026-12-11, data release 2026.12):** about 4 minutes per variant,
+  `data/exports/`; a snapshot of the database was dumped first
+  (`data/backups/linker_2026.12_0019_2026-12-11.dump`, 2.0 GB, private: contains PDBbind).
+
+  | table | public | internal (with PDBbind) |
+  |---|---:|---:|
+  | `ligand_activities` | 3,310,357 | 3,447,165 |
+  | of these at levels 1–4 | 665,162 | 734,016 |
+  | high quality | 215,817 | 267,937 |
+  | best links | 846,615 | 914,471 |
+  | PDB entries | 34,477 | 45,207 |
+  | `pdb_chain_targets` | 2,325,880 | 2,325,880 |
+  | `molecules` | 145,826 | 150,259 |
+  | `molecule_sources` | 201,685 | 219,940 |
+  | `target_sequences` | 125,182 | 129,568 |
+  | `documents` | 31,827 | 31,827 |
+
+  The public variant is the internal one without its 136,808 PDBbind links (ChEMBL
+  2,798,580, BindingDB 511,777); 347 MB (Parquet 125 MB, TSV.gz 262 MB), the internal one
+  359 MB.
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?

@@ -248,6 +248,7 @@ uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3,
 uv run linktothevast link targets      # derived.target_links (D3)
 uv run linktothevast download uniprot  # after the builds: UniProt sequences of the targets' accessions (D21)
 uv run linktothevast load uniprot      # into schema uniprot_staging (explorer: differences in UniProt numbering)
+uv run linktothevast export            # files for sharing: Parquet + TSV with a README (D22); --with-pdbbind: internal only
 ```
 
 Every command can be interrupted and re-run: finished parts are skipped, and
@@ -329,6 +330,26 @@ as binding-site mutations (`A:I315T`). `derived.entry_links` holds the
 links, `derived.entry_link_details` everything about them in one row,
 including the best link of every ligand copy (`is_best_link`: the most
 specific molecule link, then the best-fitting target; D4).
+
+#### Exporting the data for sharing
+
+`export` (D22) writes the linked data as files, each table as Parquet and as gzipped TSV,
+with a `README.md` (contents, licence, source versions, data dictionary) and a
+`manifest.json` (row counts, SHA-256), into `DATA_DIR/exports/linktothevast_<release>_<variant>/`:
+
+| table | one row per |
+| --- | --- |
+| `ligand_activities` | ligand copy in a PDB entry and linked activity: structure, activity value, assay, document, target, and the link (molecule link level 1–5, identity, binding-site comparison, best link, high-quality flag) |
+| `pdb_chain_targets` | PDB protein chain and ChEMBL or BindingDB target it matches (D3), with the entry links between them |
+| `molecules`, `molecule_sources` | `VASTMOL`: structure, and the CCD codes, ChEMBL IDs and BindingDB monomers behind it |
+| `target_sequences` | `VASTTAR` and sequence, with UniProt accessions |
+| `documents` | publication or patent of a value |
+
+The default is the **public** variant: no PDBbind activity and nothing that exists only
+because of PDBbind (CC BY-SA 3.0, because of ChEMBL). `--with-pdbbind` writes the
+**internal** variant with PDBbind's values; PDBbind may not be redistributed, so it is for
+the group only and its README says so. All tables come from one snapshot of the database;
+the directory appears only when complete (`--replace` overwrites an existing export).
 
 #### A sample for fast iteration
 

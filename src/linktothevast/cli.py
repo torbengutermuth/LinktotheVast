@@ -888,6 +888,43 @@ def status(data_dir: DataDir = None) -> None:
             typer.echo(f"  {name}: {item.get('status')}")
 
 
+@app.command("export")
+def export_command(
+    database_url: DatabaseUrl = None,
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Directory for the export (default: DATA_DIR/exports)."),
+    ] = None,
+    with_pdbbind: Annotated[
+        bool,
+        typer.Option(
+            "--with-pdbbind",
+            help="Include the PDBbind activities: the INTERNAL variant, never to be "
+            "redistributed (PDBbind's licence). Without it, no PDBbind row is written.",
+        ),
+    ] = False,
+    replace: Annotated[
+        bool, typer.Option("--replace", help="Overwrite an existing export of this release.")
+    ] = False,
+) -> None:
+    """Write the linked data as files (Parquet and TSV) with a README (D22)."""
+    from linktothevast.export.write import ExportError, export_tables
+
+    root = out if out is not None else get_settings().data_dir / "exports"
+    try:
+        result = export_tables(
+            _database_url(database_url), root, with_pdbbind=with_pdbbind, replace=replace
+        )
+    except ExportError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Exported {result.release} ({result.variant}) in {result.seconds:.0f} s:")
+    typer.echo(f"  {result.directory}")
+    for name, n in result.row_counts.items():
+        typer.echo(f"  {name}: {n:,} rows")
+    if with_pdbbind:
+        typer.echo("  INTERNAL: contains PDBbind data, do not redistribute.")
+
+
 @registry_app.command("build")
 def registry_build_command(
     database_url: DatabaseUrl = None,

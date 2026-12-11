@@ -80,6 +80,7 @@ uv run linktothevast link targets [--min-identity 90] [--min-coverage 70]  # der
 uv run linktothevast link entries [--selection-only]  # derived.entry_links + entry_link_details (D4)
 uv run linktothevast registry build --database-url <linker_sample URL> [--replace]  # D19, sample only
 uv run linktothevast registry compare --database-url <linker_sample URL>  # vs derived.molecule_links
+uv run linktothevast export [--with-pdbbind] [--out DIR] [--replace]   # D22: Parquet + TSV.gz + README
 
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
@@ -147,7 +148,7 @@ docs alongside code):
 ## Architecture (implemented parts)
 
 ```
-cli.py (typer)            download|load pdb|chembl|pdbbind|bindingdb, build, link, db check, status
+cli.py (typer)            download|load pdb|chembl|pdbbind|bindingdb, build, link, export, db check, status
 config.py                 Settings (pydantic-settings, env/.env): DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL
 db/engine.py              make_engine(search_path=), with_database, redact, admin_engine; schema names
 db/models.py              declarative Base (naming convention) for core/derived tables
@@ -220,6 +221,12 @@ registry/build.py         D19 cross-check: schema registry (lwreg tables + sourc
                           mixture_parts, part_stereoisomers, scaffolds); inputs from the current
                           core build; refuses the full data unless --allow-full
 registry/compare.py       D19: registry link levels vs derived.molecule_links (temp tables only)
+export/tables.py          D22 (pure): exported tables (columns, SQL, descriptions), the PDBbind
+                          rule (public: link_filter/source_filter; internal: --with-pdbbind),
+                          temp-table setup, README text
+export/write.py           D22: one REPEATABLE READ snapshot, server-side cursor -> Parquet (zstd)
+                          + TSV.gz per table, PDBbind guard per row, manifest, <name>.partial
+                          renamed when complete (DATA_DIR/exports/)
 ingestion/public_ids.py   D20: allocate VASTMOL/VASTTAR/VASTACT in schema ids (never truncated)
                           inside each build; ids.public_molecule_sources/_changes follow source
                           molecules whose ID changes (replaced_by); D21: per side the UniProt
@@ -365,6 +372,9 @@ join across databases, so new data that must be joined belongs in a schema of
   layer (`docs/architecture.md`, "Boundaries").
 - "Keep everything, filter later": record metadata (method, resolution, source
   flags) rather than dropping records at ingestion.
+- Exports (D22): the public variant never contains a PDBbind row (`export/write.py` checks
+  every row); `--with-pdbbind` output is internal only. New tables go into `export/tables.py`
+  with a description per column (the README's data dictionary is generated from them).
 - Licences: PDB data is CC0, ChEMBL is CC BY-SA 3.0, BindingDB is CC BY 4.0
   (its ChEMBL imports CC BY-SA 3.0), UniProt is CC BY 4.0, PDBbind may not be redistributed (keep exports with PDBbind rows private), and PDBbind can't be
   fetched by script.

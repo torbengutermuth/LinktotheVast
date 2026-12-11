@@ -113,6 +113,106 @@ Open:
      - linking (racemate, different protein);
      - the high-quality subset;
      - an annotation only.
+8. **Data exports for sharing** (planned 2026-12-10; **done 2026-12-11**, D22: `linktothevast
+   export`, full run of both variants in `data/exports/`, numbers in D22; the database was
+   dumped first to `data/backups/`). Two file exports next to the
+   database, made by a new command `linktothevast export ligands|targets [--with-pdbbind]
+   --out DIR`.
+
+   Owner's decisions (2026-12-10):
+   - **Ligand-focused export:** one row per ligand copy and activity (the grain of
+     `derived.entry_link_details`). All molecule link types in the same file, scaffold
+     included, filterable by a link-type column.
+   - **Target-focused export:** links between PDB chains and activity targets, ChEMBL **and
+     BindingDB** targets (source column). PDBbind's targets (the complexes' own sequences)
+     are left out.
+   - **Two variants of the ligand export:** without PDBbind (public) and with PDBbind
+     (**internal only**, never published: PDBbind may not be redistributed).
+
+   Plan:
+   1. **Format and packaging.**
+      - Parquet as the main format, plus TSV.gz.
+      - Each release directory holds a README with a data dictionary, the data release label
+        (`2026.12`), the source versions (PDB date, ChEMBL, BindingDB, SIFTS, UniProt),
+        checksums, and the licence and attribution.
+      - The public files are CC BY-SA 3.0 (ChEMBL's share-alike licence; BindingDB, PDB and
+        UniProt fit inside it with attribution).
+      - Write into a temporary directory with a manifest, then rename (the usual pattern).
+   2. **Ligand export columns.**
+      - Structure: PDB ID, ligand code, ligand copy (asym/auth chain, auth_seq_id),
+        structure VASTMOL, method, resolution, release date.
+      - Activity: VASTACT, source and its ID (ChEMBL activity ID, BindingDB reactant set,
+        PDBbind code), activity VASTMOL and the source molecule IDs.
+      - Value: type, relation, value, units, pChEMBL, assay ID and type, confidence score,
+        document DOI/PMID, validity comments.
+      - Target: VASTTAR, ChEMBL target ID or BindingDB name, type, organism, UniProt,
+        variant.
+      - Link: molecule link type, subset direction, identity, coverage, binding-site
+        residues, site coverage, site mutations, best link, target rank, and a ready-made
+        high-quality flag (the paper's definition).
+      - Size at the full run: about 3.4 million rows with PDBbind, 3.3 million without
+        (levels 1–4: 734k with PDBbind).
+   3. **Variant without PDBbind.**
+      - Read the `pub_*` views (`explorer/deploy/sql/linker_access.sql`), so "PDBbind-free" is
+        defined in one place.
+      - Best links are ranked per source, so dropping PDBbind changes no other row.
+      - PDBbind-only molecules and targets drop out of the lookup tables too.
+      - The command refuses to write PDBbind rows unless `--with-pdbbind` is given, and that
+        variant's README says "internal, not for redistribution".
+   4. **Target export columns.**
+      - PDB ID, chains, entity description, structure sequence MD5, SIFTS UniProt.
+      - Target: ChEMBL target ID or BindingDB name, type, organism, variant, both VASTTARs.
+      - Match: identity, coverage, E-value, bit score, number of HSPs.
+      - Whether a ligand of the entry also links to an activity on that target.
+      - Size: 254k ChEMBL + 123k BindingDB target links.
+   5. **Lookup tables** shared by both exports:
+      - molecules: VASTMOL ↔ ChEMBL IDs, CCD codes, BindingDB monomers, InChIKey, SMILES;
+      - targets: VASTTAR ↔ ChEMBL targets, UniProt, sequences;
+      - documents: DOIs and PMIDs.
+   6. **Tests and runs.**
+      - Unit tests for the column definitions and the PDBbind guard.
+      - A postgres test on a small build.
+      - Run on `linker_sample` first, then `linker`.
+      - Document in `README.md`, `CLAUDE.md` and a decision entry (D22: exports, grain,
+        licences).
+
+   **Still open:** the target export covers only the 136,228 of 263,889 PDB entries with a
+   linkable ligand, because only ligand-contacted chains go into the sequence search. A
+   complete PDB-chain ↔ target map would need all protein chains in BLAST (a scope change):
+   decide whether to keep the current scope for the first release.
+   Later: hosting (Zenodo DOI per data release, a link from the public explorer).
+   Implemented differently from the plan above: one command `export` writes all tables
+   (no `ligands|targets` subcommands); the PDBbind rule is applied in the export itself, not
+   through the `pub_*` views (they exist only where the explorer roles are set up); the
+   target table has one row per PDB chain, target and matched target sequence. The Docker
+   image needs `docker compose build app` for the new dependency `pyarrow`.
+9. **Obsolete PDBbind ligand codes** (added 2026-12-10). 264 of PDBbind's 16,470 complexes
+   (PDB entry, index ligand code) are not linked at levels 1–4. 259 of them are the Venn's
+   "PDBbind only" region (Figure 2).
+
+   | reason | complexes |
+   | --- | ---: |
+   | obsolete code with `replaced_by`, linked under the new code (BAM→BEN ×6, LIG→89E, I6P→IHP, …) | 20 |
+   | oligosaccharides retired in the 2020 carbohydrate remediation (now branched entities) | 112 |
+   | obsolete code without `replaced_by`, same ligand under a new code (TDP→TPP ×10, X4Z→7KC ×2, 75F→6VL, FU4→FUL, …) | 19 |
+   | no linkable part (D12: citrate, HIS tag, CYS, buffers, glycerol, Zn) | 64 |
+   | index code not among the entry's ligands (`pdbbind_ligand_not_in_entry.csv`) | 37 |
+   | code not in the CCD | 11 |
+   | PDB entry obsolete (1JT1) | 1 |
+
+   1. **Venn (paper):** `paper/analysis/venn_five.py` reads PDBbind's raw index code. Map
+      obsolete codes through `pdb_staging.ccd_components.replaced_by` before comparing. All
+      20 are linked under the replacement, so "PDBbind only" drops to about 239. Then
+      regenerate the figure, `paper/numbers.tex` (`vn*`), and the comparison report §9.
+   2. **PDBbind build (`ingestion/sources/pdbbind/entries.py`):** when the index code is
+      obsolete without a replacement, or is not among the entry's ligand instances, look for
+      a ligand of the entry with the same InChIKey (or connectivity block) as the code's CCD
+      definition. This would recover the 19, and some of the 37 that look like renamed codes
+      (1N7M NMP vs MMP, 2FPZ/2FX6 270 vs AX7; not checked). Others are real mismatches
+      (4NRK SIA vs NAG) and stay reported. Record the mapping in the skip or not-in-entry
+      report, and check it on the sample first.
+   3. Oligosaccharides as ligands (branched entities) would be a separate design decision,
+      not part of this item.
 
 ## BindingDB as a third activity source (D18)
 
