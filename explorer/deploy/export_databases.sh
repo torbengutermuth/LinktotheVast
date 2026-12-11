@@ -4,7 +4,7 @@
 #   explorer/deploy/export_databases.sh OUTDIR [DATABASE ...]    # default: linker
 #
 # One custom-format dump per database (OUTDIR/<db>.dump), for restore_databases.sh on the
-# server. linker is ~50 GB in the database; the dump is a fraction of that, but check the
+# server. linker is ~31 GB in the database (2026-12-11), the dump about 2.5 GB: check the
 # free space of OUTDIR first. No ChEMBL database is needed: the explorer reads ChEMBL's names
 # and salt forms from linker (core.activity_chembl_molecules, built by build activity).
 #

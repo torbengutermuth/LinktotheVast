@@ -1293,25 +1293,29 @@ Implemented as `linktothevast export [--with-pdbbind]` (`export/tables.py`,
   263,889), because only their chains go into the sequence search. A complete
   chain–target map would need all protein chains in BLAST; open (`todo.md` item 8).
 - **Full run (2026-12-11, data release 2026.12):** about 4 minutes per variant,
-  `data/exports/`; a snapshot of the database was dumped first
-  (`data/backups/linker_2026.12_0019_2026-12-11.dump`, 2.0 GB, private: contains PDBbind).
+  `data/exports/`. First made on the build at revision 0019 (its dump, since deleted,
+  `data/backups/linker_2026.12_0019_2026-12-11.dump`); made again the same day after the
+  D3 amendment (chained HSPs, `site_outside_match`, revision 0021), with the database dumped
+  first (`data/backups/linker_2026.12_0021_2026-12-11/linker.dump`, 2.5 GB, private:
+  contains PDBbind; the same file serves the explorer server). Numbers of the second run
+  (first run in parentheses):
 
   | table | public | internal (with PDBbind) |
   |---|---:|---:|
-  | `ligand_activities` | 3,310,357 | 3,447,165 |
-  | of these at levels 1–4 | 665,162 | 734,016 |
-  | high quality | 215,817 | 267,937 |
-  | best links | 846,615 | 914,471 |
-  | PDB entries | 34,477 | 45,207 |
-  | `pdb_chain_targets` | 2,325,880 | 2,325,880 |
-  | `molecules` | 145,826 | 150,259 |
-  | `molecule_sources` | 201,685 | 219,940 |
-  | `target_sequences` | 125,182 | 129,568 |
-  | `documents` | 31,827 | 31,827 |
+  | `ligand_activities` | 3,363,861 (3,310,357) | 3,502,330 (3,447,165) |
+  | of these at levels 1–4 | 693,057 (665,162) | 763,202 (734,016) |
+  | high quality | 223,478 (215,817) | 276,626 (267,937) |
+  | best links | 862,175 (846,615) | 930,810 (914,471) |
+  | PDB entries | 35,116 (34,477) | 45,477 (45,207) |
+  | `pdb_chain_targets` | 2,354,445 (2,325,880) | 2,354,445 (2,325,880) |
+  | `molecules` | 148,041 (145,826) | 152,378 (150,259) |
+  | `molecule_sources` | 204,518 (201,685) | 222,602 (219,940) |
+  | `target_sequences` | 125,749 (125,182) | 130,008 (129,568) |
+  | `documents` | 32,358 (31,827) | 32,358 (31,827) |
 
-  The public variant is the internal one without its 136,808 PDBbind links (ChEMBL
-  2,798,580, BindingDB 511,777); 347 MB (Parquet 125 MB, TSV.gz 262 MB), the internal one
-  359 MB.
+  The public variant is the internal one without its 138,469 PDBbind links (ChEMBL
+  2,847,652, BindingDB 516,209); 353 MB (Parquet 128 MB, TSV.gz 242 MB), the internal one
+  366 MB.
 
 ## Open questions
 

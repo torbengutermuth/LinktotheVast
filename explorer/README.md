@@ -186,9 +186,14 @@ with PostgreSQL 18, the explorer ([`Dockerfile`](deploy/Dockerfile)) and Caddy
 Streamlit's WebSocket through. Only Caddy's ports 80 and 443 are open. The
 image build fetches the 3D viewer ([3D viewer](#3d-viewer)), so it needs the
 npm registry once. The
-server needs disk for `linker` (about 50 GB in the database) and its dump; no ChEMBL
-database, since ChEMBL's names and salt forms are in `linker`.
-Four cores and 8 GB of memory are enough for a few users at once.
+server needs no ChEMBL database, since ChEMBL's names and salt forms are in `linker`.
+A small cloud server is enough for a few users at once: 4 vCPUs, 8 GB of memory
+(the PostgreSQL settings in `.env.example` assume 8 GB) and an 80 GB SSD. `linker`
+takes about 31 GB in the database (2026-12-11: `core` 17 GB, `bindingdb_staging` 4 GB,
+`derived` 4 GB, `pdb_staging` 3 GB, `ids` 3 GB; 9 GB of it indexes), its dump about
+2.5 GB, the Docker images a few GB. A restore drops the old database first, so an update
+needs no second copy of it. 2 vCPUs and 4 GB also work, with slower queries (lower
+`POSTGRES_SHARED_BUFFERS` to 1GB and `POSTGRES_EFFECTIVE_CACHE_SIZE` to 3GB).
 
 1. On the workstation, dump the databases (custom format, the `pub_` views
    left out), and copy them to the server's `explorer/deploy/dumps/` over ssh:
