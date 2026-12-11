@@ -101,6 +101,15 @@ def test_viewer_page_selects_by_label_ids_and_escapes_its_data():
     assert "</script>" not in data and json.loads(data)["ligand"] == {"label_asym_id": "</script>"}
 
 
+def test_viewer_fetches_from_pdbe_or_the_servers_own_path(monkeypatch):
+    view = {"pdb": "1iep"}
+    monkeypatch.delenv("EXPLORER_PDBE_URL", raising=False)
+    assert 'new URL("https://www.ebi.ac.uk/pdbe/", document.baseURI)' in molstar.viewer_html(view)
+    # Public server: the explorer's own /pdbe/ path, which Caddy forwards to PDBe.
+    monkeypatch.setenv("EXPLORER_PDBE_URL", "/pdbe/")
+    assert 'new URL("/pdbe/", document.baseURI)' in molstar.viewer_html(view)
+
+
 def test_sequence_panel_gets_the_structure_colours_and_readable_letters():
     chain = compare_chain("MKTAYIAKQR", "3YFI--W3", 2, 1)
     site = classify_site([("A", "A", 5, 315, "TYR", 3.1)], {"A": chain})

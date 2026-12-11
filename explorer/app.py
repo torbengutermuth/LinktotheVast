@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+import analytics
+
 st.set_page_config(page_title="LinktotheVast explorer", page_icon="🔗", layout="wide")
 st.html("<style>[data-testid='stMetricValue'] { font-size: 1.75rem; }</style>")
 
@@ -18,5 +20,8 @@ pages = [
     st.Page("views/compare_targets.py", title="Compare targets", icon=":material/difference:"),
     st.Page("views/tables.py", title="Tables & SQL", icon=":material/table:"),
     st.Page("views/about.py", title="About & licences", icon=":material/info:"),
+    st.Page("views/privacy.py", title="Privacy", icon=":material/policy:"),
 ]
-st.navigation(pages).run()
+page = st.navigation(pages)
+analytics.track_page(page.title, page.url_path)  # only when MATOMO_URL/_SITE_ID are set
+page.run()

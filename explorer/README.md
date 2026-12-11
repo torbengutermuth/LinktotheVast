@@ -86,8 +86,11 @@ plugin, its stylesheet and the licences into `static/molstar/` (gitignored).
 Streamlit serves that folder at `/app/static/molstar/`
 (`server.enableStaticServing`, set in [`.streamlit/config.toml`](.streamlit/config.toml)
 and on the Docker image's command line). The visitor's browser fetches only the
-coordinates, from PDBe (`www.ebi.ac.uk`). Without the files the tab says how to
-get them.
+coordinates, from PDBe (`www.ebi.ac.uk`); on the public server from the server's own
+`/pdbe/` path instead (`EXPLORER_PDBE_URL=/pdbe/`), which Caddy forwards to PDBe without
+the visitor's IP address, cookies, referrer or browser details
+([`Caddyfile`](deploy/Caddyfile)), so no visitor data reach EMBL-EBI. Without the files
+the tab says how to get them.
 
 ```bash
 cd explorer
@@ -177,12 +180,13 @@ licence allows the use.
 | `EXPLORER_DATABASES` | databases offered, e.g. `linker` (otherwise all the role can connect to) |
 | `EXPLORER_USERS_FILE` | the accounts file; default `explorer/users.json` |
 | `EXPLORER_STATEMENT_TIMEOUT_MS` | per-statement limit; default 120 000 anonymous, 300 000 otherwise |
+| `MATOMO_URL`, `MATOMO_SITE_ID`, `MATOMO_TOKEN` | usage statistics ([Usage statistics](#usage-statistics)); off unless the first two are set |
 
 ### Running it on a server
 
 The files are in [`deploy/`](deploy/): a [`compose.yaml`](deploy/compose.yaml)
-with PostgreSQL 18, the explorer ([`Dockerfile`](deploy/Dockerfile)) and Caddy
-([`Caddyfile`](deploy/Caddyfile)), which gets the HTTPS certificate and passes
+with PostgreSQL 18, the explorer ([`Dockerfile`](deploy/Dockerfile)), Matomo with MariaDB
+([Usage statistics](#usage-statistics)) and Caddy ([`Caddyfile`](deploy/Caddyfile)), which gets the HTTPS certificate and passes
 Streamlit's WebSocket through. Only Caddy's ports 80 and 443 are open. The
 image build fetches the 3D viewer ([3D viewer](#3d-viewer)), so it needs the
 npm registry once. The
@@ -205,22 +209,83 @@ needs no second copy of it. 2 vCPUs and 4 GB also work, with slower queries (low
 
    The `linker` dump contains PDBbind data: copy it only to the server,
    never to a shared place, and delete the local copy afterwards.
-2. On the server, `cp deploy/.env.example deploy/.env` and fill it in (domain,
-   three long random passwords, e.g. `openssl rand -hex 24`).
+2. On the server, `cp deploy/.env.example deploy/.env` and fill it in (the explorer's and
+   Matomo's domains, four long random passwords, e.g. `openssl rand -hex 24`: hex only,
+   since Docker Compose and the scripts read `$`, `&` and the like as shell syntax).
 3. In `explorer/deploy`:
 
    ```bash
    docker compose up -d postgres
    ./restore_databases.sh          # each dumps/<db>.dump replaces <db>
    ./setup_access.sh               # roles, pub_ views, grants (deploy/sql/)
-   docker compose up -d --build    # explorer and Caddy
+   docker compose up -d --build    # explorer, Matomo and Caddy
    docker compose run --rm explorer python deploy/manage_users.py add NAME
    ```
+4. Set up Matomo ([Usage statistics](#usage-statistics)).
+5. Publish the privacy notice ([Privacy notice](#privacy-notice)).
 
 **Updating the data** after a new build: export again, `docker compose stop
 explorer`, `./restore_databases.sh`, `./setup_access.sh`, `docker compose
 start explorer`. Run `setup_access.sh` after every restore: the views select
 `t.*`, so their columns are fixed when they are made.
+
+### Usage statistics
+
+The server runs [Matomo](https://matomo.org) (with its own MariaDB) for usage statistics; its
+dashboard is at `https://MATOMO_DOMAIN`, which needs its own DNS record. Streamlit switches
+views over a WebSocket, so Matomo's JavaScript snippet would only see the first page load.
+Instead the explorer reports to Matomo's tracking API from the server
+([`analytics.py`](analytics.py)): a page view for each view a session opens, and the events
+`auth/login`, `auth/login_failed`, `auth/login_locked` and `auth/logout`. A visitor is a
+Streamlit session (a new one per tab or reload); a logged-in user is sent as Matomo's user
+ID, so Matomo's "User IDs" report lists who logged in and when. Nothing runs in the
+browser and no cookie is set. Tracking is off while `MATOMO_SITE_ID` is empty.
+
+Once, after `docker compose up -d --build`:
+
+1. Open `https://MATOMO_DOMAIN` and follow the installer. The database step is prefilled
+   (host `matomo-db`, user and database `matomo`, password `MATOMO_DB_PASSWORD`). Create the
+   superuser, and as the first website the explorer's URL (`https://EXPLORER_DOMAIN`): it
+   gets ID 1.
+2. Tell Matomo that it runs behind Caddy's HTTPS:
+
+   ```bash
+   docker compose exec -u www-data matomo ./console config:set \
+       'General.assume_secure_protocol=1' \
+       'General.proxy_client_headers[]="HTTP_X_FORWARDED_FOR"' \
+       'General.proxy_host_headers[]="HTTP_X_FORWARDED_HOST"'
+   ```
+
+3. In Matomo: Administration > Privacy > Anonymize data: anonymize IPs (2 bytes) and
+   use the anonymized IP for enrichment; optionally delete raw data after some months.
+   Administration > Personal > Security > Auth tokens: create a token for the explorer.
+   Without it Matomo sees the explorer container's address instead of the visitor's.
+4. Put `MATOMO_SITE_ID=1` and `MATOMO_TOKEN=...` into `deploy/.env` and recreate the
+   explorer: `docker compose up -d explorer`.
+
+The visitor's IP (shortened by Matomo), the user name of logged-in users, browser and
+language are personal data: mention them in the site's privacy notice.
+Browsers that send Do Not Track (`DNT: 1`) or Global Privacy Control (`Sec-GPC: 1`) are
+never counted, and the Privacy page has a switch that leaves out the current session.
+
+### Privacy notice
+
+The Privacy page (in the navigation, so on every page) shows `deploy/legal/privacy.md`,
+mounted into the container as `EXPLORER_PRIVACY_FILE`. It exists only on the server, since it
+holds the operator's address (gitignored). The repository has a template that describes the
+server as `deploy/` sets it up: hosting at Hetzner, no access logs, Matomo on the same
+server, user accounts, the PDBe proxy, links to other sites, visitors' rights:
+
+```bash
+cd explorer/deploy
+cp legal/privacy.example.md legal/privacy.md
+nano legal/privacy.md           # fill in every [BRACKETED] part, delete the comment
+```
+
+The page reads the file on every visit, so a change needs no restart. Hetzner processes the
+data on the operator's behalf: conclude its data processing agreement (Auftragsverarbeitung)
+in the Hetzner account. Change the notice when the setup changes (another tracker, access
+logs, a third-party resource).
 
 **On the workstation's own server** (to try the public mode locally) the
 roles and views go into the existing databases:
@@ -240,5 +305,5 @@ pdbbind`) drop its grants, so run the file after those too.
 ### Tests
 
 ```bash
-uv run pytest tests      # the rewrite, password hashes, lockout (no database)
+uv run pytest tests      # the rewrite, password hashes, lockout, Matomo parameters (no database)
 ```

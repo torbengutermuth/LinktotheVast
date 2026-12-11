@@ -2,3 +2,4 @@ users.json
 users.json.tmp
 deploy/.env
 deploy/dumps/
+deploy/legal/privacy.md

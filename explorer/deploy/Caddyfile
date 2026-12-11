@@ -1,9 +1,45 @@
 # HTTPS in front of the explorer. Caddy gets and renews the certificate for EXPLORER_DOMAIN
 # (its DNS must point at this server, ports 80 and 443 open) and passes Streamlit's
-# WebSocket through without extra settings.
+# WebSocket through without extra settings. MATOMO_DOMAIN serves Matomo's dashboard (usage
+# statistics); it needs its own DNS record.
 {$EXPLORER_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy explorer:8501
+	# The 3D viewer's structure files and PDBe API calls (molstar.py, EXPLORER_PDBE_URL=/pdbe/):
+	# fetched from PDBe by this server, so the visitor's address, cookies, referrer and browser
+	# never reach EMBL-EBI. Only GET/HEAD; PDBe sees this server and a generic user agent.
+	@pdbe {
+		path /pdbe/*
+		method GET HEAD
+	}
+	handle @pdbe {
+		reverse_proxy https://www.ebi.ac.uk {
+			header_up Host {upstream_hostport}
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Host
+			header_up -Via
+			header_up -Cookie
+			header_up -Referer
+			header_up -Origin
+			header_up -Accept-Language
+			header_up User-Agent "LinktotheVast-explorer"
+			header_down -Set-Cookie
+		}
+	}
+	handle {
+		reverse_proxy explorer:8501
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+{$MATOMO_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy matomo:80
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"

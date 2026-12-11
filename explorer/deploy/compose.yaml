@@ -1,5 +1,6 @@
-# The public explorer on a server: PostgreSQL with the restored databases, the explorer, and
-# Caddy for HTTPS. Only Caddy is reachable from outside (ports 80/443). Run from explorer/deploy/
+# The public explorer on a server: PostgreSQL with the restored databases, the explorer,
+# Matomo for usage statistics (with its MariaDB), and Caddy for HTTPS. Only Caddy is
+# reachable from outside (ports 80/443). Run from explorer/deploy/
 # with deploy/.env filled in (.env.example); the steps are in explorer/README.md, "Public server".
 #
 #   docker compose up -d --build
@@ -54,15 +55,61 @@ services:
       EXPLORER_LICENSED_DATABASE_URL: postgresql+psycopg://explorer_licensed:${EXPLORER_LICENSED_PASSWORD:?}@postgres:5432/linker
       EXPLORER_DATABASES: ${EXPLORER_DATABASES:-linker}
       EXPLORER_USERS_FILE: /state/users.json
+      # The 3D viewer loads PDBe's files through Caddy (Caddyfile, /pdbe/): no visitor data to EBI.
+      EXPLORER_PDBE_URL: /pdbe/
+      # Usage statistics (analytics.py): off until MATOMO_SITE_ID is set in deploy/.env.
+      MATOMO_URL: http://matomo/matomo.php
+      MATOMO_SITE_ID: ${MATOMO_SITE_ID:-}
+      MATOMO_TOKEN: ${MATOMO_TOKEN:-}
+      # The Privacy page shows deploy/legal/privacy.md (from privacy.example.md, server only).
+      EXPLORER_PRIVACY_FILE: /legal/privacy.md
     volumes:
       - explorer_state:/state
+      - ./legal:/legal:ro
+
+  # Matomo's dashboard at MATOMO_DOMAIN (through Caddy); the explorer reports to it over the
+  # internal network. Set up once in the browser (explorer/README.md, "Usage statistics").
+  matomo-db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: matomo
+      MARIADB_USER: matomo
+      MARIADB_PASSWORD: ${MATOMO_DB_PASSWORD:?set MATOMO_DB_PASSWORD in deploy/.env}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    command: --max-allowed-packet=64MB
+    volumes:
+      - matomo_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  matomo:
+    image: matomo:5-apache
+    restart: unless-stopped
+    depends_on:
+      matomo-db:
+        condition: service_healthy
+    environment:
+      # Prefill the installer's database step.
+      MATOMO_DATABASE_HOST: matomo-db
+      MATOMO_DATABASE_ADAPTER: mysql
+      MATOMO_DATABASE_TABLES_PREFIX: matomo_
+      MATOMO_DATABASE_USERNAME: matomo
+      MATOMO_DATABASE_PASSWORD: ${MATOMO_DB_PASSWORD}
+      MATOMO_DATABASE_DBNAME: matomo
+    volumes:
+      - matomo_data:/var/www/html
 
   caddy:
     image: caddy:2
     restart: unless-stopped
-    depends_on: [explorer]
+    depends_on: [explorer, matomo]
     environment:
       EXPLORER_DOMAIN: ${EXPLORER_DOMAIN:?set EXPLORER_DOMAIN in deploy/.env}
+      MATOMO_DOMAIN: ${MATOMO_DOMAIN:?set MATOMO_DOMAIN in deploy/.env}
     ports:
       - "80:80"
       - "443:443"
@@ -75,5 +122,7 @@ services:
 volumes:
   postgres_data:
   explorer_state:
+  matomo_db:
+  matomo_data:
   caddy_data:
   caddy_config:

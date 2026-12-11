@@ -306,12 +306,14 @@ def _lockout():
 
 
 def _login_box() -> None:
+    from analytics import track_event
     from auth import check_login
 
     user = st.session_state.get("auth_user")
     if user:
         st.sidebar.caption(f"Logged in as **{user}**; PDBbind data are shown.")
         if st.sidebar.button("Log out", key="auth_logout"):
+            track_event("auth", "logout")
             del st.session_state["auth_user"]
             st.rerun()
         return
@@ -324,10 +326,14 @@ def _login_box() -> None:
             outcome = check_login(name, password, _lockout())
             if outcome == "ok":
                 st.session_state["auth_user"] = name.strip().lower()
+                track_event("auth", "login")
                 st.rerun()
             elif outcome == "locked":
+                track_event("auth", "login_locked")
                 st.error("Too many failed attempts; try again in 15 minutes.")
             else:
+                # No user name: people type their password into the wrong field.
+                track_event("auth", "login_failed")
                 time.sleep(1)
                 st.error("Wrong user or password.")
         st.caption(

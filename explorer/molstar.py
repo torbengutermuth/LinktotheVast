@@ -2,7 +2,10 @@
 
 The plugin's code comes from the explorer's own static files (``static/molstar/``, fetched
 by ``deploy/fetch_molstar.py``, served at ``/app/static/molstar/``); the browser loads only
-the coordinates from PDBe. :func:`viewer_html` writes a page that loads the entry, colours
+the coordinates from PDBe. On the public server it loads them from the server's own
+``/pdbe/`` path instead (``EXPLORER_PDBE_URL``), which Caddy forwards to PDBe without the
+visitor's address, cookies or referrer (``deploy/Caddyfile``): no visitor data leave the
+server. :func:`viewer_html` writes a page that loads the entry, colours
 the compared chains by :mod:`residues` class, shows the binding-site residues' side chains,
 labels them, and zooms on the ligand copy, drawn with gold carbons and its other atoms in
 element colours. Residues are selected by label chain and
@@ -15,6 +18,7 @@ Pure (builds HTML only): tested in ``tests/test_residues.py``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from residues import (
@@ -31,6 +35,15 @@ from residues import (
 STATIC = Path(__file__).resolve().parent / "static" / "molstar"
 URL = "/app/static/molstar"
 PLUGIN, STYLESHEET = "pdbe-molstar-plugin.js", "pdbe-molstar-light.css"
+#: PDBe's base URL; every file and API request of the plugin starts with it (``pdbeUrl``).
+PDBE_URL = "https://www.ebi.ac.uk/pdbe/"
+
+
+def pdbe_url() -> str:
+    """Where the browser fetches PDBe's files: ``EXPLORER_PDBE_URL`` (``/pdbe/`` on the public
+    server, a path of the explorer's own domain) or PDBe itself."""
+    return (os.environ.get("EXPLORER_PDBE_URL") or "").strip() or PDBE_URL
+
 
 #: Class colours, chosen so that every pair stays apart (OKLab distance >= 10) in simulated
 #: protanopia, deuteranopia and tritanopia and >= 15 in normal vision: crimson and orange for
@@ -191,7 +204,8 @@ def _json(value: object) -> str:
     return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def viewer_html(view: dict, height: int = 640) -> str:
+def viewer_html(view: dict, height: int = 640, pdbe: str | None = None) -> str:
+    pdbe = pdbe or pdbe_url()
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="{URL}/{STYLESHEET}">
@@ -221,6 +235,9 @@ if (typeof PDBeMolstarPlugin === "undefined") {{
   }});
   viewer.render(box, {{
     // The sequence panel is a control panel: controls on, every other panel off.
+    // Absolute, as the plugin builds its URLs by appending to it; a path like /pdbe/ is the
+    // explorer's own domain, forwarded to PDBe by the server.
+    pdbeUrl: new URL({_json(pdbe)}, document.baseURI).href,
     moleculeId: view.pdb, hideControls: false, sequencePanel: true, leftPanel: false,
     rightPanel: false, logPanel: false, pdbeLink: false,
     selectInteraction: false, landscape: true, bgColor: {{ r: 255, g: 255, b: 255 }},
