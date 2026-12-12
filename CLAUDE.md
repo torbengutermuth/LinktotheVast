@@ -49,7 +49,10 @@ data release `2026.12`; D19 "Full run with the fourth step"). `registry build|co
 only) is the cross-check (`docs/cases.md` case 17). On 2026-12-11 the D3 amendment (chained HSPs, `sequences/hsp_chain.py`), the
 `site_outside_match` flag (D4) and the ChEMBL family/name tables for the explorer (migrations
 0020, 0021) were run on the sample and the full `linker` (link steps again; the ChEMBL tables
-filled once for the existing builds, filled by `build activity` from now on).
+filled once for the existing builds, filled by `build activity` from now on). On 2026-12-12 the structure side
+was widened to every PDB entry with a protein chain (D23, migration 0022,
+`core.structure_pdb_entries`): entries without a usable ligand get chains, sequences, a target
+and target links, but no structure entries; run on the sample and the full `linker`.
 
 ## Commands
 
@@ -182,7 +185,8 @@ molecules/counterions.py  D12: keys of ChEMBL salts/solvents and `exclude` unwan
 ingestion/entries.py      shared build steps: spawn pool registration (registration.build_record),
                           COPY helpers, dedup by registration hash + reports
                           (DATA_DIR/builds/<side>/), core.build_info
-ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*
+ingestion/sources/pdb/entries.py    build_structure: SQL over pdb_staging → core.structure_*;
+                          every PDB entry with a protein chain (D23, structure_pdb_entries)
 ingestion/sources/chembl_entries.py build_activity: define_targets (one variant target per
                           variant sequence, <name>_variant<n>, D16); the kept compounds'
                           ChEMBL families and names (activity_chembl_molecules,

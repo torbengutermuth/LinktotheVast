@@ -31,7 +31,8 @@ Details:
 - **Structure entry targets [Q3]:** the target is **all protein chains** of the PDB entry.
   For each ligand instance, the chains close to it are recorded separately.
   PDB entries whose protein chains have the same set of sequences share one
-  target (2026-12-01).
+  target (2026-12-01). Since D23 (2026-12-12) every PDB entry with a protein chain has its
+  target in `core`, also without a usable ligand (`structure_pdb_entries`).
   *Implemented:* coordinate files are not downloaded. Instead, closeness comes
   from RCSB's precomputed neighbours (`rcsb_target_neighbors`): one row per
   polymer residue within about 5 Å of the ligand, with the closest atom pair.
@@ -1289,9 +1290,9 @@ Implemented as `linktothevast export [--with-pdbbind]` (`export/tables.py`,
   refuses builds and links with different data releases or samples.
 - **Licence:** the public variant is CC BY-SA 3.0 (ChEMBL's share-alike licence), with
   attribution to PDB, ChEMBL, BindingDB, SIFTS and UniProt.
-- **Scope of the target table:** only PDB entries with a linkable ligand (136,228 of
-  263,889), because only their chains go into the sequence search. A complete
-  chain–target map would need all protein chains in BLAST; open (`todo.md` item 8).
+- **Scope of the target table:** first only PDB entries with a linkable ligand (136,228 of
+  263,889), because only their chains went into the sequence search. Since D23
+  (2026-12-12) every PDB entry with a protein chain (`entry_has_ligand` tells them apart).
 - **Full run (2026-12-11, data release 2026.12):** about 4 minutes per variant,
   `data/exports/`. First made on the build at revision 0019 (its dump, since deleted,
   `data/backups/linker_2026.12_0019_2026-12-11.dump`); made again the same day after the
@@ -1316,6 +1317,73 @@ Implemented as `linktothevast export [--with-pdbbind]` (`export/tables.py`,
   The public variant is the internal one without its 138,469 PDBbind links (ChEMBL
   2,847,652, BindingDB 516,209); 353 MB (Parquet 128 MB, TSV.gz 242 MB), the internal one
   366 MB.
+
+### D23. Every PDB entry with a protein chain on the structure side: Proposed (2026-12-12)
+
+Asked by the owner (2026-12-12): add all PDB entries, also those without a ligand, so that
+they can be linked to ChEMBL targets. Until now the structure build kept only the entries
+with at least one usable ligand copy (136,228 of 263,889 on the 2026-11-26 release); the
+others had no chains, sequences or target in `core`, so BLAST never saw their sequences.
+
+- **Kept:** every PDB entry with a protein chain that has a SEQRES sequence, with all its
+  chains (`structure_chains`), its distinct protein sequences and its target (the set of
+  them, D1). New table `core.structure_pdb_entries` (migration 0022): one row per such
+  entry, its `structure_target_id`, and `n_structure_entries`, the number of its usable
+  ligand molecules (0 for none). Until now an entry was tied to its target only through its
+  `structure_entries`, which an entry without a usable ligand does not have.
+- **"Without a usable ligand"** covers apo structures, entries whose ligands are all on the
+  unwanted list (`exclude`: buffer and crystallization components), and entries whose
+  ligands cannot be registered or have no linkable part (D12). They get target links
+  (`link targets`) but no structure entries and so no entry links; the best-link selection
+  (D4) is unchanged.
+- **Sample (D14):** a sample keeps the entries of its sampled ligands, as before, plus the
+  entries whose lower-case PDB ID hashes into the sample bucket
+  (`entries.entry_sample_condition`, the same MD5 rule as for InChIKeys) and the extra
+  entries of `sample_extras.toml`. The activity side is not affected: the rule only adds
+  structure-side entries without a sampled ligand. An entry chosen by its PDB ID whose
+  ligands are outside the ligand bucket counts as one without a usable ligand in the sample.
+- **Consequences:** about twice as many structure sequences for BLAST (`link sequences`
+  searches again; a new fingerprint), more structure targets and VASTTAR IDs, more SIFTS
+  accessions (D21). The export's `pdb_chain_targets` (D22) now lists every PDB protein
+  chain that matches a ChEMBL or BindingDB target, with a column `entry_has_ligand`; the
+  explorer counts all PDB entries of a structure target (`pdb_entries_sql`, with a
+  fallback for builds before 0022). `build_info.pdb_entries = all_with_protein` marks
+  builds made with this rule.
+- **Not changed:** entries without a protein chain (nucleic acids only) still have no
+  target; sequences under 30 residues are still not searched (D3).
+- **Sample run (2026-12-12, `linker_sample`, 1/10):**
+
+  | | before | after |
+  |---|---:|---:|
+  | PDB entries on the structure side | 14,204 | 38,818 (24,614 without a usable ligand) |
+  | `structure_chains` | 98,353 | 204,524 |
+  | `structure_sequences` | 16,563 | 44,978 (43,158 of ≥ 30 residues searched) |
+  | `structure_targets` | 8,604 | 27,545 (10,593 linked) |
+  | linked sequence pairs | 28,805 | 54,391 |
+  | `target_links` | 45,794 | 93,108 |
+  | structure entries, molecule links, entry links, best links | 15,080 / 83,794 / 77,082 / 40,358 | unchanged |
+
+  16,913 PDB entries have a link to a ChEMBL target, 9,298 of them without a usable ligand;
+  1,522 of the 5,085 linked ChEMBL targets are linked only through such entries. BLAST took
+  5 min (22 chunks). The entry links are identical, as they must be: the new sequences do
+  not change the hits of the old ones (`-dbsize` is fixed, D3).
+
+- **Full run (2026-12-12, `linker`, PDB release 2026-11-26):**
+
+  | | before | after |
+  |---|---:|---:|
+  | PDB entries on the structure side | 136,228 | 258,547 (122,319 without a usable ligand) |
+  | `structure_chains` | 595,961 | 1,181,368 |
+  | `structure_sequences` | 89,239 | 190,099 (178,835 of ≥ 30 residues searched) |
+  | `structure_targets` | 63,144 | 147,617 (62,862 linked; 84,163 new VASTTAR) |
+  | linked sequence pairs | 288,535 | 392,091 |
+  | `target_links` | 559,554 | 827,886 |
+  | structure entries, molecule links, entry links, best links | 200,048 / 7,954,931 / 3,502,330 / 930,810 | unchanged |
+
+  114,763 PDB entries have a link to a ChEMBL target, 40,085 of them without a usable ligand;
+  1,710 of the 12,610 linked ChEMBL targets are linked only through such entries. The whole run
+  took 81 min, BLAST 43 min of it (90 chunks, `data/blast/0f55433a197c`). The entry links are
+  identical to the build before.
 
 ## Open questions
 

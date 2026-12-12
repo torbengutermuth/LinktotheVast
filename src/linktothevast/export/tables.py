@@ -126,9 +126,11 @@ def setup_statements(with_pdbbind: bool) -> list[str]:
             JOIN pdb_staging.sifts_chain_uniprot su
               ON su.entry_id = cc.entry_id AND su.auth_asym_id = cc.target_auth_asym_id
             GROUP BY 1""",
-        # One structure target per PDB entry: all its protein chains (D1).
+        # One structure target per PDB entry: all its protein chains (D1), for every PDB
+        # entry with a protein chain (D23).
         """CREATE TEMP TABLE x_entry_target ON COMMIT DROP AS
-            SELECT DISTINCT pdb_id, structure_target_id FROM core.structure_entries""",
+            SELECT pdb_id, structure_target_id, n_structure_entries
+            FROM core.structure_pdb_entries""",
         f"""CREATE TEMP TABLE x_entry_target_links ON COMMIT DROP AS
             SELECT pdb_id, activity_target_id, count(*) AS n,
                    count(*) FILTER (WHERE molecule_link_type_id <= 4) AS n_levels_1_4,
@@ -535,12 +537,11 @@ PDB_CHAIN_TARGETS = Table(
     title="PDB chains and the activity targets they match",
     grain="one row per PDB protein chain, activity target and matched target sequence",
     description=(
-        "Every protein chain of a PDB entry with a linkable ligand whose sequence matches a "
-        "ChEMBL or BindingDB target sequence (identity ≥ 90 % over ≥ 70 % of the shorter "
-        "sequence, E ≤ 1e-10, over the chained HSPs), whether or not a ligand of the entry is "
-        "linked to "
-        "an activity on that target (`n_entry_links`). Covers only PDB entries with at least "
-        "one linkable ligand."
+        "Every protein chain of a PDB entry whose sequence matches a ChEMBL or BindingDB "
+        "target sequence (identity ≥ 90 % over ≥ 70 % of the shorter sequence, E ≤ 1e-10, "
+        "over the chained HSPs), whether or not a ligand of the entry is linked to an "
+        "activity on that target (`n_entry_links`). Covers every PDB entry with a protein "
+        "chain (D23), also entries without a linkable ligand (`entry_has_ligand`)."
     ),
     columns=(
         _c("pdb_id", "string", "c.pdb_id", "PDB entry ID."),
@@ -562,6 +563,13 @@ PDB_CHAIN_TARGETS = Table(
             "string",
             "left(pe.initial_release_date::text, 10)",
             "Initial release date of the PDB entry (YYYY-MM-DD).",
+        ),
+        _c(
+            "entry_has_ligand",
+            "bool",
+            "et.n_structure_entries > 0",
+            "Whether the PDB entry has a linkable ligand; false for apo structures and entries "
+            "with only excluded or unregistrable ligands, which can have no entry links.",
         ),
         _c(
             "structure_vasttar",

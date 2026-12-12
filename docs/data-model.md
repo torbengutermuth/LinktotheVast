@@ -98,7 +98,8 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 
 - **`structure_sequences`**, **`activity_sequences`**: unique protein
   sequences (`sequence`, `length`, `sequence_md5` unique).
-- **`structure_chains`** (D15): every polymer chain of a kept PDB entry,
+- **`structure_chains`** (D15): every polymer chain of a kept PDB entry (since D23 every
+  entry with a protein chain, also without a usable ligand),
   `(pdb_id, asym_id)` with `auth_asym_id`, `entity_id`, `polymer_type`,
   `organisms`, `taxonomy_ids`, and the `structure_sequence_id` it carries
   (NULL for chains that are not protein). The join from a ligand contact,
@@ -106,6 +107,11 @@ structure_targets ───┘                    └─ activity_targets (tid, 
 - **`structure_targets`**: all protein chains of a PDB entry (D1), as the set
   of their distinct SEQRES sequences. Entries with the same set share a target
   (`sequence_set_md5` unique, `n_sequences`).
+- **`structure_pdb_entries`** (D23, migration 0022): one per PDB entry with a protein chain,
+  `pdb_id` (primary key), its `structure_target_id`, and `n_structure_entries` (its usable
+  ligand molecules; 0 for apo structures and entries with only excluded or unregistrable
+  ligands). The entry -> target map for all entries; `structure_entries` has rows only for
+  entries with a usable ligand.
 - **`activity_targets`**: one per ChEMBL target with protein components, and
   one variant target per (target, distinct variant sequence) used by an assay
   (D16): `chembl_tid`, `chembl_variant_id` (smallest ChEMBL variant with that

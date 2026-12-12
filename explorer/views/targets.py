@@ -9,6 +9,7 @@ import streamlit as st
 from common import (
     has_column,
     has_table,
+    pdb_entries_sql,
     public_id_sql,
     public_number,
     query,
@@ -249,18 +250,26 @@ with links:
         SELECT tl.structure_target_id, tl.best_identity, tl.best_coverage, tl.best_evalue,
                tl.best_bit_score, tl.n_linked_structure_sequences, tl.n_structure_sequences,
                tl.n_linked_activity_sequences, tl.n_activity_sequences,
-               (SELECT count(DISTINCT e.pdb_id) FROM core.structure_entries e
+               (SELECT count(*) FROM {pdb_entries} e
                 WHERE e.structure_target_id = tl.structure_target_id) AS n_pdb_entries,
-               (SELECT string_agg(pdb_id, ' ') FROM (SELECT DISTINCT e.pdb_id
-                  FROM core.structure_entries e
+               (SELECT count(*) FROM {pdb_entries} e
+                WHERE e.structure_target_id = tl.structure_target_id
+                  AND e.n_structure_entries = 0) AS n_without_ligand,
+               (SELECT string_agg(pdb_id, ' ') FROM (SELECT e.pdb_id
+                  FROM {pdb_entries} e
                   WHERE e.structure_target_id = tl.structure_target_id ORDER BY 1 LIMIT 15) x)
                  AS pdb_ids
         FROM derived.target_links tl WHERE tl.activity_target_id = :t
         ORDER BY tl.best_bit_score DESC
-        """,
+        """.format(pdb_entries=pdb_entries_sql(db)),
         {"t": tid},
     )
-    st.caption(f"{len(linked)} structure targets pass the D3 rule.")
+    st.caption(
+        f"{len(linked)} structure targets pass the D3 rule, in "
+        f"{int(linked.n_pdb_entries.sum()):,} PDB entries; "
+        f"{int(linked.n_without_ligand.sum()):,} of them have no usable ligand (apo "
+        "structures or only excluded ligands) and so no entry links."
+    )
     st.dataframe(linked, hide_index=True)
 with summary:
     el = query(

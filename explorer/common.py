@@ -119,6 +119,17 @@ def has_table(database: str, schema: str, table: str) -> bool:
     return bool(found)
 
 
+def pdb_entries_sql(database: str) -> str:
+    """Every PDB entry with its structure target (``pdb_id``, ``structure_target_id``,
+    ``n_structure_entries``): ``core.structure_pdb_entries`` (D23, migration 0022), which
+    also holds entries without a usable ligand, or for older builds the entries that have
+    one, from ``structure_entries``."""
+    if has_table(database, "core", "structure_pdb_entries"):
+        return "core.structure_pdb_entries"
+    return """(SELECT pdb_id, structure_target_id, count(*) AS n_structure_entries
+               FROM core.structure_entries GROUP BY 1, 2)"""
+
+
 #: Display prefixes of the stable public IDs (D20, migration 0018).
 PUBLIC_PREFIXES = {
     "public_molecule_id": "VASTMOL",

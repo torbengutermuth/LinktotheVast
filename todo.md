@@ -177,10 +177,10 @@ Open:
       - Document in `README.md`, `CLAUDE.md` and a decision entry (D22: exports, grain,
         licences).
 
-   **Still open:** the target export covers only the 136,228 of 263,889 PDB entries with a
-   linkable ligand, because only ligand-contacted chains go into the sequence search. A
-   complete PDB-chain ↔ target map would need all protein chains in BLAST (a scope change):
-   decide whether to keep the current scope for the first release.
+   **Decided and done (2026-12-12, D23):** the target export first covered only the 136,228
+   of 263,889 PDB entries with a linkable ligand. Now every PDB entry with a protein chain is
+   on the structure side and in BLAST, so `pdb_chain_targets` is the complete PDB-chain ↔
+   target map (`entry_has_ligand` marks the entries without a linkable ligand).
    Later: hosting (Zenodo DOI per data release, a link from the public explorer).
    Implemented differently from the plan above: one command `export` writes all tables
    (no `ligands|targets` subcommands); the PDBbind rule is applied in the export itself, not

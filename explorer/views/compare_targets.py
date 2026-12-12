@@ -10,7 +10,16 @@ import pandas as pd
 import streamlit as st
 from Bio.Align import PairwiseAligner, substitution_matrices
 
-from common import MAIN, palette_color, query, show_table, sidebar, target_index, viridis
+from common import (
+    MAIN,
+    palette_color,
+    pdb_entries_sql,
+    query,
+    show_table,
+    sidebar,
+    target_index,
+    viridis,
+)
 from suggest import search_box
 
 db = sidebar()
@@ -27,14 +36,18 @@ ACT = """SELECT 'activity' AS side, t.activity_target_id AS target_id,
          FROM core.activity_targets t WHERE {} ORDER BY t.activity_target_id LIMIT 100"""
 STR = """SELECT 'structure' AS side, e.structure_target_id AS target_id,
                 'structure target ' || e.structure_target_id || ' · ' || {} AS label
-         FROM core.structure_entries e WHERE {} GROUP BY e.structure_target_id"""
+         FROM {pdb_entries} e WHERE {} GROUP BY e.structure_target_id"""
 
 
 def candidates(term: str) -> pd.DataFrame:
     if m := re.fullmatch(r"(?i)s:(\d+)", term):
         return query(
             db,
-            STR.format("count(DISTINCT e.pdb_id) || ' PDB entries'", "e.structure_target_id = :i"),
+            STR.format(
+                "count(DISTINCT e.pdb_id) || ' PDB entries'",
+                "e.structure_target_id = :i",
+                pdb_entries=pdb_entries_sql(db),
+            ),
             {"i": int(m[1])},
         )
     if m := re.fullmatch(r"(?i)(?:a:|id:)?(\d+)", term):
@@ -49,7 +62,11 @@ def candidates(term: str) -> pd.DataFrame:
                        AND c.pdb_id = :p)"""
         return query(
             db,
-            STR.format(f"'{term.upper()} chains ' || coalesce({chains}, '?')", "e.pdb_id = :p"),
+            STR.format(
+                f"'{term.upper()} chains ' || coalesce({chains}, '?')",
+                "e.pdb_id = :p",
+                pdb_entries=pdb_entries_sql(db),
+            ),
             {"p": term.upper()},
         )
     if re.fullmatch(UNIPROT, term.upper()):
@@ -118,11 +135,11 @@ def info(row) -> dict:
         return {"side": "activity", **r.to_dict()}
     r = query(
         db,
-        """
+        f"""
         SELECT t.n_sequences,
           (SELECT count(*) FROM core.structure_entries e
            WHERE e.structure_target_id = t.structure_target_id) AS entries,
-          (SELECT count(DISTINCT pdb_id) FROM core.structure_entries e
+          (SELECT count(*) FROM {pdb_entries_sql(db)} e
            WHERE e.structure_target_id = t.structure_target_id) AS pdb_entries,
           (SELECT count(DISTINCT structure_molecule_id) FROM core.structure_entries e
            WHERE e.structure_target_id = t.structure_target_id) AS molecules,

@@ -14,6 +14,7 @@ from common import (
     licensed,
     link_types,
     metric,
+    pdb_entries_sql,
     pdbbind_hidden_note,
     query,
     side_colors,
@@ -43,8 +44,9 @@ pdbbind_hidden_note("PDBbind entries, molecules, targets and links")
 # --------------------------------------------------------------------------- counts
 counts = query(
     db,
-    """
+    f"""
     SELECT
+      (SELECT count(*) FROM {pdb_entries_sql(db)} p) AS all_pdb_entries,
       (SELECT count(DISTINCT pdb_id) FROM core.structure_entries) AS pdb_entries,
       (SELECT count(*) FROM core.structure_entries) AS structure_entries,
       (SELECT count(*) FROM core.structure_ligand_instances) AS ligand_instances,
@@ -88,7 +90,14 @@ with left:
     metric(c[2], "Ligand instances", counts.ligand_instances)
     c = st.columns(3)
     metric(c[0], "Unique molecules", counts.structure_molecules)
-    metric(c[1], "Targets", counts.structure_targets)
+    metric(
+        c[1],
+        "Targets",
+        counts.structure_targets,
+        help=f"Protein sequence sets of {fmt(counts.all_pdb_entries)} PDB entries: every entry "
+        "with a protein chain, also those without a usable ligand (D23), which get target links "
+        "but no entry links.",
+    )
     metric(c[2], "Unique sequences", counts.structure_sequences)
 with right:
     st.markdown("**Activity side** (ChEMBL, BindingDB" + (", PDBbind)" if licensed() else ")"))

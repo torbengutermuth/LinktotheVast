@@ -99,6 +99,19 @@ def sample_condition(inchikey_sql: str, sample: int) -> str:
     )
 
 
+def entry_sample_condition(pdb_id_sql: str, sample: int) -> str:
+    """SQL condition: the PDB ID falls into bucket 0 of ``sample`` (D23).
+
+    For the structure side's entries without a sampled ligand: a sample keeps, besides the
+    entries of its ligands, the PDB entries whose (lower-case) ID hashes into the bucket, so
+    entries without a usable ligand are sampled too, the same ones on every run.
+    """
+    return (
+        f"(('x' || substr(md5(lower({pdb_id_sql})), 1, 8))::bit(32)::int & 2147483647)"
+        f" % {int(sample)} = 0"
+    )
+
+
 def in_sample(inchikey: str, sample: int) -> bool:
     """Python twin of :func:`sample_condition`."""
     return (int(hashlib.md5(inchikey[:14].encode()).hexdigest()[:8], 16) & 0x7FFFFFFF) % sample == 0

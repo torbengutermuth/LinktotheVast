@@ -282,7 +282,9 @@ standardized with RDKit, salts kept, one per hash, with the standard InChI, a
 canonical-tautomer CXSMILES with enhanced stereo and its parts: fragments without
 isotopes, neutralized, each with its own hash, InChI and Bemis–Murcko scaffold;
 before D19 `chembl_structure_pipeline` and one molecule per InChIKey), targets made of protein
-sequences, and entries (`structure_entries`: PDB ID + molecule + target;
+sequences (on the structure side for every PDB entry with a protein chain, also
+without a usable ligand, `structure_pdb_entries`, D23, so that apo structures get target
+links), and entries (`structure_entries`: PDB ID + molecule + target;
 `activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
 assay, and document in `activity_entry_details`). PDBbind's binding data
 (D17) are activity entries too, built in the same `build activity`: the named

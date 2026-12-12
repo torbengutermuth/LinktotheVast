@@ -2,7 +2,7 @@
 
 Tables: ``structure_molecules`` (+ ``structure_molecule_sources``),
 ``structure_sequences``, ``structure_chains``, ``structure_targets``
-(+ ``structure_target_sequences``), and ``structure_entries``.
+(+ ``structure_target_sequences``), ``structure_pdb_entries``, and ``structure_entries``.
 
 Rules (decisions D1 and D5 in ``docs/decisions.md``):
 
@@ -16,11 +16,18 @@ Rules (decisions D1 and D5 in ``docs/decisions.md``):
 - **Targets:** all protein chains of the PDB entry. A target is the set of
   their distinct SEQRES sequences; entries with the same set share a target.
   Entries without a protein chain have no target and produce no entries.
+- **PDB entries (D23):** every entry with a protein chain is kept with its chains,
+  sequences and target (``structure_pdb_entries``), also when none of its ligands is
+  usable (apo structures, only excluded ligands, ligands that cannot be registered), so
+  that it gets target links. Such an entry has no ``structure_entries`` and so no entry
+  links. With ``--sample`` the kept entries are those of the sampled ligands plus the
+  entries whose PDB ID falls into the sample bucket (:func:`entry_sample_condition`) and
+  the extra entries.
 - **Entries:** one per (PDB entry, molecule). Copies of the ligand are counted
   (``n_instances``), and the RCSB "ligand of interest" and covalent flags are
   true if any copy has them. Which chains are close to each copy stays in
   ``pdb_staging.ligand_chain_contacts``.
-- **Chains:** every polymer chain of a kept entry, with the sequence it
+- **Chains:** every polymer chain of a kept PDB entry, with the sequence it
   carries (``structure_chains``). The contact tables name a chain by its label
   ID and a residue by its position in that chain's sequence, so this is the
   join that turns a ligand contact into a position in a ``structure_sequences``
@@ -45,6 +52,7 @@ from linktothevast.ingestion.entries import (
     analyze,
     default_data_release,
     default_workers,
+    entry_sample_condition,
     insert_molecules,
     molecule_reports,
     record_build_info,
@@ -69,6 +77,7 @@ TABLES = (
     "structure_chains",
     "structure_targets",
     "structure_target_sequences",
+    "structure_pdb_entries",
     "structure_entries",
     "structure_ligand_instances",
 )
@@ -126,14 +135,21 @@ FROM {sequences}
 GROUP BY entry_id
 """
 
-#: Distinct protein sequences of each entry that has at least one standardized ligand.
+#: Distinct protein sequences of each kept PDB entry (D23): every entry with a protein
+#: chain, also those without a usable ligand; with ``--sample`` the entries of the sampled
+#: ligands plus those of :data:`SAMPLE_ENTRIES`.
 ENTRY_SEQUENCES = "CREATE TEMP TABLE tmp_entry_sequences AS " + PROTEIN_SEQUENCES.format(
-    entries="""
+    entries=f"""
       SELECT i.entry_id FROM tmp_instances i
       JOIN tmp_standardized t ON t.source_id = i.comp_id
       WHERE t.inchikey IS NOT NULL AND t.n_linkable_parts > 0
+      UNION
+      SELECT entry_id FROM {S}.entries /*SAMPLE_ENTRIES*/
   """
 )
+
+#: With ``--sample``: the PDB entries besides those of the sampled ligands (D23).
+SAMPLE_ENTRIES = "WHERE {condition} OR entry_id IN ({pdb_ids})"
 
 ENTRY_TARGETS = "CREATE TEMP TABLE tmp_entry_targets AS " + SEQUENCE_SETS.format(
     sequences="tmp_entry_sequences"
@@ -198,6 +214,15 @@ FILL = [
     JOIN tmp_entry_targets et ON et.entry_id = i.entry_id
     JOIN {C}.structure_targets t ON t.sequence_set_md5 = et.sequence_set_md5
     GROUP BY i.entry_id, src.structure_molecule_id, t.structure_target_id
+    """,
+    # Every kept PDB entry with its target, also those without a usable ligand (D23).
+    f"""
+    INSERT INTO {C}.structure_pdb_entries (pdb_id, structure_target_id, n_structure_entries)
+    SELECT et.entry_id, t.structure_target_id, coalesce(e.n, 0)
+    FROM tmp_entry_targets et
+    JOIN {C}.structure_targets t ON t.sequence_set_md5 = et.sequence_set_md5
+    LEFT JOIN (SELECT pdb_id, count(*) AS n FROM {C}.structure_entries GROUP BY pdb_id) e
+           ON e.pdb_id = et.entry_id
     """,
     # Every copy of the ligand, for entry links per instance (D4).
     f"""
@@ -267,7 +292,16 @@ def build_structure(
                 workers=workers,
                 max_tautomers=max_tautomers,
             )
-            for statement in (ENTRY_SEQUENCES, ENTRY_TARGETS):
+            sample_entries = (
+                SAMPLE_ENTRIES.format(
+                    condition=entry_sample_condition("entry_id", sample),
+                    pdb_ids=SampleExtras.sql_list(extras.pdb_ids),
+                )
+                if sample
+                else ""
+            )
+            entry_sequences = ENTRY_SEQUENCES.replace("/*SAMPLE_ENTRIES*/", sample_entries)
+            for statement in (entry_sequences, ENTRY_TARGETS):
                 conn.execute(text(statement))
             conn.execute(text("ANALYZE tmp_entry_sequences"))
             conn.execute(text("ANALYZE tmp_entry_targets"))
@@ -290,6 +324,8 @@ def build_structure(
                     "sample": sample_label(sample),
                     "data_release": data_release or default_data_release(),
                     "max_tautomers": max_tautomers,
+                    # D23: all PDB entries with a protein chain, not only those with a ligand.
+                    "pdb_entries": "all_with_protein",
                     **({"sample_extras": extras.label()} if sample else {}),
                     **{f"n_{t}": n for t, n in result.counts.items()},
                     "duplicate_molecules": result.duplicate_molecules,

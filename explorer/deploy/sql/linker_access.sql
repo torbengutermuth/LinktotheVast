@@ -69,6 +69,11 @@ CREATE VIEW pub_core.activity_chembl_molecules AS
     SELECT * FROM core.activity_chembl_molecules;
 CREATE VIEW pub_core.activity_molecule_names AS
     SELECT * FROM core.activity_molecule_names;
+-- Every PDB entry with a protein chain and its target (migration 0022, D23); PDB data only.
+SELECT $$CREATE VIEW pub_core.structure_pdb_entries AS
+       SELECT * FROM core.structure_pdb_entries$$
+WHERE to_regclass('core.structure_pdb_entries') IS NOT NULL
+\gexec
 
 CREATE VIEW pub_core.activity_molecule_parts AS
     SELECT p.* FROM core.activity_molecule_parts p

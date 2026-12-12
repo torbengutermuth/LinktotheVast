@@ -85,7 +85,8 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     from linktothevast.ingestion.sources.uniprot import download as uniprot
     from linktothevast.ingestion.sources.uniprot.load import accessions_from_database, load_uniprot
 
-    assert accessions_from_database(pg_url) == ["P00520", "P00720", "P07550"]
+    # 4HHB has no usable ligand here but is kept (D23): its hemoglobin chains count too.
+    assert accessions_from_database(pg_url) == ["P00520", "P00720", "P07550", "P68871", "P69905"]
 
     def fake_uniprot(request: httpx.Request) -> httpx.Response:
         wanted = request.url.params["accessions"].split(",")
@@ -108,7 +109,7 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     )
     loaded = load_uniprot(downloaded.directory, pg_url)
     again = load_uniprot(downloaded.directory, pg_url)
-    assert loaded.counts == again.counts == {"sequences": 3}
+    assert loaded.counts == again.counts == {"sequences": 5}
     assert _rows(
         pg_url,
         """SELECT requested_accession, resolved, sequence, length, sequence_md5 = md5(sequence)
@@ -117,6 +118,8 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
         ("P00520", "current", "MSEQP00520", 10, True),
         ("P00720", "not_found", None, None, None),
         ("P07550", "current", "MSEQP07550", 10, True),
+        ("P68871", "current", "MSEQP68871", 10, True),
+        ("P69905", "current", "MSEQP69905", 10, True),
     ]
     assert ("release", "2026_04") in _rows(pg_url, "SELECT * FROM uniprot_staging.load_info")
 
@@ -157,6 +160,17 @@ def test_build_structure(tmp_path, pg_url, pdb_transport, no_sleep_policy):
     info = dict(_rows(pg_url, "SELECT key, value FROM core.build_info WHERE side = 'structure'"))
     assert info["pdb_release"] == "r1" and info["n_structure_entries"] == "2"
     assert info["max_tautomers"] == "100"
+    # D23: every entry with a protein chain, also 4HHB, whose ligands (HEM, PO4) are not usable
+    # here (HEM is not in the fixture CCD, PO4 is excluded): chains and target, no entries.
+    assert info["pdb_entries"] == "all_with_protein" and info["n_structure_pdb_entries"] == "3"
+    assert _rows(
+        pg_url,
+        """SELECT p.pdb_id, p.n_structure_entries, t.n_sequences,
+                  (SELECT count(*) FROM core.structure_chains c
+                   WHERE c.pdb_id = p.pdb_id AND c.structure_sequence_id IS NOT NULL)
+           FROM core.structure_pdb_entries p JOIN core.structure_targets t USING
+                (structure_target_id) ORDER BY 1""",
+    ) == [("1IEP", 1, 1, 2), ("2RH1", 1, 1, 1), ("4HHB", 0, 2, 4)]
 
     # Ligands without CCD chemistry are reported, not silently dropped.
     failures = list(csv.DictReader(result.reports["standardization_failures"].open()))

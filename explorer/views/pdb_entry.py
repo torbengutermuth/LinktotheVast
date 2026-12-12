@@ -19,6 +19,7 @@ from common import (
     link_types,
     link_types_key,
     metric,
+    pdb_entries_sql,
     pdbbind_hidden_note,
     query,
     show_table,
@@ -622,8 +623,8 @@ with tabs[2]:
                 WHERE d.pdb_id = :p AND d.activity_target_id = t.activity_target_id
                   AND d.is_best_link) AS best_links_here
         FROM derived.target_links tl JOIN core.activity_targets t USING (activity_target_id)
-        WHERE tl.structure_target_id IN (SELECT structure_target_id FROM core.structure_entries
-                                         WHERE pdb_id = :p)
+        WHERE tl.structure_target_id IN (SELECT structure_target_id FROM {pdb_entries_sql(db)} e
+                                         WHERE e.pdb_id = :p)
         ORDER BY entry_links_here DESC, tl.best_bit_score DESC
         """,
         P,

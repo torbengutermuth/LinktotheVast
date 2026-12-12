@@ -335,6 +335,24 @@ class StructureTargetSequence(Base):
     structure_sequence_id: Mapped[int] = _fk("structure_sequences", primary_key=True)
 
 
+class StructurePdbEntry(Base):
+    """A PDB entry with a protein chain, and its target (D23), whether or not it has a ligand.
+
+    The structure build keeps every entry with a protein chain, so that entries without a
+    usable ligand (apo structures, or only excluded ligands such as buffer components)
+    still get target links. ``structure_entries`` has a row only per usable ligand
+    molecule; this table is the entry -> target map for all entries.
+    """
+
+    __tablename__ = "structure_pdb_entries"
+    __table_args__ = SCHEMA
+
+    pdb_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    structure_target_id: Mapped[int] = _fk("structure_targets")
+    #: Usable ligand molecules of the entry (its ``structure_entries`` rows); 0 for none.
+    n_structure_entries: Mapped[int] = mapped_column(Integer)
+
+
 class StructureEntry(Base):
     """A molecule bound in a PDB entry, with the entry's target (one row per ligand molecule)."""
 
