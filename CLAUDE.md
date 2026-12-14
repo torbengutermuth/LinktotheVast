@@ -102,6 +102,7 @@ cd explorer && uv run streamlit run app.py   # read-only data browser (own uv pr
 # pub_ids CASCADE first,
 # rerun the file afterwards (also after load pdb|bindingdb|pdbbind|uniprot, which drop staging
 # grants).
+explorer/deploy/export_shareable.sh OUT.sql.gz   # linker without PDBbind, plain SQL, to share
 ```
 
 All code is formatted with `ruff format`. Run it (and `ruff check`) before

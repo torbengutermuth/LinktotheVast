@@ -1385,6 +1385,13 @@ others had no chains, sequences or target in `core`, so BLAST never saw their se
   took 81 min, BLAST 43 min of it (90 chunks, `data/blast/0f55433a197c`). The entry links are
   identical to the build before.
 
+- **Dumps and exports (2026-12-14)** of this build, in `data/backups/`: the server dump
+  (`linker_2026.12_0022_2026-12-14/`, with PDBbind, private) and a shareable PDBbind-free plain
+  SQL dump (`linker_public_2026.12_0022_2026-12-14/`, `explorer/deploy/export_shareable.sh`),
+  each with its D22 file export. `pdb_chain_targets` now has 3,045,561 rows for 118,158 PDB
+  entries, 41,200 of them without a ligand; `ligand_activities` is unchanged (3,363,861
+  public, 3,502,330 internal).
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?

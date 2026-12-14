@@ -224,6 +224,18 @@ needs no second copy of it. 2 vCPUs and 4 GB also work, with slower queries (low
 4. Set up Matomo ([Usage statistics](#usage-statistics)).
 5. Publish the privacy notice ([Privacy notice](#privacy-notice)).
 
+**A database to share.** `export_shareable.sh` dumps `linker` without PDBbind, as a plain
+SQL script (`OUTFILE.sql.gz`) that anyone can restore with `psql`. It holds what anonymous
+visitors see: `core`, `derived` and `ids` read through the views of
+`deploy/sql/linker_access.sql`, plus `pdb_staging`, `bindingdb_staging` and `uniprot_staging`.
+The views exist only inside its transaction, which is rolled back, so no filtered copy of the
+database is needed. It refuses a database with a schema it doesn't know.
+
+```bash
+explorer/deploy/export_shareable.sh data/backups/<name>/linker_public.sql.gz   # ~3 min, 2.4 GB
+gunzip -c linker_public.sql.gz | psql -X -q -v ON_ERROR_STOP=1 -d <new database>
+```
+
 **Updating the data** after a new build: export again, `docker compose stop
 explorer`, `./restore_databases.sh`, `./setup_access.sh`, `docker compose
 start explorer`. Run `setup_access.sh` after every restore: the views select
