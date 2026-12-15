@@ -6,20 +6,22 @@ old versions of this list.
 
 ## Decisions for the owner
 
-1. **Status of D19–D24.** All Proposed. D19 (registration), D20 (public IDs) and D21 (UniProt)
-   are run on the full data; once IDs are published, D20's allocation rules can't easily change.
-2. **Q10:** which of the 34 `review` codes of the unwanted-ligand list to exclude.
-3. **Q11:** structures from all experimental methods (the default) or X-ray only.
-4. **Q12:** BindingDB's patent rows that ChEMBL imported from BindingDB (875,240 activities,
-   55 % of BindingDB's) are counted twice. Suggested: leave out the BindingDB rows of patents in
-   ChEMBL source 37. The matching is in `docs/reports/bindingdb-integration-report-2026-12-08.md`
-   (`patent_overlap.sql`).
-5. **Case 20** (`docs/cases.md`): 39 structure/activity pairs with the same InChIKey are not
+1. **D9 (validation)** and the *Proposed* sub-points of D1, D5, D17 and D18 (one entry per
+   ligand molecule, CCD chemistry and covalent ligands, the PDBbind and BindingDB technical
+   rules) are still Proposed. D7 (no RDKit cartridge) stays Proposed
+   until a substructure search is needed.
+2. **Case 20** (`docs/cases.md`): 39 structure/activity pairs with the same InChIKey are not
    linked, because the registration (D19) tells them apart (e.g. cimetidine). Keep, or add a rule.
 
 ## Data and linking
 
-1. **PDBbind's index notes.** The bracketed notes of the PDBbind index are kept
+1. **Rebuild without ChEMBL source 37** (D18, decided 2026-12-15, code on branch
+   `experimental`): `build activity` on the sample, then on `linker`, and the link steps
+   (`link sequences` searches again if the activity sequence set changes). Then a new run
+   section in `docs/reports/runs.md`, the paper's numbers (`paper/make_numbers.py`; `bdbDuplicates`
+   and the source counts describe the overlap that is now removed), new exports and dumps, and
+   the server update.
+2. **PDBbind's index notes.** The bracketed notes of the PDBbind index are kept
    (`pdbbind_staging.affinities.note`, the activity's `activity_comment`) but unused:
 
    | note | lines | what it could change |
@@ -35,7 +37,7 @@ old versions of this list.
    First step: classify the notes into flags in `ingestion/sources/pdbbind/index.py` (pure,
    testable); then decide per flag between linking, the high-quality subset, or an annotation
    only. Example: 6H7O's racemic cyanopindolol (case 21).
-2. **Obsolete PDBbind ligand codes.** 264 of PDBbind's 16,470 complexes are not linked at levels
+3. **Obsolete PDBbind ligand codes.** 264 of PDBbind's 16,470 complexes are not linked at levels
    1–4 (259 are the Venn's "PDBbind only" region, paper Figure 2):
 
    | reason | complexes |
@@ -54,19 +56,19 @@ old versions of this list.
      ligands, look for a ligand of the entry with the same InChIKey as the code's CCD definition
      (recovers the 19 and some of the 37). Check on the sample first.
    - Oligosaccharides (branched entities) as ligands would be a separate design decision.
-3. **PDBbind has no document and isn't deduplicated against ChEMBL.** The PDB entry's primary
+4. **PDBbind has no document and isn't deduplicated against ChEMBL.** The PDB entry's primary
    citation gives PDBbind's paper for 16,111 of 16,263 activities; 2,243 complexes have exactly
    the same measurement in ChEMBL from the same paper
    (`docs/reports/pdbbind-chembl-value-agreement-2026-12-07.md`). Options: fill
    `core.activity_documents` for PDBbind rows, or mark the duplicates. Changes D17. Any
    deduplication must compare `standard_value`, not `pchembl_value` (ChEMBL's stored pChEMBL
    is 0.01 off for 2.7 % of activities).
-4. **Best-link noise to look at** (curation rules rather than code fixes):
+5. **Best-link noise to look at** (curation rules rather than code fixes):
    - N-glycans (NAG) dominate the scaffold-only best links through the sugar allow-list
      (case 9): exclude glycan copies from best links, or drop the allow-list there.
    - Reference-sequence artefacts (HIV-1 RT K103R, case 6) and cofactors (H4B, nucleotides,
      case 7) in best links.
-5. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has none); a
+6. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has none); a
    faster tautomer tie-break (enumerate again only when a stereo element lies on a tautomeric
    path) if the 30 % of registration time matter.
 

@@ -280,7 +280,10 @@ sequences (on the structure side for every PDB entry with a protein chain, also
 without a usable ligand, `structure_pdb_entries`, D23, so that apo structures get target
 links), and entries (`structure_entries`: PDB ID + molecule + target;
 `activity_entries`: ChEMBL activity ID + molecule + target, with measurement,
-assay, and document in `activity_entry_details`). PDBbind's binding data
+assay, and document in `activity_entry_details`). BindingDB's measurements (D18)
+are activity entries too; each measurement comes from the group that curated it,
+so BindingDB's copies of ChEMBL and ChEMBL's import of BindingDB's patents are
+left out. PDBbind's binding data
 (D17) are activity entries too, built in the same `build activity`: the named
 CCD ligand, all protein sequences of the PDB entry as the target, and the
 measurement normalized as ChEMBL's; every activity-side row has a `source`,

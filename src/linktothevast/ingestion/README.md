@@ -277,7 +277,9 @@ uv run linktothevast load bindingdb                # -> schema bindingdb_staging
   unparsed values `unparsed_value`.
 - `build activity` includes BindingDB whenever `bindingdb_staging` exists
   (`--no-bindingdb` to leave it out), without the rows whose
-  `Curation/DataSource` is `ChEMBL`; see below.
+  `Curation/DataSource` is `ChEMBL`; see below. In return the ChEMBL rows leave
+  out ChEMBL's import of BindingDB's patents (`src_id = 37`, D18), so each
+  measurement comes from the group that curated it.
 
 Licence: data curated by BindingDB are CC BY 4.0, its ChEMBL imports CC BY-SA
 3.0; rows from PubChem, PDSP Ki, and CSAR have no explicit licence statement,

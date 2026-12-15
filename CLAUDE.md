@@ -95,8 +95,7 @@ docs alongside code):
   `paper/analysis/`; `paper/make_numbers.py` writes `paper/numbers.tex`)
 - `docs/decisions.md`: the current rule of each decision D1–D24 (amendments folded in,
   replaced rules under *History*, run numbers in `reports/runs.md`) and open questions
-  (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods;
-  Q12: BindingDB patent rows that ChEMBL imported). Check
+  (none open since 2026-12-15). Check
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
 - `docs/architecture.md`: storage layers (raw → staging → core → derived), component boundaries
@@ -265,12 +264,14 @@ Key invariants to preserve when touching ingestion:
   activity sequence set: `link sequences` must search again, not
   `--reload-only`. Linking refuses a structure build from another PDB release
   than the activity build's PDBbind rows (`linking/sides.py`). BindingDB rows
-  (`bindingdb:<monomer_id>`) leave out `Curation/DataSource = ChEMBL`; BindingDB
+  (`bindingdb:<monomer_id>`) leave out `Curation/DataSource = ChEMBL`, and ChEMBL rows
+  leave out ChEMBL's import of BindingDB's patents (`src_id = 37`,
+  `chembl_entries.EXCLUDED_SOURCES`), so each measurement comes from its curator; BindingDB
   SMILES are ChemAxon CXSMILES, read with absolute stereo
   (`registration.CXSMILES`); their `|r|` flag carries no information in
   BindingDB (D18, report §6) and is ignored, as RDKit does.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
-  codes are deliberately kept until the owner decides them (Q10).
+  codes are deliberately kept (decided 2026-12-15, D5).
   `not_in_ccd` codes never match.
 - **Sequence comparison** (`link sequences`): hits live in
   `DATA_DIR/blast/<fingerprint>/` with a manifest per chunk, and FASTA files

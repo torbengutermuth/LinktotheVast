@@ -16,8 +16,11 @@ linked to a structure entry, i.e.
   protein components, or a variant with a sequence.
 
 Activities without a molecule, or on targets without protein sequences (cell
-lines, organisms, ...), are left out. Nothing else is filtered: endpoint,
-assay type, confidence, and validity comments are copied for later filtering.
+lines, organisms, ...), are left out. So are the assays of the ChEMBL sources in
+:data:`EXCLUDED_SOURCES` (decision D18): ChEMBL's import of BindingDB's patent
+data, whose measurements BindingDB itself supplies. Nothing else is filtered:
+endpoint, assay type, confidence, and validity comments are copied for later
+filtering.
 
 Targets (:func:`define_targets`, decision D16): one per ChEMBL target with
 protein components, and one more per (target, distinct variant sequence) used
@@ -343,17 +346,27 @@ def _target_sequence_rows(definitions: list[TargetDefinition]) -> Iterator[tuple
 
 # --- ChEMBL rows ---------------------------------------------------------------
 
-#: Assays whose target can have a protein sequence (component or variant).
-LINKABLE_ASSAYS = """
+#: ChEMBL sources (``source.src_id``) whose assays are left out (D18): 37 is
+#: ``BINDINGDB``, BindingDB's patent curation imported into ChEMBL. BindingDB is an
+#: activity source itself, so those measurements come from BindingDB, the way
+#: BindingDB's own imports from ChEMBL are left out of BindingDB's rows. Every
+#: activity, assay and document of such a source carries its ``src_id``.
+EXCLUDED_SOURCES: dict[int, str] = {37: "BINDINGDB"}
+
+#: Assays whose target can have a protein sequence (component or variant), outside
+#: :data:`EXCLUDED_SOURCES`. Everything taken from ChEMBL (activities, assays,
+#: documents, molecules, families) is selected through these assays.
+LINKABLE_ASSAYS = f"""
 SELECT s.assay_id FROM assays s
-WHERE EXISTS (
+WHERE (s.src_id IS NULL OR s.src_id NOT IN ({", ".join(map(str, EXCLUDED_SOURCES))}))
+  AND (EXISTS (
         SELECT 1 FROM target_components tc
         JOIN component_sequences cs ON cs.component_id = tc.component_id
         WHERE tc.tid = s.tid AND cs.component_type = 'PROTEIN'
           AND cs.sequence IS NOT NULL AND cs.sequence <> '')
    OR EXISTS (
         SELECT 1 FROM variant_sequences v
-        WHERE v.variant_id = s.variant_id AND v.sequence IS NOT NULL AND v.sequence <> '')
+        WHERE v.variant_id = s.variant_id AND v.sequence IS NOT NULL AND v.sequence <> ''))
 """
 
 ACTIVITIES_DDL = """
@@ -907,6 +920,9 @@ def build_activity(
                 SIDE,
                 {
                     "chembl_version": version,
+                    "chembl_excluded_sources": ",".join(
+                        f"{src_id}:{name}" for src_id, name in EXCLUDED_SOURCES.items()
+                    ),
                     "pdbbind_release": staged.release if staged else "none",
                     "bindingdb_release": (staged_bindingdb.release if staged_bindingdb else "none"),
                     **({"pdb_release": pdb_release} if staged else {}),

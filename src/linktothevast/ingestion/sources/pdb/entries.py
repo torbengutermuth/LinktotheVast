@@ -7,8 +7,8 @@ Tables: ``structure_molecules`` (+ ``structure_molecule_sources``),
 Rules (decisions D1 and D5 in ``docs/decisions.md``):
 
 - **Ligands:** every non-polymer ligand instance, except CCD codes with status
-  ``exclude`` on the unwanted-ligand list. ``review`` codes are kept (Q10).
-  All experimental methods are kept (Q11).
+  ``exclude`` on the unwanted-ligand list. ``review`` codes are kept (D5).
+  All experimental methods are kept (D1).
 - **Molecules:** the CCD component's stereo SMILES (absolute), registered without
   splitting mixtures (:mod:`linktothevast.molecules.registration`, D19), one
   row per registration hash. Components that cannot be registered are reported and

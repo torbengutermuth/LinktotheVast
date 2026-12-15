@@ -1,6 +1,6 @@
 """Register molecules by RDKit's registration hash, without the ChEMBL structure pipeline.
 
-Decision D19 (2026-12-09, Proposed; run on the sample): the identity model of lwreg
+Decision D19 (proposed 2026-12-09, accepted 2026-12-15): the identity model of lwreg
 (RDKit's ``RegistrationHash`` layers). The ``core`` builds register every source
 molecule here (:func:`build_record`, ``ingestion/entries.py``), deduplicate molecules
 by hash and link on it (``linking/molecule_links.py``); :mod:`linktothevast.registry`

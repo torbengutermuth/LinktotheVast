@@ -32,9 +32,8 @@ belong to several categories. This file has one row per code.
   genuine ligand, and often is not what the category describes. Examples: `STI`
   is imatinib, `BEN` is benzamidine, `TOL` is tolrestat, and `CHC` is
   obeticholic acid. Glutathione (`GSH`) and pyruvate (`PYR`) are also here
-  because they are genuine substrates. **These codes are not excluded** until
-  someone decides each one; change the status to `exclude` or remove the row
-  after review.
+  because they are genuine substrates. **These codes are not excluded** (decided
+  2026-12-15, D5); the notes column says why each was flagged.
 - **`not_in_ccd`**: the code doesn't exist in the current CCD, so it never
   matches. This covers made-up names (`CHAPS`, `DDM`, `NP40`, …) and retired
   codes (`MAL`, `SUC`, `TRE`). Since the PDB's 2020 carbohydrate remediation,

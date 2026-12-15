@@ -235,17 +235,19 @@ INSERT INTO assay_type VALUES ('B', 'Binding');
 INSERT INTO bioassay_ontology VALUES ('BAO_0000357', 'single protein format');
 INSERT INTO confidence_score_lookup VALUES (9, 'Direct single protein target assigned');
 INSERT INTO relationship_type VALUES ('D', 'Direct protein target assigned');
-INSERT INTO source VALUES (1, 'LITERATURE');
+INSERT INTO source VALUES (1, 'LITERATURE'), (37, 'BINDINGDB');
 INSERT INTO data_validity_lookup VALUES ('Outside typical range', 'Values outside range');
 INSERT INTO docs (doc_id, chembl_id, doc_type, title, doi, pubmed_id, src_id) VALUES
-    (500, 'CHEMBL1000', 'PUBLICATION', 'Imatinib paper', '10.1/x', 123, 1);
+    (500, 'CHEMBL1000', 'PUBLICATION', 'Imatinib paper', '10.1/x', 123, 1),
+    (501, 'CHEMBL1001', 'PATENT', 'Imported BindingDB patent', NULL, NULL, 37);
 INSERT INTO assays (assay_id, chembl_id, doc_id, tid, variant_id, description, assay_type,
     bao_format, confidence_score, relationship_type, src_id) VALUES
     (1, 'CHEMBL_A1', 500, 1, NULL, 'Inhibition of ABL1', 'B', 'BAO_0000357', 9, 'D', 1),
     (2, 'CHEMBL_A2', 500, 2, NULL, 'K562 proliferation', 'F', NULL, 1, 'N', 1),
     (3, 'CHEMBL_A3', 500, 1, 100, 'Inhibition of ABL1 T315I', 'B', NULL, 9, 'D', 1),
     (4, 'CHEMBL_A4', 500, 3, NULL, 'Complex binding', 'B', NULL, 7, 'D', 1),
-    (5, 'CHEMBL_A5', 500, 1, 101, 'Inhibition of ABL1 T315I again', 'B', NULL, 9, 'D', 1);
+    (5, 'CHEMBL_A5', 500, 1, 101, 'Inhibition of ABL1 T315I again', 'B', NULL, 9, 'D', 1),
+    (37, 'CHEMBL_A37', 501, 1, NULL, 'BindingDB patent assay', 'B', NULL, 9, 'D', 37);
 INSERT INTO molecule_dictionary VALUES
     (1, 'CHEMBL941'), (2, 'CHEMBL_DUP'), (3, 'CHEMBL_NOSTRUCT'), (4, 'CHEMBL_BROKEN'),
     (5, 'CHEMBL_SALT'), (6, 'CHEMBL_TFA_SALT'), (7, 'CHEMBL_GLYCEROL'), (8, 'CHEMBL_TFA');
@@ -262,7 +264,8 @@ INSERT INTO activities (activity_id, assay_id, doc_id, molregno, standard_type,
     (1008, 1, 500, 6, 'IC50', '=', 20, 'nM', 7.7, NULL),
     (1009, 1, 500, 7, 'IC50', '>', 100000, 'nM', NULL, NULL),
     (1010, 1, 500, 8, 'IC50', '>', 100000, 'nM', NULL, NULL),
-    (1011, 5, 500, 1, 'IC50', '>', 10000, 'nM', NULL, NULL);
+    (1011, 5, 500, 1, 'IC50', '>', 10000, 'nM', NULL, NULL),
+    (1037, 37, 501, 1, 'IC50', '=', 15, 'nM', 7.82, NULL);
 """
 
 
@@ -560,6 +563,15 @@ def test_build_activity(tmp_path, make_pg_database):
     info = dict(_rows(linker, "SELECT key, value FROM core.build_info WHERE side = 'activity'"))
     assert info["chembl_version"] == "ChEMBL_99" and info["max_tautomers"] == "100"
     assert info["standardization"] == STANDARDIZATION
+    # ChEMBL's import of BindingDB's patents (source 37, activity 1037) is left out (D18),
+    # with its assay and document.
+    assert info["chembl_excluded_sources"] == "37:BINDINGDB"
+    assert _rows(
+        linker,
+        """SELECT (SELECT COUNT(*) FROM core.activity_entries WHERE chembl_activity_id = 1037),
+                  (SELECT COUNT(*) FROM core.activity_assays WHERE chembl_id = 'CHEMBL_A37'),
+                  (SELECT COUNT(*) FROM core.activity_documents WHERE chembl_id = 'CHEMBL1001')""",
+    ) == [(0, 0, 0)]
     hashes = _rows(linker, "SELECT registration_hash FROM core.activity_molecule_parts")
     assert all(h[0] for h in hashes)
 

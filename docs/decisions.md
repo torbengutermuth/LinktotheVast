@@ -11,7 +11,9 @@ Status values:
 - **Open**: must be decided before the dependent work starts.
 
 The questions Q1–Q9 of the first review round were answered and folded into the decisions
-(question number in brackets). Q10–Q12 are open, at the end.
+(question number in brackets). Q10 (`review` codes), Q11 (experimental methods) and Q12
+(ChEMBL's import of BindingDB's patents) were decided on 2026-12-15 and folded into D5, D1 and
+D18. No question is open.
 
 | | Decision | Status |
 |---|---|---|
@@ -21,25 +23,25 @@ The questions Q1–Q9 of the first review round were answered and folded into th
 | D4 | Entry links and the best link | Accepted |
 | D5 | Unwanted ligands | Accepted |
 | D6a | Database layout | Accepted |
-| D6 | Persistence | Proposed |
+| D6 | Persistence | Accepted |
 | D7 | RDKit PostgreSQL cartridge | Proposed, not used |
-| D8 | Refresh strategy | Proposed |
+| D8 | Refresh strategy | Accepted |
 | D9 | Validation | Proposed |
 | D10 | Core tables per side | Accepted |
 | D11 | Molecule representations | Accepted |
 | D12 | Counter-ions and unwanted ligands in parts | Accepted |
 | D13 | Representations for molecule linking | Accepted |
 | D14 | Sample for fast iteration | Accepted |
-| D15 | How the BLAST comparison is run | Proposed |
+| D15 | How the BLAST comparison is run | Accepted |
 | D16 | Variant targets | Accepted |
 | D17 | PDBbind as an activity source | Accepted |
 | D18 | BindingDB as an activity source | Accepted in part |
-| D19 | Molecule registration | Proposed |
-| D20 | Stable public IDs | Proposed |
-| D21 | UniProt accessions per public target | Proposed |
-| D22 | File exports | Proposed |
-| D23 | Every PDB entry with a protein chain | Proposed |
-| D24 | The public explorer for many visitors | Proposed |
+| D19 | Molecule registration | Accepted |
+| D20 | Stable public IDs | Accepted |
+| D21 | UniProt accessions per public target | Accepted |
+| D22 | File exports | Accepted |
+| D23 | Every PDB entry with a protein chain | Accepted |
+| D24 | The public explorer for many visitors | Accepted |
 
 ## Decisions
 
@@ -70,8 +72,9 @@ Details:
 - **One entry per ligand molecule** *(Proposed)*: a PDB entry has one structure entry per
   distinct registered ligand molecule; its copies are listed as ligand instances
   (`structure_ligand_instances`). Entry links are made per copy (D4).
-- **Experimental methods** *(Proposed)*: all methods are ingested, with method and resolution
-  recorded for filtering (Q11).
+- **Experimental methods** (owner, 2026-12-15): structures from all methods (X-ray, cryo-EM,
+  NMR, …) are ingested, with method and resolution recorded for filtering. ActivityFinder uses
+  X-ray only; a user who wants that filters on the method.
 
 ### D2. Molecule link types: Accepted
 
@@ -200,8 +203,10 @@ Ligand codes on the unwanted list don't create structure entries. The list is
 [`src/linktothevast/resources/unwanted_ligands.csv`](../src/linktothevast/resources/unwanted_ligands.csv),
 started from the ActivityFinder supporting information; its
 [README](../src/linktothevast/resources/README.md) explains the status values. Only `exclude`
-codes are excluded; `review` codes stay until decided (Q10). D12 applies the list to parts on
-both sides.
+codes are excluded. The 34 `review` codes stay linkable (owner, 2026-12-15): the component behind
+each of them can be a genuine ligand, often not what its category says (`STI` is imatinib,
+listed as a purification tag; `BEN` benzamidine and `TOL` tolrestat as solvents; `GSH` and `PYR`
+are genuine substrates). D12 applies the list to parts on both sides.
 
 *Proposed:* ligand chemistry comes from the Chemical Component Dictionary (CCD); covalently bound
 ligands are included and flagged.
@@ -227,7 +232,7 @@ links and entries. Separate databases are only used for sources read once.
 Loads are atomic: into `<schema>_loading` or `chembl_<v>_loading`, renamed after verification.
 SQLite remains available offline (`load pdb --sqlite`, `download chembl --format sqlite`).
 
-### D6. Persistence: Proposed
+### D6. Persistence: Accepted (2026-12-15)
 
 Molecule linking and target linking run independently; entry linking joins their results. The
 derived tables are rebuilt completely per run. (The scaffold cutoff of D2 keeps the entry links
@@ -239,7 +244,7 @@ Molecule linking compares precomputed keys and doesn't need the cartridge. Add i
 substructure or similarity search inside the database becomes a requirement; it needs a custom
 PostgreSQL image.
 
-### D8. Refresh strategy: Proposed
+### D8. Refresh strategy: Accepted (2026-12-15)
 
 Rebuild `core` and `derived` for a new set of source releases. `core.build_info` and
 `derived.run_info` record what produced the current rows (there is no run history). Public IDs
@@ -358,7 +363,7 @@ entries (structure side), ChEMBL targets with all their activities (activity sid
 connectivity blocks added to the bucket on both sides. `build_info` records the sample and the
 extras; the link commands refuse sides built with different ones.
 
-### D15. How the BLAST comparison is run: Proposed
+### D15. How the BLAST comparison is run: Accepted (2026-12-15)
 
 Implementation of D3 (`sequences/`, `link sequences`, `link targets`; checks and risks in
 [`src/linktothevast/sequences/README.md`](../src/linktothevast/sequences/README.md)):
@@ -447,6 +452,17 @@ Decided by the owner (2026-12-07):
 - BindingDB's measurements are activity entries next to ChEMBL's and PDBbind's, **without
   BindingDB's rows imported from ChEMBL** (`Curation/DataSource = ChEMBL`, about half the file).
 - A paper curated by both keeps both, told apart by `source`.
+- **ChEMBL's import of BindingDB's patents is left out of the ChEMBL side** (owner,
+  2026-12-15, was Q12): ChEMBL source 37 (`BINDINGDB`, "BindingDB Patent Bioactivity Data") is
+  BindingDB's own patent curation. ChEMBL marks every activity, assay and document of it with
+  `src_id = 37`, so `build activity` skips those assays
+  (`chembl_entries.EXCLUDED_SOURCES`, `build_info.chembl_excluded_sources`). Each measurement
+  then appears once, from the group that curated it, the mirror image of the rule above. On the
+  2026-12-14 build this removes 2,422,024 ChEMBL activities (1,479,134 of them empty `kon` and
+  `k_off` rows; 887,384 are the same measurement in BindingDB) and 616,908 ChEMBL entry links,
+  but leaves only 3 ligand copies (3 PDB entries) without a ChEMBL or BindingDB link at levels
+  1–4. Lost: the 114 source-37 patents BindingDB 202612 no longer has (89,557 rows), and
+  ChEMBL's target curation of the rest (BindingDB's targets are a name plus sequences).
 
 *Proposed (technical):*
 
@@ -473,10 +489,11 @@ Decided by the owner (2026-12-07):
   *ligand*, whatever the protein (case 14); a complex is an entry in that column *and* in a
   chain's `PDB ID(s) of Target Chain`. 97 % of them link (`reports/runs.md`).
 
-Open: BindingDB's patent rows that ChEMBL imported from BindingDB appear twice (Q12). Details in
-[`reports/bindingdb-integration-report-2026-12-08.md`](reports/bindingdb-integration-report-2026-12-08.md).
+Details in
+[`reports/bindingdb-integration-report-2026-12-08.md`](reports/bindingdb-integration-report-2026-12-08.md)
+(§5.2: the patent overlap; written while ChEMBL's source 37 was still kept).
 
-### D19. Molecule registration: Proposed (2026-12-09)
+### D19. Molecule registration: Accepted (2026-12-15, proposed 2026-12-09)
 
 Decided by the owner (2026-12-09): register molecules with RDKit's registration hash (lwreg's
 scheme) instead of `chembl_structure_pipeline`; register the whole molecule and each part
@@ -519,7 +536,7 @@ Known edge case: BindingDB 704137/704138, an (R)/(S) cyclohexene whose ring doub
 tautomer rules move, keeps defined stereo but swaps R and S. Run numbers in
 [`reports/runs.md`](reports/runs.md).
 
-### D20. Stable public IDs: Proposed (2026-12-10)
+### D20. Stable public IDs: Accepted (2026-12-15, proposed 2026-12-10)
 
 Decided by the owner: `VASTMOL<n>` (molecules), `VASTTAR<n>` (targets), `VASTACT<n>`
 (activities); upper case, no zero-padding, one counter per prefix.
@@ -543,7 +560,7 @@ Decided by the owner: `VASTMOL<n>` (molecules), `VASTTAR<n>` (targets), `VASTACT
   `VASTACT` + data release.
 - **Only the full `linker`'s numbers are public**; `linker_sample` allocates its own.
 
-### D21. UniProt accessions per public target: Proposed (2026-12-10)
+### D21. UniProt accessions per public target: Accepted (2026-12-15, proposed 2026-12-10)
 
 Asked by the owner: keep every UniProt accession annotated to a target's sequences with its
 `VASTTAR`, the PDB side through SIFTS.
@@ -564,7 +581,7 @@ Asked by the owner: keep every UniProt accession annotated to a target's sequenc
   sequence. `load uniprot` loads them into `uniprot_staging.sequences`. The explorer aligns
   chains with them and lists differences in UniProt numbering; no link rule uses them.
 
-### D22. File exports: Proposed (2026-12-11)
+### D22. File exports: Accepted (2026-12-15, proposed 2026-12-11)
 
 Decided by the owner: a ligand-focused and a target-focused export, with and without PDBbind;
 the PDBbind variant internal only.
@@ -589,7 +606,7 @@ the PDBbind variant internal only.
 
 A shareable PDBbind-free SQL dump is made by `explorer/deploy/export_shareable.sh`.
 
-### D23. Every PDB entry with a protein chain: Proposed (2026-12-12)
+### D23. Every PDB entry with a protein chain: Accepted (2026-12-15, proposed 2026-12-12)
 
 Asked by the owner: add all PDB entries, also those without a ligand, so they can be linked to
 activity targets.
@@ -606,7 +623,7 @@ activity targets.
   residues are still not searched.
 - `build_info.pdb_entries = all_with_protein` marks builds made with this rule.
 
-### D24. The public explorer for many visitors: Proposed (2026-12-15)
+### D24. The public explorer for many visitors: Accepted (2026-12-15)
 
 The public explorer was one Streamlit process on a small server. To serve about 1000 visitors
 at once, keep Streamlit and scale out on one larger server instead of rewriting it as an API
@@ -627,40 +644,3 @@ with a static frontend:
 
 Open: a load test on a staging server, and a per-IP request limit (`caddy-ratelimit`). Details in
 `explorer/README.md`, "Many visitors".
-
-## Open questions
-
-### Q10. Which of the 34 `review` codes should be excluded?
-
-The ActivityFinder list was checked against the current CCD. For 34 codes the component behind
-the code can be a genuine ligand, often not what the category describes:
-
-- `STI` (imatinib) is listed as a purification tag.
-- `BEN` (benzamidine) and `TOL` (tolrestat) are listed as organic solvents; benzene is `BNZ`.
-- `CHC` (obeticholic acid), `BES` (bestatin), `ACO` (acetyl-CoA), `THP`
-  (thymidine-3',5'-diphosphate) and `NMM` (N-methylarginine) also look like real ligands.
-- `GSH` and `PYR` match their category but are genuine substrates.
-
-The full list with notes is in the CSV. *Default:* none excluded until each is decided.
-
-### Q11. Should structures from all experimental methods be ingested?
-
-ActivityFinder uses X-ray structures only. *Default:* all methods (X-ray, cryo-EM, NMR), with
-method and resolution recorded for filtering.
-
-### Q12. Leave out BindingDB's patent rows that ChEMBL imported from BindingDB?
-
-ChEMBL 37's source 37 (`BINDINGDB`, BindingDB Patent Bioactivity Data) is BindingDB's own
-patent curation. BindingDB doesn't mark these rows as coming from ChEMBL, so D18 keeps them.
-
-- 5,986 of BindingDB's 9,057 patents are in ChEMBL source 37.
-- 875,240 BindingDB activities (55 %) are the same measurement as a ChEMBL activity (patent,
-  InChIKey, type, relation, value).
-- 50,077 of the 94,535 linked BindingDB activities are such duplicates. Alone they give 4 PDB
-  entries and 14 ligand copies a link
-  ([`reports/bindingdb-integration-report-2026-12-08.md`](reports/bindingdb-integration-report-2026-12-08.md)
-  §5.2).
-
-Options: 1. leave out the BindingDB rows of patents in ChEMBL source 37; 2. leave out only the
-identical measurements; 3. keep both and mark them. *Suggested:* option 1. *Default until
-decided:* keep both.
