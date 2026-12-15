@@ -8,7 +8,9 @@ import pandas as pd
 import streamlit as st
 
 from common import (
+    best_links_sql,
     fmt,
+    has_column,
     licensed,
     link_types,
     link_types_key,
@@ -20,6 +22,7 @@ from common import (
     show_molecule,
     show_table,
     sidebar,
+    tanimoto_slider,
     target_index,
     target_sequence_sql,
 )
@@ -58,7 +61,7 @@ with c[3]:
         modes={"ChEMBL ID"},
         help="ChEMBL ID or BindingDB monomer ID (BDBM…); type a name for suggestions",
     )
-c = st.columns([3, 2, 1, 1, 1])
+c = st.columns([3, 2, 2, 1, 1, 1])
 type_names = link_types(db)
 types = c[0].multiselect(
     "Molecule link types",
@@ -73,12 +76,27 @@ sources = c[1].multiselect(
     default=source_options,
     key=f"el_sources_{len(source_options)}",  # a new widget when logging in or out
 )
-best_only = c[2].checkbox("Best links only", key="el_best")
-mutation = c[3].selectbox("Site mutation", ["any", "yes", "no"], key="el_mut")
-limit = c[4].number_input("Rows", 10, 5000, 200, step=100, key="el_limit")
+min_tanimoto = tanimoto_slider(c[2], "el_tanimoto", db)
+best_only = c[3].checkbox(
+    "Best links only",
+    key="el_best",
+    help="Per ligand copy and activity source: the most specific molecule link type left by "
+    "the type and Tanimoto filters, and in it the best Tanimoto band, target and coefficient.",
+)
+mutation = c[4].selectbox("Site mutation", ["any", "yes", "no"], key="el_mut")
+limit = c[5].number_input("Rows", 10, 5000, 200, step=100, key="el_limit")
 
 where = ["lt.name = ANY(:types)", "d.activity_source = ANY(:sources)"]
 params: dict = {"types": types, "sources": sources}
+if min_tanimoto is not None:
+    where.append("d.tanimoto >= :min_tanimoto")
+    params["min_tanimoto"] = min_tanimoto
+best_sql = best_links_sql(
+    "d",
+    all_types=set(types) == set(type_names),
+    min_tanimoto=min_tanimoto,
+    ranked=has_column(db, "derived", "entry_link_details", "level_rank"),
+)
 notes = []
 
 if target:
@@ -141,7 +159,7 @@ if molecule:
     )
     params["amids"] = [int(i) for i in amids.activity_molecule_id]
 if best_only:
-    where.append("d.is_best_link")
+    where.append(best_sql)
 if mutation != "any":
     where.append("d.has_site_mutation" if mutation == "yes" else "NOT d.has_site_mutation")
 
@@ -153,11 +171,17 @@ JOIN derived.molecule_link_types lt USING (molecule_link_type_id)
 total = query(db, f"SELECT count(*) AS n {FROM} WHERE {where_sql}", params).n.iat[0]
 
 vastact = public_id_sql(db, "ae", "activity_entries", "public_activity_id", "vastact")
+tanimoto_col = (
+    "d.tanimoto, d.level_rank,"
+    if has_column(db, "derived", "entry_link_details", "level_rank")
+    else ""
+)
 rows = query(
     db,
     f"""
     SELECT d.entry_link_id, d.pdb_id, trim(d.comp_id) AS ligand, d.ligand_auth_asym_id AS chain,
-           d.ligand_auth_seq_id AS resnum, lt.name AS link_type, d.is_best_link AS best,
+           d.ligand_auth_seq_id AS resnum, lt.name AS link_type, {tanimoto_col}
+           d.is_best_link AS best,
            d.activity_source AS source,
            {vastact},
            coalesce('CHEMBL_ACT ' || d.chembl_activity_id, 'BindingDB RS ' ||
@@ -190,7 +214,7 @@ with st.expander("Summary of the matching links"):
     summ = query(
         db,
         f"""SELECT lt.name AS link_type, d.activity_source AS source, count(*) AS n,
-                   count(*) FILTER (WHERE d.is_best_link) AS best,
+                   count(*) FILTER (WHERE {best_sql}) AS best,
                    count(DISTINCT d.pdb_id) AS pdb_entries,
                    count(DISTINCT d.activity_entry_id) AS activity_entries
             {FROM} WHERE {where_sql}

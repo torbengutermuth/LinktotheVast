@@ -13,7 +13,9 @@ import streamlit as st
 import molstar
 from common import (
     bar_chart,
+    best_links_sql,
     fmt,
+    has_column,
     histogram,
     licensed,
     link_types,
@@ -25,6 +27,7 @@ from common import (
     show_table,
     sidebar,
     source_colors,
+    tanimoto_slider,
     target_label,
     target_sequence_sql,
 )
@@ -207,7 +210,7 @@ else:
     st.markdown(f"**{pdb}** · {links_md}")
 
 # --------------------------------------------------------------------------- filters
-c = st.columns([2, 3, 1])
+c = st.columns([2, 3, 2, 1])
 ligand_codes = query(
     db,
     "SELECT DISTINCT trim(comp_id) AS c FROM derived.entry_link_details WHERE pdb_id = :p "
@@ -222,17 +225,36 @@ types = c[1].multiselect(
     default=type_names,
     key=link_types_key("pdb_types", db, type_names),
 )
-best = c[2].checkbox("Best links only", key="pdb_best")
+min_tanimoto = tanimoto_slider(c[2], "pdb_tanimoto", db)
+has_tanimoto = has_column(db, "derived", "entry_link_details", "tanimoto")
+best = c[3].checkbox(
+    "Best links only",
+    key="pdb_best",
+    help="Per ligand copy and activity source: the most specific molecule link type left by "
+    "the type and Tanimoto filters, and in it the best Tanimoto band, target and coefficient.",
+)
 
 where = ["d.pdb_id = :p", "lt.name = ANY(:types)"]
 params = {"p": pdb, "types": types}
 if ligand != "all":
     where.append("trim(d.comp_id) = :lig")
     params["lig"] = ligand
+if min_tanimoto is not None:
+    where.append("d.tanimoto >= :min_tanimoto")
+    params["min_tanimoto"] = min_tanimoto
+#: The best links under the type and Tanimoto filters (the stored ones without filters).
+best_sql = best_links_sql(
+    "d",
+    all_types=set(types) == set(type_names),
+    min_tanimoto=min_tanimoto,
+    ranked=has_column(db, "derived", "entry_link_details", "level_rank"),
+    scope="x.pdb_id = :p",
+)
 if best:
-    where.append("d.is_best_link")
+    where.append(best_sql)
 LINKS = f"""
-SELECT d.*, lt.name AS link_type FROM derived.entry_link_details d
+SELECT d.*, lt.name AS link_type, {best_sql} AS is_best_here
+FROM derived.entry_link_details d
 JOIN derived.molecule_link_types lt USING (molecule_link_type_id)
 WHERE {" AND ".join(where)}
 """
@@ -286,7 +308,7 @@ summary = query(
     db,
     f"""
     WITH l AS ({LINKS})
-    SELECT count(*) AS links, count(*) FILTER (WHERE is_best_link) AS best,
+    SELECT count(*) AS links, count(*) FILTER (WHERE is_best_here) AS best,
            count(DISTINCT activity_entry_id) AS activities,
            count(DISTINCT activity_molecule_id) AS molecules,
            count(DISTINCT activity_target_id) AS targets,
@@ -655,6 +677,7 @@ with tabs[3]:
            WHERE s.activity_molecule_id = l.activity_molecule_id) AS ids,
           string_agg(DISTINCT trim(l.comp_id), ', ') AS pdb_ligands,
           string_agg(DISTINCT l.link_type, ', ') AS link_types,
+          {"max(l.tanimoto) AS tanimoto," if has_tanimoto else ""}
           count(DISTINCT l.activity_entry_id) AS activity_values,
           count(DISTINCT l.activity_target_id) AS targets,
           round(percentile_cont(0.5) WITHIN GROUP (ORDER BY ad.pchembl_value)::numeric, 2)

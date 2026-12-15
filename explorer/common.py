@@ -101,10 +101,11 @@ def side_colors() -> dict[str, str]:
 def link_types(database: str) -> list[str]:
     """The molecule link type names, most specific first, as the database names them
     (``parent`` and ``set_subset`` became ``processed_identical`` and ``stereo_subset``
-    with migration 0016, so databases at different revisions use different names).
+    with migration 0016, so databases at different revisions use different names; ``similar``
+    came with migration 0023).
 
     Not cached: the pages filter on these names, and a name cached from before a rename
-    matches no row. The table has five rows."""
+    matches no row. The table has six rows."""
     df = run(
         database,
         "SELECT name FROM derived.molecule_link_types ORDER BY molecule_link_type_id",
@@ -122,6 +123,73 @@ def has_column(database: str, schema: str, table: str, column: str) -> bool:
     """Whether ``schema.table`` (as this session sees it, public views included) has ``column``."""
     df = query(database, f"SELECT * FROM {schema}.{table} LIMIT 0")
     return column in df.columns
+
+
+#: Steps of the Tanimoto slider: the band edges of the best-link ranking (ranking B, D4),
+#: so a filter at a step keeps the rank order of the remaining links.
+TANIMOTO_STEPS = ("off", 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+TANIMOTO_HELP = (
+    "Minimum Tanimoto coefficient of the compared parts (Morgan radius 2, 2048 bits, "
+    "stereo-free). Identical to stereo_different links are 1.0; scaffold links carry the "
+    "coefficient of their parts, whatever it is; similar links start at 0.5. Other values: "
+    "SQL on `tanimoto` or the exports."
+)
+
+
+def tanimoto_slider(container, key: str, database: str) -> float | None:
+    """The minimum Tanimoto coefficient chosen on a slider; None for "off" and for
+    databases without the column (before migration 0023)."""
+    if not has_column(database, "derived", "molecule_links", "tanimoto"):
+        return None
+    choice = container.select_slider(
+        "Min. Tanimoto",
+        options=TANIMOTO_STEPS,
+        value="off",
+        key=key,
+        format_func=lambda v: v if v == "off" else f"≥ {v:.1f}",
+        help=TANIMOTO_HELP,
+    )
+    return None if choice == "off" else float(choice)
+
+
+def best_links_sql(
+    alias: str,
+    *,
+    all_types: bool,
+    min_tanimoto: float | None,
+    ranked: bool = True,
+    scope: str | None = None,
+) -> str:
+    """Condition for "best links only" on ``derived.entry_link_details`` as ``alias``.
+
+    Unfiltered, the stored best links. With some link types left out (``:types`` holds the
+    kept names) or a minimum Tanimoto (``:min_tanimoto``), the best remaining link of each
+    ligand copy and activity source: rank 1 (``level_rank``) at the most specific level
+    that passes the filters. That is the stored rule applied to the filtered links, because
+    the slider's steps are the ranking's band edges (``linking/selection.py``). Databases
+    before migration 0023 have no ``level_rank`` (``ranked`` False): the stored best links.
+
+    The levels are found by one grouped pass (a correlated subquery per row is 20 times
+    slower); ``scope``, a condition on ``x``, limits that pass to the rows a page shows
+    (e.g. ``x.pdb_id = :p``).
+    """
+    if (all_types and min_tanimoto is None) or not ranked:
+        return f"{alias}.is_best_link"
+    inner = [
+        "x.molecule_link_type_id IN (SELECT molecule_link_type_id "
+        "FROM derived.molecule_link_types WHERE name = ANY(:types))"
+    ]
+    if min_tanimoto is not None:
+        inner.append("x.tanimoto >= :min_tanimoto")
+    if scope:
+        inner.append(scope)
+    return (
+        f"{alias}.level_rank = 1 AND ({alias}.structure_ligand_instance_id, "
+        f"{alias}.activity_source, {alias}.molecule_link_type_id) IN ("
+        "SELECT x.structure_ligand_instance_id, x.activity_source, "
+        "min(x.molecule_link_type_id) FROM derived.entry_link_details x "
+        f"WHERE {' AND '.join(inner)} GROUP BY 1, 2)"
+    )
 
 
 def has_table(database: str, schema: str, table: str) -> bool:

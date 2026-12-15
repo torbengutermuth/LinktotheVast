@@ -641,6 +641,24 @@ LINK_COMPOUNDS = [
 #: Same InChIKey as CHEMBL_CARAZOLOL_RAC, but another molecule (only in test_link_molecules,
 #: since migration 0017's downgrade empties a side with shared InChIKeys).
 CARAZOLOL_S_COMPOUND = (13, "CHEMBL_CARAZOLOL_S", CARAZOLOL_S, -1)
+#: CAU against the carbazolol: the same scaffold, but below the floor of level 6.
+CARBAZOLOL_TANIMOTO = 0.391
+#: Imatinib analogues with other scaffolds, linked by similarity (level 6): the pyridine
+#: replaced by a benzene (Tanimoto 0.868), and nilotinib (0.517).
+SIMILAR_COMPOUNDS = [
+    (
+        14,
+        "CHEMBL_IMATINIB_PHENYL",
+        "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2ccccc2)n1",
+        -1,
+    ),
+    (
+        15,
+        "CHEMBL_NILOTINIB",
+        "Cc1cn(-c2cc(NC(=O)c3ccc(C)c(Nc4nccc(-c5cccnc5)n4)c3)cc(C(F)(F)F)c2)cn1",
+        -1,
+    ),
+]
 
 
 def _add_link_compounds(url: str, compounds=LINK_COMPOUNDS) -> None:
@@ -705,7 +723,7 @@ def _both_sides(
 
 LINKS_QUERY = """
 SELECT ss.comp_id, sa.chembl_id, t.name, l.subset_direction, l.same_inchi,
-       l.tautomeric_stereo_only
+       l.tautomeric_stereo_only, l.tanimoto::float
 FROM derived.molecule_links l
 JOIN core.structure_molecule_sources ss USING (structure_molecule_id)
 JOIN core.activity_molecule_sources sa USING (activity_molecule_id)
@@ -720,22 +738,36 @@ def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_poli
         make_pg_database,
         pdb_transport,
         no_sleep_policy,
-        extra_chembl=lambda url: _add_link_compounds(url, [CARAZOLOL_S_COMPOUND]),
+        extra_chembl=lambda url: _add_link_compounds(
+            url, [CARAZOLOL_S_COMPOUND, *SIMILAR_COMPOUNDS]
+        ),
     )
-    result = link_molecules(linker)
+    result = link_molecules(linker, workers=1)
 
     assert [tuple(r) for r in _rows(linker, LINKS_QUERY)] == [
         # (R) against (S) at a centre no tautomer shift touches.
-        ("CAU", "CHEMBL_CARAZOLOL_R", "stereo_different", None, False, False),
+        ("CAU", "CHEMBL_CARAZOLOL_R", "stereo_different", None, False, False, 1.0),
         # Curated racemate (AND group) and undefined centre both enumerate to {R, S} ⊇ {S}.
-        ("CAU", "CHEMBL_CARAZOLOL_RAC", "stereo_subset", "structure_in_activity", True, None),
+        ("CAU", "CHEMBL_CARAZOLOL_RAC", "stereo_subset", "structure_in_activity", True, None, 1.0),
         # Drawn (S) without a curated chirality: absolute, the same molecule as CAU.
-        ("CAU", "CHEMBL_CARAZOLOL_S", "identical", None, True, None),
-        ("CAU", "CHEMBL_CARAZOLOL_UNDEF", "stereo_subset", "structure_in_activity", False, None),
-        ("CAU", "CHEMBL_CARBAZOLOL", "scaffold", None, False, None),
-        ("STI", "CHEMBL941", "identical", None, True, None),
-        ("STI", "CHEMBL_DUP", "identical", None, True, None),  # merged with CHEMBL941
-        ("STI", "CHEMBL_TFA_SALT", "processed_identical", None, True, None),  # TFA: counter-ion
+        ("CAU", "CHEMBL_CARAZOLOL_S", "identical", None, True, None, 1.0),
+        (
+            "CAU",
+            "CHEMBL_CARAZOLOL_UNDEF",
+            "stereo_subset",
+            "structure_in_activity",
+            False,
+            None,
+            1.0,
+        ),  # fmt: skip
+        # The same scaffold: level 5 whatever the coefficient, which is recorded.
+        ("CAU", "CHEMBL_CARBAZOLOL", "scaffold", None, False, None, CARBAZOLOL_TANIMOTO),
+        ("STI", "CHEMBL941", "identical", None, True, None, 1.0),
+        ("STI", "CHEMBL_DUP", "identical", None, True, None, 1.0),  # merged with CHEMBL941
+        ("STI", "CHEMBL_IMATINIB_PHENYL", "similar", None, False, None, 0.868),
+        ("STI", "CHEMBL_NILOTINIB", "similar", None, False, None, 0.517),
+        # TFA: counter-ion.
+        ("STI", "CHEMBL_TFA_SALT", "processed_identical", None, True, None, 1.0),
     ]
     assert result.sample == "full"
     assert result.counts == {
@@ -744,6 +776,7 @@ def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_poli
         "stereo_subset": 2,
         "stereo_different": 1,
         "scaffold": 1,
+        "similar": 2,
         "tautomeric_stereo_only": 0,
     }
     # The carbazole scaffold (13 heavy atoms) passes the default cutoff of 7.
@@ -752,6 +785,11 @@ def test_link_molecules(tmp_path, make_pg_database, pdb_transport, no_sleep_poli
         _rows(linker, "SELECT key, value FROM derived.run_info WHERE component = 'molecule_links'")
     )
     assert run_info["min_scaffold_atoms"] == "7" and "C1CCOCC1" in run_info["scaffold_allow_list"]
+    assert run_info["min_tanimoto"] == "0.5" and run_info["fingerprint"].startswith("morgan")
+
+    # A higher floor drops nilotinib; scaffold links keep their coefficient below it.
+    stricter = link_molecules(linker, min_tanimoto=0.6, workers=1)
+    assert (stricter.counts["similar"], stricter.counts["scaffold"]) == (1, 1)
 
     # Above the cutoff only allow-listed scaffolds get scaffold links.
     carbazole = canonical_scaffold("c1ccc2c(c1)[nH]c1ccccc12")
@@ -936,10 +974,14 @@ def _add_kinase_family(url: str) -> None:
 
 
 def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy):
+    def extra(url):
+        _add_kinase_family(url)
+        _add_link_compounds(url, SIMILAR_COMPOUNDS)
+
     linker, _ = _both_sides(
-        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, extra_chembl=_add_kinase_family
+        tmp_path, make_pg_database, pdb_transport, no_sleep_policy, extra_chembl=extra
     )
-    link_molecules(linker)
+    link_molecules(linker, workers=1)
     _fake_alignments(linker)
     result = link_entries(linker)
 
@@ -957,6 +999,8 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
             (1008, "processed_identical"),  # TFA salt
             (1011, "identical"),  # T315I variant (variant 101, same sequence)
             (1012, "identical"),  # the kinase family
+            (2014, "similar"),  # the phenyl analogue, Tanimoto 0.868
+            (2015, "similar"),  # nilotinib, 0.517
         )
     ]
     by_key = {(r[0], r[1]): r[3:] for r in rows}
@@ -965,7 +1009,7 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     # T315I: Thr315 sits in both binding sites.
     assert by_key[("G", 1006)][-2:] == (True, "A:T315I")
     assert by_key[("J", 1006)][-2:] == (True, "B:T315I")
-    assert (result.n_links, result.n_links_with_mutation) == (12, 4)
+    assert (result.n_links, result.n_links_with_mutation) == (16, 4)
     # One chain sequence, one ABL1 sequence: complete on both sides, the whole site compared.
     [metrics] = _rows(
         linker,
@@ -978,23 +1022,27 @@ def test_link_entries(tmp_path, make_pg_database, pdb_transport, no_sleep_policy
     assert float(metrics[0]) == float(metrics[1]) < 100.0  # one pair: merged = best
     assert tuple(metrics[2:8]) == (500.0, 1, 1, 1, 1, 1)
     assert metrics[8].startswith("A:P00519 99.")
-    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(12,)]
+    assert _rows(linker, "SELECT COUNT(*) FROM derived.entry_links") == [(16,)]
 
     # Best link per copy: at the best molecule level (identical; the TFA salt's parent
-    # link gets no rank), ABL1 and the family match alike, so the type decides (single
-    # protein first); the T315I variant has a binding-site mutation and comes last.
+    # link is ranked only within its own level), ABL1 and the family match alike, so the
+    # type decides (single protein first); the T315I variant has a binding-site mutation
+    # and comes last. At the similar level the Tanimoto band comes first (ranking B).
     ranks = _rows(
         linker,
-        """SELECT chembl_activity_id, target_type, target_rank, is_best_link, n_best_targets
+        """SELECT chembl_activity_id, target_type, tanimoto::float, level_rank, target_rank,
+                  is_best_link, n_best_targets
            FROM derived.entry_link_details WHERE ligand_asym_id = 'G' ORDER BY 1""",
     )
     assert [tuple(r) for r in ranks] == [
-        (1001, "SINGLE PROTEIN", 1, True, 1),
-        (1002, "SINGLE PROTEIN", 1, True, 1),
-        (1006, "SINGLE PROTEIN", 3, False, 1),
-        (1008, "SINGLE PROTEIN", None, False, None),
-        (1011, "SINGLE PROTEIN", 3, False, 1),
-        (1012, "PROTEIN FAMILY", 2, False, 1),
+        (1001, "SINGLE PROTEIN", 1.0, 1, 1, True, 1),
+        (1002, "SINGLE PROTEIN", 1.0, 1, 1, True, 1),
+        (1006, "SINGLE PROTEIN", 1.0, 3, 3, False, 1),
+        (1008, "SINGLE PROTEIN", 1.0, 1, None, False, None),
+        (1011, "SINGLE PROTEIN", 1.0, 3, 3, False, 1),
+        (1012, "PROTEIN FAMILY", 1.0, 2, 2, False, 1),
+        (2014, "SINGLE PROTEIN", 0.868, 1, None, False, None),
+        (2015, "SINGLE PROTEIN", 0.517, 2, None, False, None),
     ]
     assert (result.n_copies_linked, result.n_copies_with_tie, result.n_best_links) == (2, 0, 4)
     # The copy's flags, for filtering: imatinib in 1IEP is the ligand of interest, not covalent.

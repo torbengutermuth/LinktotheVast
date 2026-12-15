@@ -12,6 +12,7 @@ Link types and their keys:
 | `stereo_subset` | Same stereo-free SMILES, one part's stereoisomers inside the other's |
 | `stereo_different` | Same stereo-free SMILES, any other stereo relation |
 | `scaffold` | Same Bemis–Murcko scaffold (≥ 7 heavy atoms or allow-listed) |
+| `similar` | Tanimoto ≥ 0.5 between Morgan fingerprints (radius 2, 2048 bits) of the stereo-free canonical tautomers |
 
 ## Design notes
 
@@ -75,5 +76,12 @@ themselves are computed in SQL by `linking/molecule_links.py`.
 [`scaffolds.py`](scaffolds.py) decides which scaffolds get scaffold links (D2):
 at least 7 heavy atoms, or on `resources/scaffold_allow_list.toml` (pyranose
 and furanose rings). It is applied at link time, so it needs no rebuild.
+
+[`similarity.py`](similarity.py) holds the similarity search of level 6 (D2), pure numpy and
+RDKit: Morgan fingerprints packed into 32 64-bit words, Tanimoto by popcount
+(`np.bitwise_count`, about 11 million pairs per second and core, three times RDKit's
+`BulkTanimotoSimilarity`), the targets sorted by bit count so that a query with `a` bits only
+meets targets with `t·a ≤ b ≤ a/t` bits, blocks of queries in threads. Unit tests compare it
+with RDKit and with a brute-force search. Like the scaffold rule it runs at link time.
 
 

@@ -35,11 +35,12 @@ others (single proteins, families, selectivity groups) the comparison uses
 the single best-fitting sequence (``sequences/target_match.py``).
 
 Finally, every ligand copy gets its best link per activity source
-(``linking/selection.py``; ChEMBL and PDBbind are ranked separately, D17): the
-most specific molecule link type first, then the best target by site
-coverage, mutations, matched sequences, bit score, identity, and target type.
-``entry_link_details.target_rank`` ranks the targets at the best molecule
-level, and ``is_best_link`` marks every link of a best target.
+(``linking/selection.py``; ChEMBL, PDBbind and BindingDB are ranked separately, D17):
+the most specific molecule link type first, then within it the Tanimoto band, the
+best target by site coverage, mutations, matched sequences, bit score, identity, and
+target type, and the exact Tanimoto coefficient. ``entry_link_details.level_rank``
+ranks every link within its copy, source and molecule link type, ``target_rank`` is
+that rank at the best type, and ``is_best_link`` marks the links of rank 1 there.
 
 Order of the link commands: ``link molecules`` → ``link sequences`` →
 ``link targets`` → ``link entries``. Each of the first three empties the
@@ -60,8 +61,9 @@ from sqlalchemy import Connection, text
 from linktothevast.db.engine import CORE_SCHEMA, DERIVED_SCHEMA, make_engine
 from linktothevast.ingestion.entries import copy_rows
 from linktothevast.linking.selection import (
+    BAND_WIDTH,
+    LINK_ORDER_SQL,
     OTHER_TYPE_RANK,
-    TARGET_ORDER_SQL,
     allows_several_sequences,
     target_type_ranks_sql,
 )
@@ -245,7 +247,7 @@ SELECT row_number() OVER (ORDER BY i.structure_ligand_instance_id, ae.activity_e
            AS entry_link_id,
        i.structure_entry_id, i.structure_ligand_instance_id, ae.activity_entry_id,
        ml.structure_molecule_id, ml.activity_molecule_id, ml.molecule_link_type_id,
-       ml.subset_direction, ml.same_inchi, ae.activity_target_id, ae.source,
+       ml.subset_direction, ml.same_inchi, ml.tanimoto, ae.activity_target_id, ae.source,
        ae.chembl_activity_id, ae.pdbbind_pdb_id, ae.bindingdb_reactant_set_id
 FROM tmp_instances i
 JOIN {C}.structure_entries e USING (structure_entry_id)
@@ -270,7 +272,8 @@ INSERT INTO {D}.entry_link_details
      is_subject_of_investigation, is_covalent, activity_source, chembl_activity_id,
      pdbbind_pdb_id, bindingdb_reactant_set_id, structure_molecule_id,
      activity_molecule_id, molecule_link_type_id,
-     subset_direction, same_inchi, structure_target_id, activity_target_id, target_type,
+     subset_direction, same_inchi, tanimoto, structure_target_id, activity_target_id,
+     target_type,
      structure_sequence_id, activity_sequence_id, identity, shorter_coverage, evalue,
      bit_score, best_pair_identity, n_matched_structure_sequences, n_structure_sequences,
      n_matched_activity_sequences, n_activity_sequences, compared_pairs,
@@ -282,7 +285,8 @@ SELECT l.entry_link_id, l.structure_entry_id, l.structure_ligand_instance_id,
        li.auth_seq_id, li.is_subject_of_investigation, li.is_covalent, l.source,
        l.chembl_activity_id, l.pdbbind_pdb_id, l.bindingdb_reactant_set_id,
        l.structure_molecule_id, l.activity_molecule_id,
-       l.molecule_link_type_id, l.subset_direction, l.same_inchi, e.structure_target_id,
+       l.molecule_link_type_id, l.subset_direction, l.same_inchi, l.tanimoto,
+       e.structure_target_id,
        l.activity_target_id, at.target_type, s.structure_sequence_id, s.activity_sequence_id,
        s.identity,
        s.shorter_coverage, s.evalue, s.bit_score, s.best_pair_identity,
@@ -311,51 +315,55 @@ JOIN tmp_instance_totals t ON t.structure_ligand_instance_id = l.structure_ligan
 #: Clears an earlier selection (``link entries --selection-only`` re-ranks existing links).
 RESET_SELECTION = f"""
 UPDATE {D}.entry_link_details
-SET target_rank = NULL, is_best_link = false, n_best_targets = NULL
+SET target_rank = NULL, is_best_link = false, n_best_targets = NULL, level_rank = NULL
 WHERE target_rank IS NOT NULL OR is_best_link OR n_best_targets IS NOT NULL
+   OR level_rank IS NOT NULL
 """
 
-#: The best link of every ligand copy **per activity source** (``linking/selection.py``,
-#: decided 2026-12-03 with D17): at the copy's most specific molecule link type within
-#: the source, its targets of that source ranked by the selection order; equal targets
-#: share a rank, and all links of rank-1 targets are best. ChEMBL's best links are
-#: therefore the same with or without PDBbind.
+#: The rank of every link within its ligand copy, activity source and molecule link
+#: type (``linking/selection.py``, ranking B of 2026-12-15): Tanimoto band, target,
+#: exact coefficient; equal links share a rank. The best links of a copy **per activity
+#: source** (decided 2026-12-03 with D17) are those of rank 1 at its most specific type;
+#: ``target_rank`` and ``n_best_targets`` are filled at that type only. ChEMBL's best
+#: links are therefore the same with or without PDBbind.
 SELECTION = f"""
-WITH best_level AS (
-    SELECT structure_ligand_instance_id, activity_source,
-           min(molecule_link_type_id) AS molecule_link_type_id
-    FROM {D}.entry_link_details GROUP BY 1, 2
-),
-candidates AS (
-    SELECT DISTINCT d.structure_ligand_instance_id, d.activity_source, d.activity_target_id,
-           d.molecule_link_type_id, d.site_coverage, d.has_site_mutation,
-           d.n_matched_activity_sequences, d.bit_score, d.identity,
+WITH candidates AS (
+    SELECT DISTINCT d.structure_ligand_instance_id, d.activity_source, d.molecule_link_type_id,
+           d.activity_target_id, COALESCE(d.tanimoto, -1) AS tanimoto, d.site_coverage,
+           d.has_site_mutation, d.n_matched_activity_sequences, d.bit_score, d.identity,
            COALESCE(r.type_rank, {OTHER_TYPE_RANK}) AS type_rank
     FROM {D}.entry_link_details d
-    JOIN best_level b USING (structure_ligand_instance_id, activity_source, molecule_link_type_id)
     LEFT JOIN (VALUES {target_type_ranks_sql()}) AS r (target_type, type_rank)
            ON r.target_type = d.target_type
 ),
 ranked AS (
-    SELECT structure_ligand_instance_id, activity_source, activity_target_id,
-           molecule_link_type_id,
-           dense_rank() OVER (PARTITION BY structure_ligand_instance_id, activity_source
-                              ORDER BY {TARGET_ORDER_SQL}) AS target_rank
+    SELECT structure_ligand_instance_id, activity_source, molecule_link_type_id,
+           activity_target_id, tanimoto,
+           dense_rank() OVER (
+               PARTITION BY structure_ligand_instance_id, activity_source, molecule_link_type_id
+               ORDER BY {LINK_ORDER_SQL}) AS level_rank,
+           molecule_link_type_id = min(molecule_link_type_id) OVER (
+               PARTITION BY structure_ligand_instance_id, activity_source) AS is_best_level
     FROM candidates
 ),
 counted AS (
-    SELECT *, COUNT(*) FILTER (WHERE target_rank = 1)
-                  OVER (PARTITION BY structure_ligand_instance_id, activity_source)
-                  AS n_best_targets
-    FROM ranked
+    SELECT structure_ligand_instance_id, activity_source,
+           COUNT(DISTINCT activity_target_id) AS n_best_targets
+    FROM ranked WHERE is_best_level AND level_rank = 1
+    GROUP BY 1, 2
 )
 UPDATE {D}.entry_link_details d
-SET target_rank = c.target_rank, is_best_link = c.target_rank = 1,
-    n_best_targets = c.n_best_targets
-FROM counted c
-WHERE d.structure_ligand_instance_id = c.structure_ligand_instance_id
-  AND d.activity_target_id = c.activity_target_id
-  AND d.molecule_link_type_id = c.molecule_link_type_id
+SET level_rank = r.level_rank,
+    target_rank = CASE WHEN r.is_best_level THEN r.level_rank END,
+    is_best_link = r.is_best_level AND r.level_rank = 1,
+    n_best_targets = CASE WHEN r.is_best_level THEN c.n_best_targets END
+FROM ranked r
+JOIN counted c USING (structure_ligand_instance_id, activity_source)
+WHERE d.structure_ligand_instance_id = r.structure_ligand_instance_id
+  AND d.activity_source = r.activity_source
+  AND d.molecule_link_type_id = r.molecule_link_type_id
+  AND d.activity_target_id = r.activity_target_id
+  AND COALESCE(d.tanimoto, -1) = r.tanimoto
 """
 
 
@@ -460,9 +468,12 @@ FROM {D}.entry_link_details WHERE is_best_link GROUP BY 1 ORDER BY 1
 """
 #: run_info keys of the selection (rewritten by ``--selection-only``).
 SELECTION_KEYS = (
-    "best_link_scope", "n_copies_linked", "n_copies_with_tied_best_targets", "n_best_links",
+    "best_link_scope", "best_link_ranking", "n_copies_linked",
+    "n_copies_with_tied_best_targets", "n_best_links",
 )  # fmt: skip
 BEST_LINK_SCOPE = "per activity source"
+#: Ranking within a molecule link type (ranking B, 2026-12-15).
+BEST_LINK_RANKING = f"Tanimoto band {BAND_WIDTH}, target, Tanimoto"
 
 
 def _select_best_links(conn: Connection, result: EntryLinkResult, *, reset: bool) -> None:
@@ -482,6 +493,7 @@ def _select_best_links(conn: Connection, result: EntryLinkResult, *, reset: bool
 def _selection_info(result: EntryLinkResult) -> dict[str, object]:
     return {
         "best_link_scope": BEST_LINK_SCOPE,
+        "best_link_ranking": BEST_LINK_RANKING,
         "n_copies_linked": result.n_copies_linked,
         "n_copies_with_tied_best_targets": result.n_copies_with_tie,
         "n_best_links": result.n_best_links,
@@ -621,6 +633,7 @@ def link_entries(database_url: str) -> EntryLinkResult:
                         sorted({r for r in releases.values() if r} or {"none"})
                     ),
                     "min_scaffold_atoms": molecules.get("min_scaffold_atoms"),
+                    "min_tanimoto": molecules.get("min_tanimoto"),
                     "target_rule": json.dumps(
                         {k: targets.get(k) for k in ("min_identity", "min_coverage", "max_evalue")}
                     ),

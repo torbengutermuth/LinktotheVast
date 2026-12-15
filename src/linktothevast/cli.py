@@ -646,6 +646,19 @@ def link_molecules_command(
             "heavy atoms, or on resources/scaffold_allow_list.toml (sugar rings); 0 links all.",
         ),
     ] = DEFAULT_MIN_SCAFFOLD_ATOMS,
+    min_tanimoto: Annotated[
+        float,
+        typer.Option(
+            min=0.01,
+            max=1.0,
+            help="Floor of the 'similar' links (Morgan radius 2, 2048 bits, stereo-free); "
+            "lower floors give many more links.",
+        ),
+    ] = 0.5,
+    workers: Annotated[
+        int | None,
+        typer.Option(min=1, help="Processes for the fingerprints, threads for the search."),
+    ] = None,
 ) -> None:
     """Rebuild derived.molecule_links (run both builds first)."""
     from linktothevast.linking.molecule_links import LinkError, link_molecules
@@ -653,7 +666,10 @@ def link_molecules_command(
 
     try:
         result = link_molecules(
-            _database_url(database_url), scaffold_rule=ScaffoldRule.load(min_scaffold_atoms)
+            _database_url(database_url),
+            scaffold_rule=ScaffoldRule.load(min_scaffold_atoms),
+            min_tanimoto=min_tanimoto,
+            workers=workers,
         )
     except LinkError as exc:
         raise _fail(str(exc)) from None
@@ -665,6 +681,12 @@ def link_molecules_command(
         f"Scaffolds on both sides: {result.n_shared_scaffolds}, linked: "
         f"{result.n_linked_scaffolds} (>= {result.min_scaffold_atoms} heavy atoms or allow-listed)"
     )
+    typer.echo(
+        f"Fingerprints: {result.n_fingerprints}; part pairs with Tanimoto >= "
+        f"{result.min_tanimoto}: {result.n_similar_pairs}"
+    )
+    for name, seconds in result.seconds.items():
+        typer.echo(f"  {name}: {seconds:.0f} s")
 
 
 @link_app.command("entries")

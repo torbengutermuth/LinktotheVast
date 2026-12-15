@@ -2,19 +2,26 @@
 
 Pure: the rules only; ``linking/entry_links.py`` applies them in SQL. For every
 ligand copy of a structure entry and **every activity source separately**
-(ChEMBL, PDBbind; decided 2026-12-03 with D17), in two steps:
+(ChEMBL, PDBbind, BindingDB; decided 2026-12-03 with D17), in two steps:
 
 1. **Molecule:** keep the links with the most specific molecule link type
    (``identical`` > ``processed_identical`` > ``stereo_subset`` >
-   ``stereo_different`` > ``scaffold``; the type's ID is its rank).
-2. **Target:** rank the activity targets those links reach by, in order:
-   higher ``site_coverage``; no binding-site mutation; more matched activity
-   sequences; higher merged bit score; higher merged identity; the more
-   specific target type (:data:`TARGET_TYPE_ORDER`).
+   ``stereo_different`` > ``scaffold`` > ``similar``; the type's ID is its rank).
+2. **Within that level** (:data:`LINK_ORDER_SQL`, ranking "B" of 2026-12-15): the
+   Tanimoto band first (the coefficient in steps of :data:`BAND_WIDTH`, higher first),
+   then the activity target by, in order: higher ``site_coverage``; no binding-site
+   mutation; more matched activity sequences; higher merged bit score; higher merged
+   identity; the more specific target type (:data:`TARGET_TYPE_ORDER`); then the exact
+   coefficient. At levels 1-4 every coefficient is 1, so only the target counts there.
 
-Targets that are still equal share the rank, and all of them are best. Every
-activity entry (assay, measurement) of a best target at the best molecule
-level is a best link.
+Links that are still equal share the rank, and all of them are best. Every link gets
+its rank within its own level (``level_rank``), not only those at the best level, so a
+filter on the molecule link type or on the coefficient finds the best remaining link
+again: the most specific remaining level, and in it the lowest ``level_rank``. A
+filter at a band edge (0.5, 0.6, ...) removes whole bands from the end of the order,
+so the remaining order is unchanged. The coefficient is ranked in bands rather than
+exactly because a few hundredths say little about a binding mode, while the target
+match does; a much more similar molecule still wins over a better target.
 
 Why per source: a PDBbind activity's molecule is the CCD component itself and
 its target is the entry's own construct, so on its own complex it is always
@@ -85,3 +92,11 @@ TARGET_ORDER_SQL = (
     "site_coverage DESC NULLS LAST, has_site_mutation, n_matched_activity_sequences DESC, "
     "bit_score DESC, identity DESC, type_rank"
 )
+
+#: Width of the Tanimoto bands ranked before the target (ranking B, 2026-12-15); the
+#: explorer's slider moves in the same steps.
+BAND_WIDTH = 0.1
+
+#: The ranking of step 2 over entry link details with ``tanimoto`` (NULL replaced by
+#: -1, so a link without a coefficient comes last) and ``type_rank``.
+LINK_ORDER_SQL = f"floor(tanimoto / {BAND_WIDTH}) DESC, {TARGET_ORDER_SQL}, tanimoto DESC"

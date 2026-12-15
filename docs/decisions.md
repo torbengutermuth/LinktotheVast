@@ -78,9 +78,9 @@ Details:
 
 ### D2. Molecule link types: Accepted
 
-Every rule is an equality of representations the builds precompute (D11, D13, D19), between a
-structure molecule and an activity molecule (`derived.molecule_links`, types in
-`derived.molecule_link_types`):
+Levels 1–5 are equalities of representations the builds precompute (D11, D13, D19), level 6 a
+fingerprint similarity, between a structure molecule and an activity molecule
+(`derived.molecule_links`, types in `derived.molecule_link_types`):
 
 | Level | Type | Rule |
 | ---: | --- | --- |
@@ -89,6 +89,7 @@ structure molecule and an activity molecule (`derived.molecule_links`, types in
 | 3 | `stereo_subset` | Linkable parts with the same stereo-free SMILES, where the enumerated stereoisomers of one are a subset of the other's. Both directions count; `subset_direction` says which (`structure_in_activity`, `activity_in_structure`, `equal`). |
 | 4 | `stereo_different` | Linkable parts with the same stereo-free SMILES and any other stereo relation (enantiomers, diastereomers, E/Z isomers, partly overlapping sets). `tautomeric_stereo_only` marks pairs whose stereo differs only at tautomeric atoms and bonds, e.g. (R)/(S)-bupropion (`docs/cases.md` case 17). |
 | 5 | `scaffold` | Linkable parts with the same Bemis–Murcko scaffold, if it has at least 7 heavy atoms or is allow-listed [Q7]. |
+| 6 | `similar` | Linkable parts whose Morgan fingerprints have a Tanimoto coefficient of at least 0.5 (owner, 2026-12-15). |
 
 - **Most specific type [Q5]:** each molecule pair has one row with its most specific type.
 - **Parts:** apart from `identical`, linkable parts are compared; a molecule pair is linked if
@@ -106,12 +107,26 @@ structure molecule and an activity molecule (`derived.molecule_links`, types in
   without it. Non-sugar molecules with a bare tetrahydropyran or tetrahydrofuran are linked too.
   `link molecules --min-scaffold-atoms N` changes the cutoff at link time (`molecules/scaffolds.py`,
   recorded in `derived.run_info`); no rebuild needed.
+- **Similarity** (owner, 2026-12-15): Morgan fingerprints, radius 2, 2048 bits, of each linkable
+  part's stereo-free canonical tautomer (`smiles_without_stereo`), so levels 1–4 always have
+  Tanimoto 1. Below `scaffold`: similar molecules with the same scaffold stay at level 5. The
+  stored floor is **0.5** (chosen by Claude when the feature was built; the owner asked for a
+  slider from about 0.5 to 0.9); `link molecules --min-tanimoto` changes it at link time, no
+  rebuild needed. A molecule pair keeps its most similar part pair.
+- **Tanimoto on every link:** `molecule_links.tanimoto` (and `entry_link_details.tanimoto`) is 1
+  at levels 1–4, the compared parts' coefficient at level 5 (any value; NULL where RDKit cannot
+  fingerprint a part), at least the floor at level 6. Users filter on it: the explorer's slider
+  in steps of 0.1, any value in SQL and the exports.
 - **Implementation:** `link molecules` (`linking/molecule_links.py`) runs one SQL statement per
-  type, most specific first, with `ON CONFLICT DO NOTHING`.
+  type, most specific first, with `ON CONFLICT DO NOTHING`. Level 6 is a search in Python
+  (`molecules/similarity.py`): fingerprints packed into 32 64-bit words, popcount Tanimoto with
+  numpy, the activity side sorted by bit count so that only parts with
+  `t·|a| ≤ |b| ≤ |a|/t` bits are compared, in threads.
 
 *History:* until 2026-12-09 `processed_identical` was called `parent` and `stereo_subset`
 `set_subset` (renamed by the owner, migration 0016, same IDs and ranks; older documents use the
-old names). Before D19, levels 1 and 2 compared canonical CXSMILES and standard InChI.
+old names). Before D19, levels 1 and 2 compared canonical CXSMILES and standard InChI. Level 6
+and the `tanimoto` column came on 2026-12-15 (migration 0023).
 
 ### D3. Target links: Accepted
 
@@ -166,7 +181,7 @@ below were decided by the owner on 2026-12-03 unless noted.
   (case 22). NULL for a copy without protein site residues.
 - **Two tables:** `derived.entry_links` (structure entry, ligand copy, activity entry) and the 1:1
   `derived.entry_link_details` with everything about the link, so queries need no joins.
-- **All molecule link types**, including `scaffold` with the cutoff of D2.
+- **All molecule link types**, including `scaffold` with the cutoff of D2 and `similar`.
 - **Several sequences only where they belong together:** for PROTEIN COMPLEX, PROTEIN COMPLEX
   GROUP, PROTEIN-PROTEIN INTERACTION, CHIMERIC PROTEIN and PROTEIN NUCLEIC-ACID COMPLEX, each
   touched chain is compared with its best sequence of the target, and the distinct pairs are
@@ -181,14 +196,24 @@ below were decided by the owner on 2026-12-03 unless noted.
   one of its subunits (1O5M, case 2); coverage tells them apart.
 - **Best link per ligand copy** (`linking/selection.py`). All links are kept; the best is marked:
   1. **Molecule:** only links at the copy's most specific molecule link type take part.
-  2. **Target:** ranked by higher `site_coverage`; no binding-site mutation; more matched
-     activity sequences; higher merged bit score; higher merged identity; then the more
-     specific target type (SINGLE PROTEIN, PROTEIN COMPLEX, CHIMERIC PROTEIN, PROTEIN-PROTEIN
-     INTERACTION, PROTEIN NUCLEIC-ACID COMPLEX, PROTEIN COMPLEX GROUP, PROTEIN FAMILY,
-     SELECTIVITY GROUP, others). `target_rank` holds the rank.
-  3. Targets still equal share rank 1 (`n_best_targets` > 1). `is_best_link` marks every link of
-     a best target at the best molecule level.
-  4. **Per activity source:** steps 1–3 run separately for ChEMBL, BindingDB and PDBbind.
+  2. **Within that level** (ranking "B", owner, 2026-12-15): first the Tanimoto band (the
+     coefficient in steps of 0.1, higher first); then the target: higher `site_coverage`; no
+     binding-site mutation; more matched activity sequences; higher merged bit score; higher
+     merged identity; the more specific target type (SINGLE PROTEIN, PROTEIN COMPLEX, CHIMERIC
+     PROTEIN, PROTEIN-PROTEIN INTERACTION, PROTEIN NUCLEIC-ACID COMPLEX, PROTEIN COMPLEX GROUP,
+     PROTEIN FAMILY, SELECTIVITY GROUP, others); then the exact coefficient. At levels 1–4
+     every coefficient is 1, so there only the target counts. Bands rather than the exact value,
+     because a few hundredths say little about a binding mode while the target match does; a
+     clearly more similar molecule still wins.
+  3. Links still equal share rank 1 (`n_best_targets` counts the targets of rank 1).
+     `is_best_link` marks the links of rank 1 at the best molecule level; `target_rank` holds
+     the rank there.
+  4. **Every level is ranked:** `level_rank` holds the rank of step 2 within each link's own
+     level, for every link. A filter on the link type or on the coefficient therefore finds the
+     best remaining link again: the most specific remaining level, and in it rank 1. A filter
+     at a band edge removes whole bands from the end of the order, so rank 1 survives whenever
+     any link of its level does (the explorer's "best links only" does this).
+  5. **Per activity source:** steps 1–4 run separately for ChEMBL, BindingDB and PDBbind.
      Ranked together, PDBbind won by construction (its molecule is the CCD component, its target
      the entry's own construct), so it took the best link from copies with a perfect ChEMBL
      match. Leaving a source out therefore changes no other source's best links.
@@ -196,6 +221,9 @@ below were decided by the owner on 2026-12-03 unless noted.
   `link entries --selection-only` re-ranks existing links after a change of these rules. RCSB's
   "ligand of interest" flag and covalent binding are copied for filtering but take no part in
   the ranking: the flag is incomplete, and a cofactor can be the subject of a study.
+
+*History:* until 2026-12-15 step 2 ranked the targets only, `target_rank` was a target's rank
+and links at other levels had no rank (`level_rank` came with migration 0023).
 
 ### D5. Unwanted ligands: Accepted [Q4]
 

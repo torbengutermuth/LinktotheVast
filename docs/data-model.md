@@ -209,18 +209,21 @@ build.
 
 - **`molecule_link_types`** (implemented): `molecule_link_type_id` (also the
   rank, most specific first), `name`, `description`: `identical`, `processed_identical`,
-  `stereo_subset`, `stereo_different`, `scaffold` (D2; `parent` and
-  `set_subset` until migration 0016).
+  `stereo_subset`, `stereo_different`, `scaffold`, `similar` (D2; `parent` and
+  `set_subset` until migration 0016; `similar` since 0023).
 - **`molecule_links`** (implemented, `linktothevast link molecules`):
   one row per (`structure_molecule_id`, `activity_molecule_id`) with its most
   specific `molecule_link_type_id`, the matching parts
   (`structure_molecule_part_id`, `activity_molecule_part_id`; NULL for
   `identical`), `subset_direction` for `stereo_subset`, `same_inchi`, and
   `tautomeric_stereo_only` for `stereo_different` (stereo differs only at
-  tautomeric atoms; migration 0016).
+  tautomeric atoms; migration 0016), and `tanimoto` (numeric(4,3), migration 0023):
+  the compared parts' Tanimoto coefficient (Morgan radius 2, 2048 bits,
+  stereo-free), 1 at levels 1–4, any value for `scaffold` (NULL where a part
+  cannot be fingerprinted), at least the floor for `similar`.
   Scaffold links only for scaffolds with ≥ 7 heavy atoms or on the sugar
-  allow-list (D2); `derived.run_info` (component `molecule_links`) records
-  the cutoff. A build of either side empties it (`TRUNCATE ... CASCADE`),
+  allow-list (D2), similar links from Tanimoto 0.5; `derived.run_info`
+  (component `molecule_links`) records the cutoff, the floor and the fingerprint. A build of either side empties it (`TRUNCATE ... CASCADE`),
   because the keys change.
 - **`sequence_alignments`** (implemented, `linktothevast link sequences`;
   D15): one row per stored BLAST alignment (HSP) between a structure and an
@@ -257,7 +260,7 @@ build.
   of interest) and `is_covalent` flags (recorded for filtering; they do not
   affect linking or selection), `activity_source` and `chembl_activity_id`,
   `pdbbind_pdb_id`, or `bindingdb_reactant_set_id`, both molecule IDs, the molecule
-  link (`molecule_link_type_id`, `subset_direction`, `same_inchi`), both
+  link (`molecule_link_type_id`, `subset_direction`, `same_inchi`, `tanimoto`), both
   target IDs, the compared sequence pairs merged as one (`identity`,
   `shorter_coverage`, `bit_score`, the weakest `evalue`; D4), the strongest
   single pair (`structure_sequence_id`, `activity_sequence_id`,
@@ -270,11 +273,15 @@ build.
   `site_coverage`, `site_outside_match` (no protein site residue compared, i.e.
   `site_coverage` 0; NULL without protein site residues; 2026-12-11),
   `has_site_mutation`, `site_mutations` (e.g. `A:I315T`), `target_type`, and the best-link annotation (D4), per activity source:
-  `target_rank` (rank of the link's target among the copy's targets of the
-  same source at the copy's best molecule level in that source; NULL below
-  it), `is_best_link`, `n_best_targets`. The best links of all copies:
-  `WHERE is_best_link` (partial index); ChEMBL's alone:
-  `WHERE is_best_link AND activity_source = 'chembl'`.
+  `level_rank` (the link's rank among the copy's links of the same source and
+  molecule link type: Tanimoto band of 0.1, then target, then Tanimoto; ranking B,
+  migration 0023), `target_rank` (that rank at the copy's best molecule level in
+  that source; NULL below it), `is_best_link` (rank 1 there), `n_best_targets`.
+  The best links of all copies: `WHERE is_best_link` (partial index); ChEMBL's
+  alone: `WHERE is_best_link AND activity_source = 'chembl'`. The best link left
+  after a filter on the type or on `tanimoto` (at a step of 0.1): rank 1 at the
+  most specific remaining level, `(structure_ligand_instance_id, activity_source,
+  molecule_link_type_id)` indexed for it.
 - **`run_info`** (implemented, `component`, `key`, `value`): what produced the
   current rows of a component -- tool versions (BLAST+), parameters,
   thresholds, row counts -- exactly as `core.build_info` does per side. It

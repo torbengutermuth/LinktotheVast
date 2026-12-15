@@ -348,3 +348,40 @@ Workstation, one Streamlit process, the sample's public copy: 4 visitors cold 12
 22 s for a PDB entry; warm median 0.7 s. 20 very active visitors: median 1.5 s per step, 95th
 percentile 13 s. Resident memory 520 → 773 MB, about 12 MB per session. Estimate for 1000 open
 sessions: 8–10 replicas on a server with about 16 cores, 64 GB and 240 GB NVMe.
+
+## 2026-12-15: similar molecules (D2 level 6) and ranking B (D4)
+
+Branch `experimental`, migration 0023. The 2026-12-10 activity build (still with ChEMBL source
+37: the rebuild without it was stopped) and the 2026-12-12 structure build; only `link molecules`
+and `link entries` ran again. Floor 0.5, Morgan radius 2, 2048 bits, stereo-free canonical
+tautomer.
+
+Sample (`linker_sample`, still with source 37): 4,447 × 212,864 fingerprinted parts, 22,805 part
+pairs ≥ 0.5 (search 54 s with 2 threads), 23,593 `similar` molecule links, 52,286 `similar`
+entry links next to 77,082 at levels 1–5; `link molecules` 2 min, `link entries` 2.3 min.
+
+| full | before | after |
+| --- | ---: | ---: |
+| molecule links (levels 1–5 unchanged) | 7,954,931 | 10,391,090 (2,436,159 `similar`) |
+| part pairs with Tanimoto ≥ 0.5 | | 2,069,063 (45,508 × 2,059,826 parts) |
+| ligand copies with a molecule link | 478,619 | 572,861 |
+| entry links | 3,502,330 | 10,837,585 (7,335,255 `similar`) |
+| best links (ligand copies) | 930,810 (99,913) | 577,417 (116,183) |
+| best links ChEMBL / BindingDB / PDBbind | 735,050 / 127,125 / 68,635 | 441,322 / 64,657 / 71,438 |
+| best links at levels 1–4 | unchanged | unchanged (e.g. 373,293 `identical`) |
+| `linker` database | 31 GB | 39 GB (`entry_link_details` 8.1 GB) |
+
+- `similar` entry links per Tanimoto band: 0.5: 4,411,192; 0.6: 2,055,430; 0.7: 699,297;
+  0.8: 143,086; 0.9: 21,398; 1.0: 4,852 (868,633 at ≥ 0.7). Scaffold links now carry their
+  coefficient too: 977,569 of 2,739,128 are below 0.5, 1,356 have none (a part RDKit cannot
+  fingerprint).
+- Best links fell although copies rose: ranking B breaks the ties among a scaffold copy's targets
+  by the coefficient (ChEMBL scaffold best links 16.9 per copy before, 2.4 now). 16,270 more
+  copies have a best link; for ChEMBL 15,375 copies have their best link at level 6.
+- Times (10 workers): fingerprints 70 s, scaffold links with coefficients 6 min, Tanimoto search
+  60 min (about 8.6 cores busy; the sample predicted 18 min), `link molecules` 70 min in all;
+  `link entries` 47 min (binding sites 21 min, entry links 10 min, best links with `level_rank`
+  for every link 15 min).
+- Explorer: "best links only" under a level or Tanimoto filter by one grouped pass over
+  (copy, source, level), 135 ms on the sample against 2.9 s for a correlated subquery.
+

@@ -187,10 +187,11 @@ LIGAND_ACTIVITIES = Table(
     grain="one row per ligand copy in a PDB entry and linked activity (entry link)",
     description=(
         "Every activity linked to a ligand copy of a PDB entry: the molecules are linked "
-        "(`molecule_link_type`, levels 1–5) and the measured protein matches a protein chain "
+        "(`molecule_link_type`, levels 1–6) and the measured protein matches a protein chain "
         "the copy touches (sequence identity ≥ 90 % over ≥ 70 % of the shorter sequence). "
-        "Scaffold links (level 5) are included; filter on `molecule_link_level <= 4` for "
-        "same-compound links, or on `is_high_quality`. A PDB entry with several copies of a "
+        "Scaffold (level 5) and similarity links (level 6, Tanimoto ≥ 0.5) are included; "
+        "filter on `molecule_link_level <= 4` for same-compound links, on `is_high_quality`, "
+        "or on `tanimoto` for a stricter similarity. A PDB entry with several copies of a "
         "ligand has one row per copy."
     ),
     columns=(
@@ -370,7 +371,8 @@ LIGAND_ACTIVITIES = Table(
             "molecule_link_level",
             "int64",
             "d.molecule_link_type_id",
-            "1 identical, 2 processed_identical, 3 stereo_subset, 4 stereo_different, 5 scaffold.",
+            "1 identical, 2 processed_identical, 3 stereo_subset, 4 stereo_different, 5 scaffold, "
+            "6 similar.",
         ),
         _c("molecule_link_type", "string", "lt.name", "Name of the molecule link level."),
         _c(
@@ -380,6 +382,13 @@ LIGAND_ACTIVITIES = Table(
             "For stereo_subset: which side is the less defined one.",
         ),
         _c("same_inchi", "bool", "d.same_inchi", "Both molecules have the same standard InChI."),
+        _c(
+            "tanimoto",
+            "float64",
+            "d.tanimoto",
+            "Tanimoto coefficient of the compared parts (Morgan radius 2, 2048 bits, "
+            "stereo-free): 1 at levels 1–4, at least 0.5 at level 6.",
+        ),
         _c(
             "identity",
             "float64",
@@ -497,13 +506,21 @@ LIGAND_ACTIVITIES = Table(
             "target_rank",
             "int64",
             "d.target_rank",
-            "Rank of the activity target for this ligand copy and source (1 = best).",
+            "Rank of the link for this ligand copy and source at its best molecule link level "
+            "(1 = best; Tanimoto band of 0.1, then target, then Tanimoto); empty at other levels.",
+        ),
+        _c(
+            "level_rank",
+            "int64",
+            "d.level_rank",
+            "The same rank within this link's own molecule link level, for finding the best "
+            "link after filtering on the level or on `tanimoto`.",
         ),
         _c(
             "is_best_link",
             "bool",
             "d.is_best_link",
-            "The best target for this ligand copy and activity source.",
+            "The best link for this ligand copy and activity source.",
         ),
         _c(
             "n_best_targets",
@@ -885,7 +902,8 @@ def render_readme(
         "LinktotheVast links activity records (ChEMBL, BindingDB"
         + (", PDBbind" if with_pdbbind else "")
         + ") to protein–ligand structures in the PDB: a pair is linked when the molecules "
-        "are linked (RDKit registration hash; identical to scaffold) and the measured "
+        "are linked (RDKit registration hash, identical to scaffold, or Tanimoto ≥ 0.5) and "
+        "the measured "
         "protein matches a protein chain the ligand touches (BLAST, ≥ 90 % identity over "
         "≥ 70 % of the shorter sequence), with the binding site compared residue by residue.",
         "",

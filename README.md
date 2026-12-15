@@ -71,6 +71,10 @@ these types:
 | `stereo_subset` | Same constitution; one's possible stereoisomers are among the other's (`subset_direction` says which) | Undefined stereocentre or racemate ↔ R enantiomer |
 | `stereo_different` | Same constitution; defined stereochemistry differs (`tautomeric_stereo_only` if only at tautomeric atoms) | R enantiomer ↔ S enantiomer |
 | `scaffold` | Same Bemis–Murcko scaffold | Two analogs that differ only in side chains |
+| `similar` | Morgan fingerprints with a Tanimoto coefficient ≥ 0.5, different scaffolds | Imatinib ↔ nilotinib (0.52) |
+
+Every link records its Tanimoto coefficient (1 for the first four types), so users can
+ask for a stricter similarity: the explorer has a slider, SQL and the exports any value.
 
 ### Target links
 
@@ -100,7 +104,10 @@ copy touches. Each link records the molecule link type, the identity and
 coverage of the matched sequences, and a comparison of the binding site
 (residues within ~5 Å of the ligand that are substituted or missing in the
 activity's sequence), so links can be filtered by the strength of their
-evidence. For each ligand copy and activity source the best link is marked.
+evidence. For each ligand copy and activity source the best link is marked: the most
+specific molecule link type, then within it the Tanimoto band (steps of 0.1), the
+best-fitting target and the exact coefficient. Every link also has its rank within its own
+type, so the best link left after a filter is found again.
 
 Example: a structure entry for PDB `2RH1` with its ligand carazolol links to a
 ChEMBL Ki measurement for carazolol on the human β2 adrenergic receptor. The
@@ -300,8 +307,9 @@ labels the build. `ids.public_target_accessions` lists the UniProt accessions of
 `link molecules` links structure molecules to activity molecules with the
 types `identical`, `processed_identical`, `stereo_subset`, `stereo_different`, and `scaffold`
 (decision D2), all as string comparisons of precomputed SMILES (canonical
-tautomer, stereo-free, enumerated stereoisomers, scaffold; D13). Run it again
-after every build. Scaffold links are only made for Bemis–Murcko scaffolds with
+tautomer, stereo-free, enumerated stereoisomers, scaffold; D13), and `similar` from a
+Tanimoto search over Morgan fingerprints (≥ 0.5, `--min-tanimoto`; about 70 minutes on the
+full data with 10 threads). Run it again after every build. Scaffold links are only made for Bemis–Murcko scaffolds with
 at least 7 heavy atoms (`--min-scaffold-atoms`), plus the sugar rings in
 [`resources/scaffold_allow_list.toml`](src/linktothevast/resources/scaffold_allow_list.toml);
 single small rings such as benzene would otherwise give over 90 % of all links. The search for the canonical tautomer is limited to 100
@@ -329,7 +337,8 @@ the copy is looked up in the alignment, and substitutions and gaps are listed
 as binding-site mutations (`A:I315T`). `derived.entry_links` holds the
 links, `derived.entry_link_details` everything about them in one row,
 including the best link of every ligand copy (`is_best_link`: the most
-specific molecule link, then the best-fitting target; D4).
+specific molecule link, then the Tanimoto band, the best-fitting target and the
+coefficient; `level_rank` ranks every link within its type; D4).
 
 #### Exporting the data for sharing
 
@@ -339,7 +348,7 @@ with a `README.md` (contents, licence, source versions, data dictionary) and a
 
 | table | one row per |
 | --- | --- |
-| `ligand_activities` | ligand copy in a PDB entry and linked activity: structure, activity value, assay, document, target, and the link (molecule link level 1–5, identity, binding-site comparison, best link, high-quality flag) |
+| `ligand_activities` | ligand copy in a PDB entry and linked activity: structure, activity value, assay, document, target, and the link (molecule link level 1–6, Tanimoto, identity, binding-site comparison, best link, high-quality flag) |
 | `pdb_chain_targets` | PDB protein chain and ChEMBL or BindingDB target it matches (D3), with the entry links between them |
 | `molecules`, `molecule_sources` | `VASTMOL`: structure, and the CCD codes, ChEMBL IDs and BindingDB monomers behind it |
 | `target_sequences` | `VASTTAR` and sequence, with UniProt accessions |

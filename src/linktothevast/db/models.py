@@ -889,6 +889,11 @@ class MoleculeLink(Base):
     #: For ``stereo_different``: the parts' stereo differs only at tautomeric atoms and
     #: bonds (same RDKit tautomer hash v2, e.g. bupropion's (R)/(S)); NULL otherwise.
     tautomeric_stereo_only: Mapped[bool | None] = mapped_column(Boolean)
+    #: Tanimoto coefficient of the compared parts' Morgan fingerprints (radius 2, 2048
+    #: bits, stereo-free canonical tautomer; ``molecules/similarity.py``): 1.000 at
+    #: levels 1-4, the compared parts' value for ``scaffold``, and for ``similar`` the
+    #: highest of any linkable part pair (at least the floor in ``derived.run_info``).
+    tanimoto: Mapped[float | None] = mapped_column(Numeric(4, 3))
 
 
 # --- Derived: sequence alignments and target links (decision D3) ---------------
@@ -1093,6 +1098,13 @@ class EntryLinkDetail(Base):
         ),
         Index("ix_derived_entry_link_details_activity_entry_id", "activity_entry_id"),
         Index("ix_derived_entry_link_details_structure_entry_id", "structure_entry_id"),
+        # The best link remaining after a filter on the level or on tanimoto (explorer).
+        Index(
+            "ix_derived_entry_link_details_copy_level",
+            "structure_ligand_instance_id",
+            "activity_source",
+            "molecule_link_type_id",
+        ),
         Index(
             "ix_derived_entry_link_details_best",
             "structure_ligand_instance_id",
@@ -1133,6 +1145,8 @@ class EntryLinkDetail(Base):
     )
     subset_direction: Mapped[str | None] = mapped_column(Text)
     same_inchi: Mapped[bool | None] = mapped_column(Boolean)
+    #: The molecule link's Tanimoto coefficient (``molecule_links.tanimoto``).
+    tanimoto: Mapped[float | None] = mapped_column(Numeric(4, 3))
     # Targets (D3). The compared sequence pairs (one per touched chain with a linked
     # sequence, distinct pairs counted once) merged as one (sequences/merge.py).
     structure_target_id: Mapped[int] = mapped_column(BigInteger)
@@ -1190,3 +1204,9 @@ class EntryLinkDetail(Base):
     is_best_link: Mapped[bool] = mapped_column(Boolean, server_default="false")
     #: How many targets share rank 1 for this copy (NULL where target_rank is NULL).
     n_best_targets: Mapped[int | None] = mapped_column(SmallInteger)
+    #: Rank within the copy, activity source and molecule link type, at every level
+    #: (``linking/selection.py``: Tanimoto band, then the target order, then Tanimoto).
+    #: Equals ``target_rank`` at the copy's best level. A filter on ``tanimoto`` at a
+    #: band edge removes whole bands from the end, so rank 1 at the most specific
+    #: remaining level is the best link under the filter.
+    level_rank: Mapped[int | None] = mapped_column(Integer)

@@ -7,11 +7,12 @@ Guidance for Claude Code when working in this repository.
 LinktotheVast (package and CLI `linktothevast`) links **activity entries** (ChEMBL, BindingDB, PDBbind) to
 **structure entries** (PDB, PDBbind). A pair is linked only when their
 molecules are linked (RDKit-based registry: `identical` / `processed_identical` /
-`stereo_subset` / `stereo_different` / `scaffold`; `parent` and `set_subset` before 2026-12-09) **and** their targets are linked
+`stereo_subset` / `stereo_different` / `scaffold`, then `similar` by Tanimoto ≥ 0.5 since
+2026-12-15; `parent` and `set_subset` before 2026-12-09) **and** their targets are linked
 (BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10, over the
 pair's chained HSPs since 2026-12-11).
 
-**Status:** the whole pipeline runs on the full data (`linker`, Alembic head 0022, data
+**Status:** the whole pipeline runs on the full data (`linker`, Alembic head 0023, data
 release `2026.12`): PDB, ChEMBL 37, BindingDB 202612 and PDBbind v2020.R1 are loaded, both
 `core` sides are built with RDKit registration (D19), and molecule, target and entry links,
 public IDs (D20), UniProt accessions (D21), the file exports (D22) and the structure side for
@@ -46,7 +47,8 @@ uv run linktothevast build structure [--workers N]   # core.structure_* from pdb
 uv run linktothevast build activity [--version N] [--no-pdbbind] [--no-bindingdb]   # + PDBbind, BindingDB
 uv run linktothevast build structure|activity --sample 10   # 1/10 sample (D14), linker_sample DB
 uv run linktothevast build structure|activity --max-tautomers 1000   # tautomer search limit (D13, default 100)
-uv run linktothevast link molecules [--min-scaffold-atoms 7]   # derived.molecule_links (D2, D13)
+uv run linktothevast link molecules [--min-scaffold-atoms 7] [--min-tanimoto 0.5] [--workers N]
+                                         # derived.molecule_links (D2, D13), level 6 by Tanimoto
 uv run linktothevast link sequences [--threads N] [--reload-only]   # BLAST (D3, D15)
 uv run linktothevast link targets [--min-identity 90] [--min-coverage 70]  # derived.target_links
 uv run linktothevast link entries [--selection-only]  # derived.entry_links + entry_link_details (D4)
@@ -159,9 +161,13 @@ ingestion/sources/bindingdb/ D18: download.py (release from the download page, M
                           entry per measurement; documents per BindingDB Entry DOI)
 linking/molecule_links.py link_molecules: one SQL statement per D2 type, most specific first,
                           ON CONFLICT DO NOTHING into derived.molecule_links; then
-                          tautomeric_stereo_only for stereo_different (tautomer hash, Python)
+                          tautomeric_stereo_only for stereo_different (tautomer hash, Python);
+                          scaffold and similar links with their Tanimoto (similarity.py)
 molecules/scaffolds.py    ScaffoldRule: scaffold links only for >= 7 heavy atoms or the
                           allow-list resources/scaffold_allow_list.toml (sugar rings)
+molecules/similarity.py   level 6 (2026-12-15, pure): Morgan r2/2048 fingerprints of the
+                          stereo-free parts packed in uint64, popcount Tanimoto search with
+                          bit-count bounds in threads; tanimoto on every molecule link
 linking/sides.py          require_matching_builds: both sides from comparable builds (D13, D14)
 linking/target_links.py   link_targets: D3 rule over derived.sequence_matches -> target_links
 linking/entry_links.py    link_entries: per ligand copy, molecule link AND linked sequence pair on a
@@ -176,6 +182,7 @@ sequences/merge.py        merge_matches: distinct compared pairs -> merged ident
 sequences/target_match.py match_target: per (copy, target) which pairs count (several only for
                           complex-like target types), compared and merged
 linking/selection.py      best-link rules: target-type order, several-sequence types, ranking SQL
+                          (ranking B: Tanimoto band 0.1, target, Tanimoto; level_rank per level)
 sequences/fasta.py        FASTA export, sequences named by MD5, 30-residue rule (D3)
 sequences/blast.py        blastp/makeblastdb command lines, -outfmt 6 columns, run fingerprint
 sequences/rules.py        storage thresholds and the identity rule of D3

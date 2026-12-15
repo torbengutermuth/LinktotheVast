@@ -2,7 +2,9 @@
 
 ``derived.molecule_links`` keeps one row per (structure molecule, activity molecule) with
 its most specific link type (D2) and the parts that matched (NULL for ``identical``,
-which compares whole molecules). For ``stereo_subset`` (``set_subset`` before migration
+which compares whole molecules). ``tanimoto`` (migration 0023) is the compared parts'
+coefficient: 1 at levels 1-4, any value for ``scaffold``, at least the stored floor for
+``similar``. For ``stereo_subset`` (``set_subset`` before migration
 0016) ``subset_direction`` says whose stereoisomers are contained in the other's; for
 ``stereo_different`` ``tautomeric_stereo_only`` says whether the stereo differs only at
 tautomeric atoms (migration 0016; absent in older databases, then not offered).
@@ -30,6 +32,7 @@ from common import (
     show_molecule,
     show_table,
     sidebar,
+    tanimoto_slider,
 )
 from differences import Differences, differences
 from suggest import search_box
@@ -52,7 +55,7 @@ has_flag = has_column(db, "derived", "molecule_links", "tautomeric_stereo_only")
 has_hash = has_column(db, "core", "structure_molecules", "registration_hash")
 has_drawn = has_column(db, "core", "structure_molecules", "registered_drawn_form")
 
-c = st.columns([3, 2, 2])
+c = st.columns([3, 2, 2, 2])
 types = c[0].multiselect(
     "Molecule link types",
     type_names,
@@ -71,6 +74,8 @@ direction = c[2].selectbox(
     help="Only stereo subset links have one: whose enumerated stereoisomers are contained "
     "in the other's.",
 )
+min_tanimoto = tanimoto_slider(c[3], "ml_tanimoto", db)
+has_tanimoto = has_column(db, "derived", "molecule_links", "tanimoto")
 c = st.columns([2, 2, 1, 1, 1, 1])
 with c[0]:
     ligand, _ = search_box(
@@ -106,6 +111,9 @@ limit = c[5].number_input("Rows", 10, 2000, 100, step=50, key="ml_limit")
 
 where = ["lt.name = ANY(:types)", "am.source = ANY(:sources)"]
 params: dict = {"types": types, "sources": sources}
+if min_tanimoto is not None:
+    where.append("l.tanimoto >= :min_tanimoto")
+    params["min_tanimoto"] = min_tanimoto
 if direction != "any":
     where.append("l.subset_direction = :direction")
     params["direction"] = direction
@@ -140,8 +148,13 @@ JOIN core.activity_molecules am ON am.activity_molecule_id = l.activity_molecule
 """
 total = query(db, f"SELECT count(*) AS n {FROM} WHERE {where_sql}", params).n.iat[0]
 flag_col = "l.tautomeric_stereo_only AS tautomeric_only," if has_flag else ""
+tanimoto_col = "l.tanimoto," if has_tanimoto else ""
 order_sql = (
-    "random()" if order == "random" else "l.molecule_link_type_id, l.structure_molecule_id, 2"
+    "random()"
+    if order == "random"
+    else "l.molecule_link_type_id, "
+    + ("l.tanimoto DESC NULLS LAST, " if has_tanimoto else "")
+    + "l.structure_molecule_id, 2"
 )
 # A random order is a fresh sample each time, so it bypasses the cache.
 rows = (run if order == "random" else query)(
@@ -154,7 +167,8 @@ rows = (run if order == "random" else query)(
                                                 'PDBbind ' || trim(a.comp_id)), ', ')
               FROM core.activity_molecule_sources a
              WHERE a.activity_molecule_id = l.activity_molecule_id) AS activity_molecule,
-           am.source, lt.name AS link_type, l.subset_direction, l.same_inchi, {flag_col}
+           am.source, lt.name AS link_type, {tanimoto_col} l.subset_direction, l.same_inchi,
+           {flag_col}
            sm.smiles AS structure_molecule_smiles,
            am.smiles AS activity_molecule_smiles,
            -- the compared parts, empty where a part is the whole molecule as registered
@@ -187,6 +201,10 @@ st.caption(
 with st.expander("Summary of the matching links"):
     flag_sum = (
         "count(*) FILTER (WHERE l.tautomeric_stereo_only) AS tautomeric_only," if has_flag else ""
+    ) + (
+        "min(l.tanimoto) AS min_tanimoto, round(avg(l.tanimoto), 3) AS mean_tanimoto,"
+        if has_tanimoto
+        else ""
     )
     summary = query(
         db,
@@ -270,7 +288,12 @@ pdb_ids = query(
 ).iloc[0]
 
 direction_raw = next((k for k, v in DIRECTIONS.items() if v == row.subset_direction), None)
-st.subheader(f"{row.ligand}  ⟷  {row.activity_molecule}  ({row.link_type})")
+similarity = (
+    f", Tanimoto {row.tanimoto:.3f}"
+    if has_tanimoto and not pd.isna(row.tanimoto) and row.tanimoto < 1
+    else ""
+)
+st.subheader(f"{row.ligand}  ⟷  {row.activity_molecule}  ({row.link_type}{similarity})")
 facts = [f"**Source:** {row.source}", f"**same InChI:** {'yes' if row.same_inchi else 'no'}"]
 if direction_raw:
     facts.append(f"**subset direction:** {row.subset_direction}")
@@ -434,7 +457,7 @@ with st.expander("Copy the strings"):
         st.code(f"structure: {s}\nactivity:  {a}", language=None, wrap_lines=True)
 
 # Stereoisomer sets: which ones each side allows, and which they share.
-if sp is not None and ap is not None and row.link_type != "scaffold":
+if sp is not None and ap is not None and row.link_type not in ("scaffold", "similar"):
     isomers = query(
         db,
         """

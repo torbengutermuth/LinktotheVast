@@ -21,6 +21,7 @@ from common import (
     show_molecule,
     show_table,
     sidebar,
+    tanimoto_slider,
 )
 from suggest import search_box
 
@@ -554,12 +555,19 @@ with tab_l:
         st.stop()
     st.caption("Links of the hit molecules themselves (not of the related ones).")
     st.dataframe(summary, hide_index=True)
-    types = st.multiselect("Link types", summary.link_type.tolist(), default=summary.link_type[:4])
-    limit = st.number_input("Rows", 10, 2000, 200, step=50)
+    has_tanimoto = has_column(db, "derived", "molecule_links", "tanimoto")
+    c = st.columns([3, 2, 1])
+    types = c[0].multiselect(
+        "Link types", summary.link_type.tolist(), default=summary.link_type[:4]
+    )
+    min_tanimoto = tanimoto_slider(c[1], "mol_tanimoto", db)
+    limit = c[2].number_input("Rows", 10, 2000, 200, step=50)
+    tanimoto_where = "" if min_tanimoto is None else "AND l.tanimoto >= :min_tanimoto"
     links = query(
         db,
         f"""
-        SELECT lt.name AS link_type, l.subset_direction, l.same_inchi,
+        SELECT lt.name AS link_type, {"l.tanimoto," if has_tanimoto else ""}
+          l.subset_direction, l.same_inchi,
           l.structure_molecule_id,
           (SELECT string_agg(trim(s.comp_id), ', ') FROM core.structure_molecule_sources s
            WHERE s.structure_molecule_id = l.structure_molecule_id) AS ccd_codes,
@@ -577,10 +585,11 @@ with tab_l:
         JOIN core.structure_molecules sm USING (structure_molecule_id)
         LEFT JOIN core.structure_molecule_parts sp USING (structure_molecule_part_id)
         LEFT JOIN core.activity_molecule_parts ap USING (activity_molecule_part_id)
-        WHERE ({where}) AND lt.name = ANY(:types)
-        ORDER BY l.molecule_link_type_id, l.structure_molecule_id, l.activity_molecule_id
+        WHERE ({where}) AND lt.name = ANY(:types) {tanimoto_where}
+        ORDER BY l.molecule_link_type_id, {"l.tanimoto DESC NULLS LAST," if has_tanimoto else ""}
+                 l.structure_molecule_id, l.activity_molecule_id
         LIMIT :limit
         """,
-        {**params, "types": types, "limit": int(limit)},
+        {**params, "types": types, "limit": int(limit), "min_tanimoto": min_tanimoto},
     )
     show_table(links, key="links_table")

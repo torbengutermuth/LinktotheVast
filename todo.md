@@ -15,13 +15,20 @@ old versions of this list.
 
 ## Data and linking
 
-1. **Rebuild without ChEMBL source 37** (D18, decided 2026-12-15, code on branch
-   `experimental`): `build activity` on the sample, then on `linker`, and the link steps
-   (`link sequences` searches again if the activity sequence set changes). Then a new run
-   section in `docs/reports/runs.md`, the paper's numbers (`paper/make_numbers.py`; `bdbDuplicates`
-   and the source counts describe the overlap that is now removed), new exports and dumps, and
-   the server update.
-2. **PDBbind's index notes.** The bracketed notes of the PDBbind index are kept
+1. **After the rebuild without ChEMBL source 37 and with Tanimoto links** (D18, D2 level 6,
+   D4 ranking B; branch `experimental`, `linker` rebuilt 2026-12-15): rebuild `linker_sample`
+   the same way; the paper's numbers (`paper/make_numbers.py`; `bdbDuplicates` and the source
+   counts describe the overlap that is now removed, and the link counts gain level 6); new
+   exports and dumps; the server update, with `linker_access.sql` run again (migration 0023
+   adds columns to viewed tables: drop the `pub_*` schemas first).
+2. **Similarity links to look at** (2026-12-15): whether 0.5 is the right stored floor (the
+   owner suggested a slider from about 0.5 to 0.9; 0.5 was chosen as the lowest step), and
+   whether `similar` links should count in the paper's linked-complex numbers or stay apart
+   like `scaffold`. On the full data they triple the entry links (10.8 million, 7.3 million `similar`,
+   `linker` 39 GB): watch the public explorer's query times, and consider a higher stored floor
+   (0.6 halves them). The Tanimoto search takes 60 min and logs no progress; a progress line per
+   block and a tighter bound would help.
+3. **PDBbind's index notes.** The bracketed notes of the PDBbind index are kept
    (`pdbbind_staging.affinities.note`, the activity's `activity_comment`) but unused:
 
    | note | lines | what it could change |
@@ -37,7 +44,7 @@ old versions of this list.
    First step: classify the notes into flags in `ingestion/sources/pdbbind/index.py` (pure,
    testable); then decide per flag between linking, the high-quality subset, or an annotation
    only. Example: 6H7O's racemic cyanopindolol (case 21).
-3. **Obsolete PDBbind ligand codes.** 264 of PDBbind's 16,470 complexes are not linked at levels
+4. **Obsolete PDBbind ligand codes.** 264 of PDBbind's 16,470 complexes are not linked at levels
    1–4 (259 are the Venn's "PDBbind only" region, paper Figure 2):
 
    | reason | complexes |
@@ -56,19 +63,19 @@ old versions of this list.
      ligands, look for a ligand of the entry with the same InChIKey as the code's CCD definition
      (recovers the 19 and some of the 37). Check on the sample first.
    - Oligosaccharides (branched entities) as ligands would be a separate design decision.
-4. **PDBbind has no document and isn't deduplicated against ChEMBL.** The PDB entry's primary
+5. **PDBbind has no document and isn't deduplicated against ChEMBL.** The PDB entry's primary
    citation gives PDBbind's paper for 16,111 of 16,263 activities; 2,243 complexes have exactly
    the same measurement in ChEMBL from the same paper
    (`docs/reports/pdbbind-chembl-value-agreement-2026-12-07.md`). Options: fill
    `core.activity_documents` for PDBbind rows, or mark the duplicates. Changes D17. Any
    deduplication must compare `standard_value`, not `pchembl_value` (ChEMBL's stored pChEMBL
    is 0.01 off for 2.7 % of activities).
-5. **Best-link noise to look at** (curation rules rather than code fixes):
+6. **Best-link noise to look at** (curation rules rather than code fixes):
    - N-glycans (NAG) dominate the scaffold-only best links through the sugar allow-list
      (case 9): exclude glycan copies from best links, or drop the allow-list there.
    - Reference-sequence artefacts (HIV-1 RT K103R, case 6) and cofactors (H4B, nucleotides,
      case 7) in best links.
-6. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has none); a
+7. **Later options:** scaffold IDs if users want to cite scaffold groups (D20 has none); a
    faster tautomer tie-break (enumerate again only when a stereo element lies on a tautomeric
    path) if the 30 % of registration time matter.
 

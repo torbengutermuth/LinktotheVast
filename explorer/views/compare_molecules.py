@@ -15,6 +15,7 @@ from rdkit.Geometry import Point2D
 
 from common import (
     detect_molecule,
+    has_column,
     molecule_index,
     parse_molecule,
     query,
@@ -328,10 +329,11 @@ if ida is not None and idb is not None and ida == idb and a.side == b.side:
     st.info("A and B are the same core molecule.")
 elif sides == {"structure", "activity"}:
     s_id, a_id = (ida, idb) if a.side == "structure" else (idb, ida)
+    tanimoto_col = "l.tanimoto," if has_column(db, "derived", "molecule_links", "tanimoto") else ""
     links = query(
         db,
-        """
-        SELECT lt.name AS link_type, l.subset_direction, l.same_inchi,
+        f"""
+        SELECT lt.name AS link_type, {tanimoto_col} l.subset_direction, l.same_inchi,
                coalesce(sp.smiles, sm.smiles) AS structure_smiles,
                coalesce(ap.smiles, am.smiles) AS activity_smiles,
                CASE WHEN lt.name = 'scaffold' THEN ap.scaffold_smiles END AS scaffold_smiles
