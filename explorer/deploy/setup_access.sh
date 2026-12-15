@@ -21,7 +21,8 @@ for db in ${EXPLORER_DATABASES//,/ }; do
     echo "$db: sql/linker_access.sql"
     psql -d "$db" -f - < sql/linker_access.sql
 done
-for pair in ${EXPLORER_PUBLIC_DATABASES//,/ }; do
+public_copies=${EXPLORER_PUBLIC_DATABASES:-}  # optional
+for pair in ${public_copies//,/ }; do
     db=${pair#*=}
     echo "$db: sql/public_db_access.sql (anonymous visitors of ${pair%%=*})"
     psql -d "$db" -f - < sql/public_db_access.sql
