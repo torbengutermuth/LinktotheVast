@@ -29,7 +29,7 @@ services:
       - -c
       - random_page_cost=1.1
       - -c
-      - max_connections=200
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-200}
     volumes:
       - postgres_data:/var/lib/postgresql
       # Dumps from export_databases.sh, for restore_databases.sh (pg_restore -j needs a file).
@@ -40,12 +40,16 @@ services:
       timeout: 5s
       retries: 10
 
+  # EXPLORER_REPLICAS processes behind Caddy, which keeps each visitor on one of them
+  # (Caddyfile: a Streamlit session lives in one process). One process uses about one core.
   explorer:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     image: linktothevast-explorer:latest
     restart: unless-stopped
+    deploy:
+      replicas: ${EXPLORER_REPLICAS:-1}
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,6 +58,14 @@ services:
       EXPLORER_PUBLIC_DATABASE_URL: postgresql+psycopg://explorer_public:${EXPLORER_PUBLIC_PASSWORD:?}@postgres:5432/linker
       EXPLORER_LICENSED_DATABASE_URL: postgresql+psycopg://explorer_licensed:${EXPLORER_LICENSED_PASSWORD:?}@postgres:5432/linker
       EXPLORER_DATABASES: ${EXPLORER_DATABASES:-linker}
+      # Anonymous visitors read a PDBbind-free copy (export_shareable.sh), e.g.
+      # linker=linker_public; empty: the filtering views in linker (linker_access.sql).
+      EXPLORER_PUBLIC_DATABASES: ${EXPLORER_PUBLIC_DATABASES:-}
+      EXPLORER_PUBLIC_STATEMENT_TIMEOUT_MS: ${EXPLORER_PUBLIC_STATEMENT_TIMEOUT_MS:-}
+      # Connections per process and tier; replicas x (size + overflow) must fit
+      # EXPLORER_ROLE_CONNECTION_LIMIT and POSTGRES_MAX_CONNECTIONS.
+      EXPLORER_POOL_SIZE: ${EXPLORER_POOL_SIZE:-5}
+      EXPLORER_POOL_OVERFLOW: ${EXPLORER_POOL_OVERFLOW:-10}
       EXPLORER_USERS_FILE: /state/users.json
       # The 3D viewer loads PDBe's files through Caddy (Caddyfile, /pdbe/): no visitor data to EBI.
       EXPLORER_PDBE_URL: /pdbe/

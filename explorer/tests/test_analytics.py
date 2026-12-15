@@ -66,3 +66,24 @@ def test_do_not_track_and_global_privacy_control_are_respected():
     assert analytics.asks_not_to_be_tracked({**HEADERS, "DNT": "1"})
     assert analytics.asks_not_to_be_tracked({**HEADERS, "sec-gpc": "1"})
     assert not analytics.asks_not_to_be_tracked({**HEADERS, "DNT": "0"})
+
+
+def test_queue_drops_requests_beyond_the_limit(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(analytics, "_pending", threading.BoundedSemaphore(2))
+    release = threading.Event()
+    sent = []
+
+    def slow_post(endpoint, params):
+        release.wait(5)
+        sent.append(params["n"])
+
+    assert analytics.submit("http://matomo", {"n": "1"}, post=slow_post)
+    assert analytics.submit("http://matomo", {"n": "2"}, post=slow_post)
+    assert not analytics.submit("http://matomo", {"n": "3"}, post=slow_post)  # dropped
+    release.set()
+    analytics._executor.shutdown(wait=True)
+    monkeypatch.setattr(analytics, "_executor", analytics.ThreadPoolExecutor(max_workers=2))
+    assert sorted(sent) == ["1", "2"]
+    assert analytics._pending.acquire(blocking=False)  # slots were given back

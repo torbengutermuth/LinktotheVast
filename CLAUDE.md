@@ -141,7 +141,7 @@ docs alongside code):
   `paper/make_numbers.py` writes `paper/numbers.tex` from their output
 - `docs/next-blast-matching.md`: what the BLAST step does, the run book for
   the first real run, the verification SQL, and the risks (written 2026-12-02)
-- `docs/decisions.md`: accepted/proposed decisions D1–D21 and open questions
+- `docs/decisions.md`: accepted/proposed decisions D1–D24 and open questions
   (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods;
   Q12: BindingDB patent rows that ChEMBL imported). Check
   here before making a design choice. Decisions marked *Accepted* belong to

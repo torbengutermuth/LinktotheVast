@@ -26,8 +26,24 @@
 			header_down -Set-Cookie
 		}
 	}
+	# The 3D viewer's files (pinned version, deploy/fetch_molstar.py): browsers keep them for a
+	# day instead of asking a Streamlit process on every PDB entry page.
+	@static path /app/static/*
+	header @static Cache-Control "public, max-age=86400"
 	handle {
-		reverse_proxy explorer:8501
+		# Every explorer replica (compose.yaml, EXPLORER_REPLICAS), found through Docker's DNS.
+		# A Streamlit session (its WebSocket, its media files) lives in one process, so a
+		# cookie keeps each browser on the replica it started with; health checks skip a
+		# replica that is down or restarting.
+		reverse_proxy {
+			dynamic a explorer 8501 {
+				refresh 10s
+			}
+			lb_policy cookie lb_explorer
+			lb_retries 2
+			health_uri /_stcore/health
+			health_interval 10s
+		}
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"

@@ -1392,6 +1392,35 @@ others had no chains, sequences or target in `core`, so BLAST never saw their se
   entries, 41,200 of them without a ligand; `ligand_activities` is unchanged (3,363,861
   public, 3,502,330 internal).
 
+### D24. The public explorer for many visitors: Proposed (2026-12-15)
+
+**Question:** what does the public explorer need to serve about 1000 visitors at once? It runs
+as one Streamlit process on a small server (4 vCPU, 8 GB), sized for a few users.
+
+**Proposal:** keep Streamlit and scale out on one larger server instead of rewriting the
+explorer as an API with a static frontend, which would cost months:
+- **Several explorer processes** (`EXPLORER_REPLICAS`) behind Caddy, sticky by cookie,
+  because a Streamlit session lives in one process.
+- **A PDBbind-free copy for anonymous visitors** (`linker_public`, restored from
+  `export_shareable.sh`, opened by `sql/public_db_access.sql`, chosen by
+  `EXPLORER_PUBLIC_DATABASES`). Anonymous queries then read plain tables, without the
+  filtering views of `linker_access.sql`. Logged-in users keep `linker`.
+- **Bounded resources:**
+  - per-process caches with `max_entries`;
+  - a 30 s statement timeout for anonymous visitors on the public copy (120 s on the views), except for the cached dashboard
+    statistics (`common.stats`);
+  - a bounded Matomo queue;
+  - connection pools sized per replica. There is no PgBouncer, since in transaction mode it
+    refuses the per-connection settings the explorer sends.
+- **A browser load test** (`explorer/deploy/loadtest/loadtest.py`, Playwright) to size the
+  server before relying on it.
+
+**First measurements** (workstation, one process, sample copy, `explorer/README.md`, "Many
+visitors"): 20 very active visitors give a median of 1.5 s per step and a 95th percentile of
+13 s. A session costs about 12 MB. The estimate for 1000 open sessions is 8–10 replicas on a
+server with about 16 cores, 64 GB and 240 GB NVMe. Open: a load test on a staging server, and a
+per-IP request limit (a Caddy build with `caddy-ratelimit`).
+
 ## Open questions
 
 ### Q10. Which of the 34 `review` codes should be excluded?

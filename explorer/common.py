@@ -42,7 +42,18 @@ RDLogger.DisableLog("rdApp.*")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATEMENT_TIMEOUT_MS = 300_000
+#: Anonymous visitors of a public explorer: a query that runs longer is cancelled, so one
+#: visitor can't hold a connection and a core for minutes. 30 s on a PDBbind-free copy
+#: (``EXPLORER_PUBLIC_DATABASES``, plain tables); 120 s on the filtering views of
+#: ``linker_access.sql``, which are slower. Statistics (:func:`stats`) are computed once per
+#: process and cached, so they get :data:`STATEMENT_TIMEOUT_MS`.
+PUBLIC_STATEMENT_TIMEOUT_MS = 30_000
+PUBLIC_VIEWS_STATEMENT_TIMEOUT_MS = 120_000
 CACHE_TTL = 6 * 3600
+#: Bounds of the in-memory caches (per process): without them every distinct lookup of every
+#: visitor stays in memory until the TTL runs out, which many visitors turn into an OOM kill.
+QUERY_CACHE_ENTRIES = 2_000
+DRAW_CACHE_ENTRIES = 10_000
 
 #: Viridis at eleven evenly spaced stops; every colour in the explorer comes from it.
 VIRIDIS = [
@@ -227,19 +238,50 @@ def _base_url(tier: str) -> URL:
 
 
 def _timeout_ms(tier: str) -> int:
-    default = 120_000 if tier == "public" else STATEMENT_TIMEOUT_MS
-    return int(_env().get("EXPLORER_STATEMENT_TIMEOUT_MS") or default)
+    if tier == "public":
+        copy = bool(parse_database_map(_env().get("EXPLORER_PUBLIC_DATABASES")))
+        default = PUBLIC_STATEMENT_TIMEOUT_MS if copy else PUBLIC_VIEWS_STATEMENT_TIMEOUT_MS
+        return int(_env().get("EXPLORER_PUBLIC_STATEMENT_TIMEOUT_MS") or default)
+    return int(_env().get("EXPLORER_STATEMENT_TIMEOUT_MS") or STATEMENT_TIMEOUT_MS)
+
+
+def parse_database_map(value: str | None) -> dict[str, str]:
+    """``linker=linker_public,linker_sample=linker_sample_public`` -> a dict (shown name ->
+    database anonymous visitors read)."""
+    pairs = (item.split("=", 1) for item in (value or "").split(",") if "=" in item)
+    return {shown.strip(): actual.strip() for shown, actual in pairs if shown.strip()}
+
+
+def physical_database(database: str, tier: str) -> str:
+    """The database a session of ``tier`` reads for the shown name ``database``.
+
+    ``EXPLORER_PUBLIC_DATABASES`` sends anonymous visitors to a PDBbind-free copy
+    (``deploy/export_shareable.sh``, ``deploy/sql/public_db_access.sql``): plain tables
+    instead of the filtering views of ``linker_access.sql``, so their queries are cheaper
+    and no PDBbind row is in the database they can reach. Logged-in users keep ``database``."""
+    if tier != "public":
+        return database
+    return parse_database_map(_env().get("EXPLORER_PUBLIC_DATABASES")).get(database, database)
+
+
+def _int_env(name: str, default: int) -> int:
+    return int(_env().get(name) or default)
 
 
 @st.cache_resource
 def engine(database: str, tier: str = "local") -> Engine:
-    """A read-only engine for one database, connected as the role of ``tier``."""
+    """A read-only engine for one database, connected as the role of ``tier``.
+
+    The pool is per process and tier (``EXPLORER_POOL_SIZE`` + ``EXPLORER_POOL_OVERFLOW``):
+    with several explorer replicas, their sum must stay below PostgreSQL's (or PgBouncer's)
+    connection limit."""
     options = f"-c default_transaction_read_only=on -c statement_timeout={_timeout_ms(tier)}"
     return create_engine(
-        _base_url(tier).set(database=database),
+        _base_url(tier).set(database=physical_database(database, tier)),
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=_int_env("EXPLORER_POOL_SIZE", 5),
+        max_overflow=_int_env("EXPLORER_POOL_OVERFLOW", 10),
+        pool_timeout=30,
         connect_args={"options": options, "application_name": f"linktothevast-explorer-{tier}"},
     )
 
@@ -253,11 +295,18 @@ def public_sql(sql: str) -> str:
 
 
 def _run(
-    tier: str, database: str, sql: str, params: dict | None = None, max_rows: int | None = None
+    tier: str,
+    database: str,
+    sql: str,
+    params: dict | None = None,
+    max_rows: int | None = None,
+    timeout_ms: int | None = None,
 ) -> pd.DataFrame:
     if tier == "public":
         sql = public_sql(sql)
     with engine(database, tier).connect() as conn:
+        if timeout_ms is not None:  # this transaction only
+            conn.execute(text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
         result = conn.execute(text(sql), params or {})
         if not result.returns_rows:
             return pd.DataFrame()
@@ -270,9 +319,14 @@ def run(database: str, sql: str, params: dict | None = None, max_rows: int | Non
     return _run(tier(), database, sql, params, max_rows)
 
 
-@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL, max_entries=QUERY_CACHE_ENTRIES, show_spinner=False)
 def _query(tier: str, database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
     return _run(tier, database, sql, params)
+
+
+@st.cache_data(ttl=CACHE_TTL, max_entries=500, show_spinner=False)
+def _stats(tier: str, database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
+    return _run(tier, database, sql, params, timeout_ms=STATEMENT_TIMEOUT_MS)
 
 
 def query(database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
@@ -281,12 +335,19 @@ def query(database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
     return _query(tier(), database, sql, params)
 
 
+def stats(database: str, sql: str, params: dict | None = None) -> pd.DataFrame:
+    """Cached query for statistics over whole tables (the dashboard): the same for every
+    visitor, computed once per process and TTL, so it may run longer than an anonymous
+    visitor's own queries (:data:`PUBLIC_STATEMENT_TIMEOUT_MS`)."""
+    return _stats(tier(), database, sql, params)
+
+
 def scalar(database: str, sql: str, params: dict | None = None):
     df = query(database, sql, params)
     return None if df.empty else df.iat[0, 0]
 
 
-@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL, max_entries=10, show_spinner=False)
 def _databases(tier: str) -> list[str]:
     configured = _env().get("EXPLORER_DATABASES")
     if configured:  # public servers list theirs explicitly
@@ -398,7 +459,7 @@ def parse_molecule(representation: str):
 DIFFERENCE_COLOR = (1.0, 0.45, 0.35, 0.55)
 
 
-@lru_cache(maxsize=50_000)
+@lru_cache(maxsize=DRAW_CACHE_ENTRIES)
 def draw_svg(
     representation: str | None,
     width: int = 260,

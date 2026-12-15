@@ -16,10 +16,10 @@ from common import (
     metric,
     pdb_entries_sql,
     pdbbind_hidden_note,
-    query,
     side_colors,
     sidebar,
     source_colors,
+    stats,
     tier,
 )
 
@@ -27,7 +27,7 @@ db = sidebar()
 st.title("LinktotheVast")
 
 # --------------------------------------------------------------------------- build info
-info = query(db, "SELECT side, key, value FROM core.build_info")
+info = stats(db, "SELECT side, key, value FROM core.build_info")
 get = {(r.side, r.key): r.value for r in info.itertuples()}
 parts = [
     f"activity build {get.get(('activity', 'built_at'), '?')[:16]}",
@@ -42,7 +42,7 @@ st.caption(" · ".join(p for p in parts if p))
 pdbbind_hidden_note("PDBbind entries, molecules, targets and links")
 
 # --------------------------------------------------------------------------- counts
-counts = query(
+counts = stats(
     db,
     f"""
     SELECT
@@ -61,7 +61,7 @@ counts = query(
       (SELECT count(*) FROM core.activity_documents) AS activity_documents
     """,
 ).iloc[0]
-by_source = query(
+by_source = stats(
     db,
     """
     SELECT s.source,
@@ -117,7 +117,7 @@ with right:
 
 # --------------------------------------------------------------------------- links
 st.subheader("Links")
-mol_links = query(
+mol_links = stats(
     db,
     """
     SELECT lt.name AS link_type, lt.molecule_link_type_id, count(*) AS n
@@ -125,12 +125,12 @@ mol_links = query(
     GROUP BY 1, 2 ORDER BY 2
     """,
 )
-mol_linked = query(
+mol_linked = stats(
     db,
     """SELECT count(DISTINCT structure_molecule_id) AS s, count(DISTINCT activity_molecule_id) AS a
        FROM derived.molecule_links""",
 ).iloc[0]
-tgt = query(
+tgt = stats(
     db,
     """
     SELECT count(*) AS n, count(DISTINCT structure_target_id) AS s,
@@ -139,7 +139,7 @@ tgt = query(
     FROM derived.target_links
     """,
 ).iloc[0]
-entry = query(
+entry = stats(
     db,
     """
     SELECT lt.name AS link_type, d.activity_source AS source, d.target_type,
@@ -149,7 +149,7 @@ entry = query(
     GROUP BY 1, 2, 3, 4, 5
     """,
 )
-entry_distinct = query(
+entry_distinct = stats(
     db,
     """
     SELECT count(DISTINCT pdb_id) AS pdb, count(DISTINCT structure_entry_id) AS s_entries,
@@ -212,7 +212,7 @@ with mid:
 with right:
     # Both are percentages up to 100 inclusive; least() puts 100 % into the last bin
     # (99–100, 98–100) instead of a bin of its own that would end at 101 or 102.
-    ident = query(
+    ident = stats(
         db,
         """SELECT least(floor(best_identity), 99)::float AS bin, count(*) AS n
            FROM derived.target_links GROUP BY 1 ORDER BY 1""",
@@ -223,7 +223,7 @@ with right:
         1,
         title="Target links: identity",
     )
-    cov = query(
+    cov = stats(
         db,
         """SELECT least(floor(best_coverage / 2) * 2, 98)::float AS bin, count(*) AS n
            FROM derived.target_links GROUP BY 1 ORDER BY 1""",
@@ -239,7 +239,7 @@ with right:
 st.subheader("Targets")
 left, mid, right = st.columns(3, gap="large")
 with left:
-    types = query(
+    types = stats(
         db,
         """SELECT coalesce(target_type, '(none)') AS target_type, source, count(*) AS n
            FROM core.activity_targets GROUP BY 1, 2""",
@@ -258,7 +258,7 @@ with mid:
         title="Entry links by activity target type",
     )
 with right:
-    nseq = query(
+    nseq = stats(
         db,
         """
         SELECT 'structure' AS side, least(n_sequences, 10) AS k, count(*) AS n
@@ -282,7 +282,9 @@ with right:
 st.subheader("Molecules")
 
 
-@st.cache_data(ttl=6 * 3600, show_spinner="Computing molecular weights on a sample …")
+@st.cache_data(
+    ttl=6 * 3600, max_entries=50, show_spinner="Computing molecular weights on a sample …"
+)
 def mw_sample(
     role: str, db: str, side: str, n_entries: int, source: str, target: int = 10_000
 ) -> pd.DataFrame:
@@ -290,7 +292,7 @@ def mw_sample(
     (about ``target`` entries; all of a smaller source).
 
     One sample per source, so that PDBbind (16,000 entries) isn't lost among ChEMBL's 11
-    million. ``role`` (the tier) only keys the cache (query() reads it from the session): a
+    million. ``role`` (the tier) only keys the cache (stats() reads it from the session): a
     public session must not get the licensed sample. Every k-th key instead of TABLESAMPLE,
     because public sessions read views, which can't be sampled."""
     k = max(1, n_entries // target)
@@ -307,7 +309,7 @@ def mw_sample(
                           WHERE p.structure_molecule_id = e.structure_molecule_id AND p.is_linkable
                           ORDER BY p.n_heavy_atoms DESC LIMIT 1) AS smiles
         FROM core.structure_entries e WHERE e.structure_entry_id % {k} = 0"""
-    df = query(db, sql, {"source": source}).dropna()
+    df = stats(db, sql, {"source": source}).dropna()
     weights = {}
     for smi in df.smiles.unique():
         mol = Chem.MolFromSmiles(smi)
@@ -318,7 +320,7 @@ def mw_sample(
     return df.groupby(["source", "bin"], as_index=False).size().rename(columns={"size": "n"})
 
 
-entries_per_source = query(
+entries_per_source = stats(
     db, "SELECT source, count(*) AS n FROM core.activity_entries GROUP BY 1 ORDER BY 1"
 )
 left, mid, right = st.columns(3, gap="large")
@@ -352,7 +354,7 @@ with mid:
         "each source as a share of its own sample."
     )
 with right:
-    heavy = query(
+    heavy = stats(
         db,
         """
         SELECT 'structure' AS side, least(h, 100)::float AS bin, count(*) AS n FROM (
@@ -373,7 +375,7 @@ with right:
         title="Unique molecules: heavy atoms",
     )
 
-flags = query(
+flags = stats(
     db,
     """
     SELECT 'structure' AS side, count(*) FILTER (WHERE is_mixture) AS mixtures,
@@ -397,7 +399,7 @@ st.caption(
 st.subheader("Activity values")
 left, right = st.columns([2, 1], gap="large")
 with left:
-    pchembl = query(
+    pchembl = stats(
         db,
         """
         SELECT e.source, floor(greatest(least(d.pchembl_value, 12), 2) / 0.2) * 0.2::float AS bin,
@@ -428,7 +430,7 @@ with left:
         share=as_share,
     )
 with right:
-    stypes = query(
+    stypes = stats(
         db,
         """SELECT coalesce(standard_type, '(none)') AS standard_type, count(*) AS n
            FROM core.activity_entry_details GROUP BY 1 ORDER BY 2 DESC LIMIT 15""",
@@ -438,7 +440,7 @@ with right:
 # --------------------------------------------------------------------------- sequences, PDB
 st.subheader("Sequences and structures")
 left, mid, right = st.columns(3, gap="large")
-seq = query(
+seq = stats(
     db,
     """
     SELECT 'structure' AS side, floor(least(length, 2000) / 20) * 20::float AS bin, count(*) AS n
@@ -465,7 +467,7 @@ with mid:
     )
 with right:
     try:
-        res = query(
+        res = stats(
             db,
             """
             SELECT floor(least(p.resolution, 5) / 0.1) * 0.1::float AS bin, count(*) AS n
@@ -482,7 +484,7 @@ with right:
             0.1,
             title="Resolution (PDB entries)",
         )
-        methods = query(
+        methods = stats(
             db,
             """
             SELECT coalesce(p.experimental_method, '(none)') AS method, count(*) AS n

@@ -161,7 +161,7 @@ if mol_a is None or mol_b is None:
 
 
 # --------------------------------------------------------------------------- MCS and drawing
-@st.cache_data(show_spinner="Finding the maximum common substructure …")
+@st.cache_data(max_entries=1000, show_spinner="Finding the maximum common substructure …")
 def mcs(smiles_a: str, smiles_b: str) -> tuple[str, bool]:
     res = rdFMCS.FindMCS(
         [parse_molecule(smiles_a), parse_molecule(smiles_b)],

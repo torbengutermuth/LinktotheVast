@@ -18,6 +18,8 @@ or for a session whose visitor switched the statistics off on the Privacy page
 
 Off unless ``MATOMO_URL`` and ``MATOMO_SITE_ID`` are set. Requests run in a background
 thread with a short timeout and failures are ignored: the explorer never waits for Matomo.
+At most :data:`MAX_PENDING` requests wait at a time; beyond that they are dropped, so a slow
+Matomo under many visitors can't fill the explorer's memory.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import threading
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +35,24 @@ from concurrent.futures import ThreadPoolExecutor
 log = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 3
+MAX_PENDING = 1_000
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="matomo")
+_pending = threading.BoundedSemaphore(MAX_PENDING)
+_dropped = 0
+
+
+def submit(endpoint: str, params: dict[str, str], post=None) -> bool:
+    """Queue one tracking request; False (and nothing queued) when :data:`MAX_PENDING`
+    requests are already waiting."""
+    global _dropped
+    if not _pending.acquire(blocking=False):
+        _dropped += 1
+        if _dropped % 100 == 1:
+            log.warning("Matomo is behind: %d tracking requests dropped so far", _dropped)
+        return False
+    future = _executor.submit(post or _post, endpoint, params)
+    future.add_done_callback(lambda _: _pending.release())
+    return True
 
 
 def settings() -> tuple[str, str, str] | None:
@@ -139,7 +159,7 @@ def _send(action_name: str | None, path: str, event=None) -> None:
         token=token,
         event=event,
     )
-    _executor.submit(_post, endpoint, params)
+    submit(endpoint, params)
 
 
 def track_page(title: str, path: str) -> None:

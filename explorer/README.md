@@ -236,10 +236,85 @@ explorer/deploy/export_shareable.sh data/backups/<name>/linker_public.sql.gz   #
 gunzip -c linker_public.sql.gz | psql -X -q -v ON_ERROR_STOP=1 -d <new database>
 ```
 
-**Updating the data** after a new build: export again, `docker compose stop
-explorer`, `./restore_databases.sh`, `./setup_access.sh`, `docker compose
-start explorer`. Run `setup_access.sh` after every restore: the views select
+**Updating the server** after a new build or a code change, with two scripts:
+
+```bash
+# workstation: the code, and the dump if given (only the dump files, never a backup folder)
+explorer/deploy/push_to_server.sh --host link --dump data/backups/<server dump folder> \
+    [--public-copy data/backups/<public dump folder>]
+# server: checksums, stop, restore, setup_access.sh, build, start, wait until healthy
+cd ~/LinktotheVast/explorer/deploy && ./update_server.sh [--keep-dumps]
+```
+
+Without `--dump`, only the code is copied, and `update_server.sh` skips the restore. By hand
+the steps are: `docker compose stop explorer`, `./restore_databases.sh`,
+`./setup_access.sh`, `docker compose up -d --build`. Run `setup_access.sh` after every restore: the views select
 `t.*`, so their columns are fixed when they are made.
+
+### Many visitors
+
+A Streamlit session lives in one Python process, which reruns the page script on every click
+and uses about one core. One process serves a few dozen active visitors. For more, the
+setup scales out on one larger server (settings in `deploy/.env`, `.env.example`):
+
+- **Several explorer processes.** `EXPLORER_REPLICAS=N` starts N explorer containers. Caddy
+  finds them through Docker's DNS and keeps every browser on its process with a cookie
+  (`lb_explorer`), because a session's state and media files live in that process. A process
+  that is down is skipped (health check). Use about one replica per core that PostgreSQL
+  doesn't need.
+- **A PDBbind-free database for anonymous visitors.**
+  1. Put `linker_public.sql.gz` from `export_shareable.sh` into `deploy/dumps/` next to
+     `linker.dump`.
+  2. Set `EXPLORER_PUBLIC_DATABASES=linker=linker_public`.
+  3. `restore_databases.sh` restores both databases. `setup_access.sh` runs
+     `sql/public_db_access.sql` on the copy; it refuses a database that holds PDBbind.
+
+  Anonymous visitors then read plain tables instead of the filtering views in `linker`,
+  which makes their queries cheaper, and no PDBbind row is in the database they reach.
+  Logged-in users keep reading `linker`. This needs about 30 GB more disk.
+- **Bounded resources.**
+  - Each process caches at most 2,000 query results and 10,000 drawings.
+  - An anonymous visitor's query is cancelled after 30 s with the public copy, 120 s on the
+    filtering views (`EXPLORER_PUBLIC_STATEMENT_TIMEOUT_MS`). The dashboard's statistics are
+    exempt: they are computed once per process.
+  - At most 1,000 Matomo requests wait; more are dropped.
+  - Connections: each process opens up to `EXPLORER_POOL_SIZE` + `EXPLORER_POOL_OVERFLOW` per
+    tier. Raise `EXPLORER_ROLE_CONNECTION_LIMIT` (rerun `setup_access.sh`) and
+    `POSTGRES_MAX_CONNECTIONS` with the replicas (formula in `.env.example`).
+  - There is no PgBouncer: in transaction mode it refuses the per-connection settings
+    (read-only, statement timeout) that the explorer sends.
+- **Browsers cache the 3D viewer's files** for a day (Caddyfile), so the processes don't serve
+  them again on every PDB entry page.
+
+**Load test.** `deploy/loadtest/loadtest.py` drives headless browsers (Playwright) through a
+typical visit: the pages, two PDB entries, Entry links. It reports the median, 95th
+percentile and maximum seconds per step. Run it from another machine than the server, against
+a staging copy:
+
+```bash
+uv run --with playwright python -m playwright install chromium
+uv run --with playwright python explorer/deploy/loadtest/loadtest.py https://staging.example.org \
+    --visitors 200 --ramp 120 --out run-200.csv
+```
+
+Meanwhile, watch `docker stats` and `pg_stat_activity` on the server.
+
+Measured on the workstation (2026-12-15), with one process, the 1/10 sample in a public copy,
+and visitors clicking every 1–4 s (far busier than people):
+- 4 visitors: median 0.7 s per step with warm caches. The slowest steps are a PDB entry not
+  seen before (4–9 s) and Entry links (5–8 s).
+- 20 visitors: median 1.5 s, 95th percentile 13 s.
+- The process grew from 520 to 773 MB, so about 12 MB per session.
+
+For 1000 open sessions (of which perhaps 50–100 click at the same moment), plan with:
+- 8–10 replicas;
+- about 12 GB of RAM for the sessions;
+- PostgreSQL with enough memory to keep `linker_public` cached.
+
+That means a dedicated server with about 16 cores, 64 GB RAM and 240 GB NVMe, or a database
+server and an explorer server. Matomo can move to a small server of its own. Check the sizing
+with the load test before relying on it. Not built yet: a per-IP request limit, which needs a
+Caddy build with the `caddy-ratelimit` module.
 
 ### Usage statistics
 

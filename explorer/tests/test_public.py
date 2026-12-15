@@ -89,3 +89,52 @@ def test_target_labels_say_which_sequence():
     assert target_label(float("nan"), float("nan"), None, "pdbbind", 7) == "target 7"
     sql = target_sequence_sql("t", "sequence")
     assert "t.mutation" in sql and sql.endswith("AS sequence")
+
+
+def test_public_database_map(monkeypatch):
+    import common
+
+    assert common.parse_database_map(" linker = linker_public , junk, a=b ") == {
+        "linker": "linker_public",
+        "a": "b",
+    }
+    monkeypatch.setattr(
+        common, "_env", lambda: {"EXPLORER_PUBLIC_DATABASES": "linker=linker_public"}
+    )
+    assert common.physical_database("linker", "public") == "linker_public"
+    assert common.physical_database("linker", "licensed") == "linker"
+    assert common.physical_database("linker_sample", "public") == "linker_sample"
+
+
+def test_public_timeout_is_short(monkeypatch):
+    import common
+
+    monkeypatch.setattr(common, "_env", lambda: {})  # filtering views: the old limit
+    assert common._timeout_ms("public") == common.PUBLIC_VIEWS_STATEMENT_TIMEOUT_MS
+    monkeypatch.setattr(
+        common, "_env", lambda: {"EXPLORER_PUBLIC_DATABASES": "linker=linker_public"}
+    )
+    assert common._timeout_ms("public") == common.PUBLIC_STATEMENT_TIMEOUT_MS
+    assert common._timeout_ms("licensed") == common.STATEMENT_TIMEOUT_MS
+    monkeypatch.setattr(common, "_env", lambda: {"EXPLORER_PUBLIC_STATEMENT_TIMEOUT_MS": "5000"})
+    assert common._timeout_ms("public") == 5000
+
+
+def test_in_memory_caches_are_bounded():
+    """Unbounded caches grow with every visitor until the process is killed."""
+    import ast
+
+    root = Path(__file__).resolve().parent.parent
+    unbounded = []
+    for path in [root / "common.py", *sorted((root / "views").glob("*.py"))]:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for dec in node.decorator_list:
+                name = ast.unparse(dec.func if isinstance(dec, ast.Call) else dec)
+                if name != "st.cache_data":
+                    continue
+                keywords = {k.arg for k in dec.keywords} if isinstance(dec, ast.Call) else set()
+                if "max_entries" not in keywords:
+                    unbounded.append(f"{path.name}:{node.name}")
+    assert unbounded == []
