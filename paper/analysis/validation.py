@@ -1,7 +1,7 @@
 """PDBbind and BindingDB as validation sets (D9) on the current build, for the paper.
 
 Usage: uv run python paper/analysis/validation.py <database>   (linker)
-Writes data/builds/paper_2026-12-11/validation_<database>.json. Read-only except for session
+Writes data/builds/paper_2026-12-15/validation_<database>.json. Read-only except for session
 temp tables.
 
 Consolidates the queries of data/builds/pdbbind_report_2026-12-03/{pdbbind_report,followup}.py
@@ -31,7 +31,7 @@ from sqlalchemy.engine import make_url
 
 from linktothevast.config import get_settings
 
-OUT = Path("data/builds/paper_2026-12-11")
+OUT = Path("data/builds/paper_2026-12-15")
 
 HQ = """lvl <= 3 AND identity >= 95 AND NOT has_site_mutation AND site_coverage = 1
         AND pchembl_value IS NOT NULL
@@ -265,7 +265,7 @@ UNLINKED = [
 UNLINKED_QUERIES = {
     "bdb_unlinked": """
     SELECT CASE WHEN bel.activity_entry_id IS NOT NULL AND bel.specific THEN '5 linked, levels 1-4'
-                WHEN bel.activity_entry_id IS NOT NULL THEN '4 linked, scaffold only'
+                WHEN bel.activity_entry_id IS NOT NULL THEN '4 linked, scaffold or similar only'
                 WHEN bml.activity_molecule_id IS NULL AND btl.activity_target_id IS NULL
                     THEN '0 neither molecule nor target linked'
                 WHEN bml.activity_molecule_id IS NULL THEN '1 molecule not linked (target linked)'

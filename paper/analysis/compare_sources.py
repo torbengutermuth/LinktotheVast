@@ -280,7 +280,7 @@ def main() -> None:
         for name, sql in BCG_QUERIES.items():
             out[name] = rows(conn.execute(text(sql)))
             print(name, out[name], file=sys.stderr)
-    Path(f"data/builds/paper_2026-12-11/compare_sources_{database}.json").write_text(
+    Path(f"data/builds/paper_2026-12-15/compare_sources_{database}.json").write_text(
         json.dumps(out, indent=1, default=str)
     )
 

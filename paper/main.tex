@@ -47,13 +47,13 @@ integration}
 \begin{abstract}
 Protein--ligand structures and the binding data measured for the same complexes live in
 separate resources. Linking them is the basis of structure-based affinity models and of many
-analyses in medicinal chemistry, yet existing links are either exact matches that miss most
-structures or broad similarity searches that are hard to filter. We present \ltv, an open
+analyses in medicinal chemistry, yet existing links are either manual and not scalable or automated but retain significant shortcomings. We present \ltv, an open
 pipeline that links every ligand copy in the Protein Data Bank (PDB) to measured activities
 from ChEMBL, BindingDB, and PDBbind, and records for each link how well molecule, target, and
 binding site agree. Molecules are registered with RDKit's registration hash and compared on
 five levels (identical, identical after salt stripping, stereo subset, other stereoisomer, and
-Bemis--Murcko scaffold) by comparison of precomputed hashes and representations; targets are linked through BLAST alignments of all chain sequences
+Bemis--Murcko scaffold) by comparison of precomputed hashes and representations, and on a sixth
+by fingerprint similarity (Tanimoto $\geq$\,\thrTanimoto); targets are linked through BLAST alignments of all chain sequences
 ($\geq$\,\thrIdentity identity over $\geq$\,\thrCoverage of the shorter sequence); and every
 link requires the ligand to touch a matched chain, whose binding-site residues are checked for
 mutations against the measured protein. On PDB release \pdbRelease, ChEMBL~\chemblVersion,
@@ -91,12 +91,10 @@ recorded. StrAcTable\cite{Gutermuth2026StrAcTable} builds on such links to assem
 structure--activity tables automatically. Each approach makes a trade-off between recall and
 reliability, and most of them return links without saying how good each one is.
 
-\ltv takes the opposite route: it keeps every link that passes generous rules and annotates
-each with what it would take to trust it --- how the molecules relate, how well the sequences
-align, whether the ligand touches the matched chain, and whether the residues around the ligand
-are those of the measured protein. Filtering then becomes a query instead of a rebuild. The
-pipeline treats ChEMBL, BindingDB, and PDBbind as interchangeable activity sources, runs on
-a single desktop computer in under five hours, and is open source.
+\ltv expands the mehodology first developed by ActivityFinder: it keeps every link that passes generous rules and annotates each with what it would take to trust it --- how the molecules relate, how well the sequences align, whether the ligand touches the matched chain, and whether the residues around the ligand are those of the measured protein. 
+Filtering then becomes a query instead of a rebuild. 
+The pipeline treats ChEMBL, BindingDB, and PDBbind as activity sources, runs on
+a single desktop computer in \tTotal, and is open source.
 
 This article describes the method in detail, compares it with BioChemGraph,
 ActivityFinder, PDBbind, and BindingDB in approach and in numbers, and briefly characterizes
@@ -153,7 +151,7 @@ by \nUnitTests unit tests and \nIntegrationTests database tests.
   \draw[arr] (pb) -- (aent);
   \node[core, below=8mm of $(sent)!0.5!(aent)$] (std) {standardization and\\
     representations};
-  \node[link, below left=8mm and -6mm of std] (ml) {molecule links\\(5 levels)};
+  \node[link, below left=8mm and -6mm of std] (ml) {molecule links\\(6 levels)};
   \node[link, below right=8mm and -6mm of std] (tl) {sequence matches (BLAST)\\
     $\rightarrow$ target links};
   \draw[arr] (sent) -- (std);
@@ -313,7 +311,7 @@ these hashes and strings.
 
 \subsection{Molecule Links}
 
-A pair of a structure molecule and an activity molecule receives the most specific of five
+A pair of a structure molecule and an activity molecule receives the most specific of six
 link levels (Table~\ref{tab:levels}). Levels 2--5 compare linkable parts, so a salt links to
 its free base at level 2 and a ligand that ChEMBL records as a racemate links to the
 crystallized enantiomer at level 3. Level 4 additionally records whether the stereo differs
@@ -325,6 +323,22 @@ pyranose and furanose rings; in an unrestricted ChEMBL run, benzene alone accoun
 the most specific to the least, so a pair keeps only its most specific level. Levels 1--4 are
 called \emph{specific} in the following: they describe the same compound up to salt form,
 tautomer, and stereochemistry.
+
+Level 6 links analogues that a scaffold does not join, such as imatinib and nilotinib, whose
+ring systems differ (Tanimoto 0.52). For every distinct stereo-free linkable part
+(\nFingerprintsStructure on the structure side, \nFingerprintsActivity on the activity side),
+\ltv computes a Morgan fingerprint\cite{Rogers2010ECFP} (radius 2, 2048 bits) of the canonical
+tautomer, so that levels 1--4 always have a Tanimoto coefficient of 1. All structure parts are
+compared with all activity parts: the fingerprints are packed into 64-bit words, the
+coefficients computed by population counts, and only parts whose bit counts $a$ and $b$
+satisfy $t\,a \leq b \leq a/t$ can reach the floor $t$, so the activity parts are sorted by bit
+count and each structure part is compared with a window of them. The search found
+\nSimilarPartPairs part pairs with a coefficient of at least \thrTanimoto in \tTanimotoSearch.
+A molecule pair without a more specific link receives level 6 with its most similar part pair;
+similar molecules with the same scaffold stay at level 5. Every molecule link stores the
+coefficient of its compared parts (scaffold links included, whatever its value), so a stricter
+similarity is a filter: the explorer offers a slider from 0.5 to 1.0 in steps of 0.1, and the
+exports and SQL take any value. The floor of 0.5 is a link-time parameter and needs no rebuild.
 
 \begin{table}
 \caption{Molecule Link Levels and Their Counts (Distinct Molecule Pairs, All Sources)}
@@ -344,6 +358,8 @@ tautomer, and stereochemistry.
   diastereomer, $E/Z$) & \nMolLinkStereoDifferent \\
 5 & \lvl{scaffold} & same Bemis--Murcko scaffold with $\geq$\,\thrScaffoldAtoms heavy atoms
   & \nMolLinkScaffold \\
+6 & \lvl{similar} & Morgan fingerprints (radius 2, 2048 bits, stereo-free) with Tanimoto
+  $\geq$\,\thrTanimoto & \nMolLinkSimilar \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -425,11 +441,18 @@ work, \nEntryLinks entry links were found (Table~\ref{tab:linkstats}).
 \subsection{Best-Link Selection}
 
 All links are kept; the best ones are marked per ligand copy and per activity source. First,
-only the links at the copy's most specific molecule level take part. Their activity targets
-are then ranked by site coverage, absence of binding-site mutations, the number of matched
-activity sequences, merged bit score, merged identity, and target type (single protein
-before complex before family). Targets that are still tied share the first rank. All activity
-entries on a best target are best links. The ranking is done per source because a PDBbind
+only the links at the copy's most specific molecule level take part. They are then ranked by
+the Tanimoto coefficient in bands of 0.1 (higher first), then by their activity target --- site
+coverage, absence of binding-site mutations, the number of matched activity sequences, merged
+bit score, merged identity, and target type (single protein before complex before family) ---
+and finally by the exact coefficient. At levels 1--4 every coefficient is 1, so there only the
+target counts; at levels 5 and 6 a clearly more similar molecule wins, while a difference of a
+few hundredths, which says little about the binding mode, does not outweigh a better target
+match. Links that are still tied share the first rank, and all of them are best links. Every
+link also stores its rank within its own level, so that after a filter on the level or on the
+coefficient the best remaining link is found again: rank 1 at the most specific remaining
+level. Because the bands end at multiples of 0.1, a filter at such a value removes whole bands
+from the end of the order and leaves the ranks of the rest intact. The ranking is done per source because a PDBbind
 entry, whose target is the crystallized construct itself, would otherwise win every
 comparison by construction; ranked together, it displaced the ChEMBL best link of
 \pbDisplacedCopies copies, \pbDisplacedPerfect of them perfect matches.
@@ -515,8 +538,12 @@ sequence set changes, took \tLinkSequences (\tBlastp of it blastp).
 
 Table~\ref{tab:linkstats} summarizes the links. \nCopiesWithMolLink ligand copies have a
 molecule link at any level, and \nBestLinkCopies of the \nLigandCopies copies have a best link
-from at least one source. Scaffold links dominate the counts but rarely describe the same
-compound; the specific levels hold \nActSpecific activities in \nPdbSpecific PDB entries.
+from at least one source. Scaffold and similarity links dominate the counts but rarely
+describe the same compound; the specific levels hold \nActSpecific activities in \nPdbSpecific
+PDB entries. Of the \nEntryLinkSimilar similarity links, \nEntryLinkSimilarSeven
+(\pctEntryLinkSimilarSeven) have a coefficient of at least 0.7 and \nEntryLinkSimilarNine at
+least 0.9; for \nCopiesOnlySimilar ligand copies in \nPdbOnlySimilar PDB entries, level 6 is
+the only link.
 
 \begin{table}
 \caption{Entry Links by Molecule Level and Best Links by Source}
@@ -530,6 +557,7 @@ entry links & \nEntryLinks \\
 \quad \lvl{stereo\_subset} & \nEntryLinkStereoSubset \\
 \quad \lvl{stereo\_different} & \nEntryLinkStereoDifferent \\
 \quad \lvl{scaffold} & \nEntryLinkScaffold \\
+\quad \lvl{similar} & \nEntryLinkSimilar \\
 \quad with a binding-site mutation & \nEntryLinksMutation \\
 \midrule
 best links (ligand copies) & \nBestLinks (\nBestLinkCopies) \\
@@ -622,7 +650,8 @@ a filter.
 To compare the resources in common units, we count PDB entries, ligands as CCD codes,
 molecules as standard InChIKeys, and triplets as (PDB entry, structure target, InChIKey),
 where the structure target is the set of chain sequences. Unless stated otherwise, \ltv
-numbers refer to levels 1--4 and to all three sources.
+numbers refer to levels 1--4 and to all three sources; ``any level'' includes scaffold and
+similarity links.
 
 \begin{table*}
 \caption{Methodological Comparison}
@@ -639,7 +668,8 @@ structures & all methods & X-ray only & mostly X-ray & PDB IDs listed per comple
 ligand on PDB side & CCD component & built from coordinates & CCD component (one per
   complex) & monomer & CCD component \\
 molecule match & identical InChIKey & \afLevels levels, InChIKey to InChI connection layer
-  & by curation & by curation & registration hash; five levels, identical to scaffold \\
+  & by curation & by curation & registration hash; six levels, identical to Tanimoto
+  $\geq$\,\thrTanimoto \\
 target match & UniProt accession (SIFTS) & BLAST + global realignment, $\geq$\,\afIdentity
   identity & the complex itself & $\geq$\,\bdbIdentity identity & BLAST, $\geq$\,\thrIdentity
   identity, $\geq$\,\thrCoverage coverage \\
@@ -945,11 +975,12 @@ link to it, \bdbSelfIdentical as identical; most misses are targets that Binding
 accepts but that fall below our sequence thresholds.
 
 Only \bdbLinkedAct of \nBindingdbEntries BindingDB activities (\bdbLinkedActPct) link to any
-structure, a similar share as for ChEMBL (\chemblLinkedActPct). The reason is chemistry:
+structure at any level, similarity included, a share comparable to ChEMBL's
+(\chemblLinkedActPct). The reason is chemistry:
 \bdbPatentPct of BindingDB's activities come from patents, and only \bdbSpecificMolecules of its
 \nBindingdbMolecules molecules (\bdbSpecificMoleculesPct) occur in the PDB at a specific level;
-for \bdbUnlinkedNoMolPct of the activities the molecule shares not even a scaffold with a PDB
-ligand although the target is linked (Table~\ref{tab:bdbunlinked}). BindingDB's own lists agree:
+for \bdbUnlinkedNoMolPct of the activities the molecule shares neither a scaffold nor a
+Tanimoto coefficient of \thrTanimoto with a PDB ligand although the target is linked (Table~\ref{tab:bdbunlinked}). BindingDB's own lists agree:
 only \bdbComplexLists reactant sets name any PDB entry with their ligand.
 
 \begin{table}
@@ -964,7 +995,7 @@ molecule not in the PDB, target linked & \bdbUnlinkedNoMol & \bdbUnlinkedNoMolPc
 neither molecule nor target linked & \bdbUnlinkedNeither & \bdbUnlinkedNeitherPct \\
 target not linked, molecule linked & \bdbUnlinkedNoTarget & \bdbUnlinkedNoTargetPct \\
 both linked, never together in contact & \bdbUnlinkedApart & \bdbUnlinkedApartPct \\
-linked at scaffold level only & \bdbScaffoldOnly & \bdbScaffoldOnlyPct \\
+linked at scaffold or similarity level only & \bdbScaffoldOnly & \bdbScaffoldOnlyPct \\
 linked at levels 1--4 & \bdbSpecificAct & \bdbSpecificActPct \\
 \bottomrule
 \end{tabular}

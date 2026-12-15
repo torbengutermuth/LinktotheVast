@@ -21,7 +21,7 @@ and BioChemGraph's targets are UniProt accessions. The unit they share is the co
   PDBbind values linked to complexes other than the one they were curated for (those are part
   of LinktotheVast; the PDBbind set holds only PDBbind's own complexes).
 
-Writes data/builds/paper_2026-12-11/venn_five_<database>.json and .tsv (the count of every
+Writes data/builds/paper_2026-12-15/venn_five_<database>.json and .tsv (the count of every
 one of the 31 regions, the table view of the figure) and paper/figures/venn_five.pdf/.png.
 Read-only on the database.
 """
@@ -47,7 +47,7 @@ from sqlalchemy.engine import make_url  # noqa: E402
 from linktothevast.config import get_settings  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "data/builds/paper_2026-12-11"
+BUILD = ROOT / "data/builds/paper_2026-12-15"
 AF = ROOT / "data/activityfinder/2025-04-25/af_quadruplets.tsv"
 BCG = ROOT / "data/biochemgraph/2026-11-29/bioactivity_report_simple.tsv"
 FIGURES = ROOT / "paper/figures"

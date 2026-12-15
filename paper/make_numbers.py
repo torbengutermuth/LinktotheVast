@@ -1,6 +1,6 @@
 """Write paper/numbers.tex: every number of the manuscript as a LaTeX command.
 
-Usage: uv run python paper/make_numbers.py [build_dir]   (default data/builds/paper_2026-12-11)
+Usage: uv run python paper/make_numbers.py [build_dir]   (default data/builds/paper_2026-12-15)
 
 Reads the JSON files the scripts in paper/analysis/ write into the build directory:
 
@@ -24,7 +24,7 @@ import json
 import sys
 from pathlib import Path
 
-BUILD = Path(sys.argv[1] if len(sys.argv) > 1 else "data/builds/paper_2026-12-11")
+BUILD = Path(sys.argv[1] if len(sys.argv) > 1 else "data/builds/paper_2026-12-15")
 OUT = Path(__file__).with_name("numbers.tex")
 
 
@@ -151,6 +151,12 @@ def main() -> None:
     put("nMolLinkStereoSubset", n(ml["stereo_subset"]))
     put("nMolLinkStereoDifferent", n(ml["stereo_different"]))
     put("nMolLinkScaffold", n(ml["scaffold"]))
+    # Level 6 (2026-12-15): Tanimoto over Morgan fingerprints (molecules/similarity.py).
+    put("nMolLinkSimilar", n(ml["similar"]))
+    put("thrTanimoto", ri[("molecule_links", "min_tanimoto")])
+    put("nFingerprintsStructure", n(int(ri[("molecule_links", "n_fingerprints_structure")])))
+    put("nFingerprintsActivity", n(int(ri[("molecule_links", "n_fingerprints_activity")])))
+    put("nSimilarPartPairs", n(run["similar_part_pairs"]), "part pairs >= floor, any level")
     put("nTautomericStereoOnly", n(run["tautomeric_stereo_only"]))
     put("nSharedScaffolds", n(run["shared_scaffolds"]))
     put("nCopiesWithMolLink", n(run["copies_with_molecule_link"]))
@@ -167,6 +173,15 @@ def main() -> None:
     put("nEntryLinkStereoSubset", n(el["stereo_subset"]["links"]))
     put("nEntryLinkStereoDifferent", n(el["stereo_different"]["links"]))
     put("nEntryLinkScaffold", n(el["scaffold"]["links"]))
+    put("nEntryLinkSimilar", n(el["similar"]["links"]))
+    bands = {round(float(r["band"]), 1): r for r in run["similar_by_band"] if r["band"] is not None}
+    similar_from = lambda t: sum(r["similar_links"] for b, r in bands.items() if b >= t)  # noqa: E731
+    put("nEntryLinkSimilarSeven", n(similar_from(0.7)), "similar entry links, Tanimoto >= 0.7")
+    put("pctEntryLinkSimilarSeven", pct(similar_from(0.7), el["similar"]["links"]))
+    put("nEntryLinkSimilarNine", n(similar_from(0.9)), "Tanimoto >= 0.9")
+    put("nCopiesOnlySimilar", n(run["copies_only_similar"]), "best level of the copy is 6")
+    put("nPdbOnlySimilar", n(run["pdb_only_similar"]))
+    put("nCopiesBestSimilar", n(run["copies_best_similar"]))
     best = {r["activity_source"]: r for r in run["best_by_source"]}
     put("nBestLinks", n(run["best_links"]))
     put("nBestLinkCopies", n(run["best_link_copies"]))
@@ -235,20 +250,24 @@ def main() -> None:
     put("nCovalentPdb", n(run["covalent_pdb"]))
 
     # ------------------------------------------------------------------ runtime
-    section("runtime [D19 'Full run with the fourth step', 2026-12-10; BLAST search 2026-12-09]")
+    section(
+        "runtime [D19 'Full run with the fourth step', 2026-12-10; BLAST search 2026-12-09; "
+        "link molecules and link entries with level 6, 2026-12-15]"
+    )
     put("tLoadPdb", "4\\,min")
     put("tBuildStructure", "3.7\\,min")
     put("tBuildActivity", "3\\,h\\,53\\,min")
     put("tRegistration", "2\\,h\\,55\\,min")
     put("nWorkers", "10")
-    put("tLinkMolecules", "14\\,min")
+    put("tLinkMolecules", "70\\,min", "2026-12-15, with the Tanimoto search")
+    put("tTanimotoSearch", "60\\,min", "10 threads, 45,508 x 2,059,826 parts")
     put("tLinkSequences", "28\\,min", "new search of 2026-12-09")
     put("tBlastp", "26\\,min")
     put("tLinkSequencesReload", "2\\,min")
     put("tLinkTargets", "22\\,s")
-    put("tLinkEntries", "23.5\\,min")
+    put("tLinkEntries", "47\\,min", "2026-12-15, 10.8 million entry links")
     put("tUniprot", "2\\,min")
-    put("tTotal", "4\\,h\\,43\\,min")
+    put("tTotal", "6\\,h\\,3\\,min", "4 h 43 min of 2026-12-10, link steps of 2026-12-15")
     put("tAF", "123.5\\,h", "[af]")
     put("nUnitTests", "297", "uv run pytest --collect-only (2026-12-10)")
     put("nIntegrationTests", "17", "uv run pytest --collect-only -m postgres")
@@ -529,6 +548,7 @@ def biochemgraph(cmp_: dict, tri: dict, put) -> None:
         ("stereo_subset", "StereoSubset"),
         ("stereo_different", "StereoDifferent"),
         ("scaffold", "Scaffold"),
+        ("similar", "Similar"),
     ]:
         put(f"bcgShared{name}", n(lv.get(level, 0)))
     classes = {r["class"]: r["triplets"] for r in tri["classes"] if r["ref"] == "bcg"}

@@ -3,7 +3,7 @@
 Usage: uv run python paper/analysis/compare_triplets.py [database]   (default linker)
 Reads data/activityfinder/2025-04-25/af_quadruplets.tsv (activityfinder_triplets.sql) and
 BioChemGraph's reports (data/biochemgraph/2026-11-29/), writes
-data/builds/paper_2026-12-11/compare_triplets_<database>.json. Read-only except for session
+data/builds/paper_2026-12-15/compare_triplets_<database>.json. Read-only except for session
 temp tables.
 
 A reference triplet is (PDB entry, ChEMBL target ID, ChEMBL molecule ID), as in the
@@ -43,7 +43,7 @@ from linktothevast.config import get_settings
 
 AF = Path("data/activityfinder/2025-04-25/af_quadruplets.tsv")
 BCG = Path("data/biochemgraph/2026-11-29")
-OUT = Path("data/builds/paper_2026-12-11")
+OUT = Path("data/builds/paper_2026-12-15")
 
 HQ = """lvl <= 3 AND identity >= 95 AND NOT has_site_mutation AND site_coverage = 1
         AND pchembl_value IS NOT NULL
@@ -261,7 +261,7 @@ AF_LEVEL = """CASE af_level WHEN 5 THEN 'a identical (InChIKey)' WHEN 4 THEN 'b 
 AF_ID = """CASE WHEN af_identity >= 100 THEN 'a 100' WHEN af_identity >= 95 THEN 'b 95-100'
   WHEN af_identity >= 90 THEN 'c 90-95' ELSE 'd 80-90' END"""
 LTV_LEVEL = """CASE lvl WHEN 1 THEN 'identical' WHEN 2 THEN 'processed_identical' WHEN 3 THEN 'stereo_subset'
-  WHEN 4 THEN 'stereo_different' WHEN 5 THEN 'scaffold' ELSE 'none' END"""
+  WHEN 4 THEN 'stereo_different' WHEN 5 THEN 'scaffold' WHEN 6 THEN 'similar' ELSE 'none' END"""
 
 QUERIES = {
     "ref_totals": """SELECT ref, count(DISTINCT (pdb_id, target, mol)) AS triplets,
@@ -282,7 +282,8 @@ QUERIES = {
         count(*) FILTER (WHERE always_mutated) AS always_mutated,
         count(*) FILTER (WHERE identity < 95) AS identity_below_95,
         count(*) FILTER (WHERE lvl = 1) AS identical, count(*) FILTER (WHERE lvl > 1 AND lvl <= 4) AS other_specific,
-        count(*) FILTER (WHERE lvl = 5) AS scaffold_only, count(*) FILTER (WHERE hq) AS hq,
+        count(*) FILTER (WHERE lvl = 5) AS scaffold_only, count(*) FILTER (WHERE lvl = 6) AS similar_only,
+        count(*) FILTER (WHERE hq) AS hq,
         sum(activities) AS activities, sum(activities_specific) AS activities_specific,
         sum(activities_hq) AS activities_hq
         FROM ref_cov WHERE lvl IS NOT NULL GROUP BY 1 ORDER BY 1""",
@@ -349,9 +350,9 @@ QUERIES = {
         SELECT p.source, count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) AS pairs,
                count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) FILTER (WHERE lvl = 1) AS identical,
                count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) FILTER (WHERE lvl BETWEEN 2 AND 4) AS other_specific,
-               count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) FILTER (WHERE lvl = 5) AS scaffold_only,
+               count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) FILTER (WHERE lvl >= 5) AS scaffold_only,
                count(DISTINCT (p.structure_molecule_id, p.activity_molecule_id)) FILTER (WHERE lvl IS NULL) AS not_linked,
-               string_agg(DISTINCT s.comp_id, ' ') FILTER (WHERE lvl IS NULL OR lvl = 5) AS ccd
+               string_agg(DISTINCT s.comp_id, ' ') FILTER (WHERE lvl IS NULL OR lvl >= 5) AS ccd
         FROM p JOIN core.structure_molecule_sources s USING (structure_molecule_id)
         GROUP BY 1 ORDER BY 1""",
     "molecule_not_linked_examples": """SELECT ref, pdb_id, ligs, mol, target FROM (

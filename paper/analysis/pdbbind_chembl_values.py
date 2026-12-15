@@ -30,7 +30,7 @@ from sqlalchemy import text
 from linktothevast.config import get_settings
 from linktothevast.db import make_engine, require_url
 
-HERE = Path("data/builds/paper_2026-12-11/pdbbind_chembl_values")
+HERE = Path("data/builds/paper_2026-12-15/pdbbind_chembl_values")
 EXACT = 0.002  # |log10(chembl / pdbbind)|
 PRECISION = 0.05
 LEVEL = {
@@ -39,6 +39,7 @@ LEVEL = {
     3: "stereo_subset",
     4: "stereo_different",
     5: "scaffold",
+    6: "similar",
 }
 WEAK_SEQ = """(c.identity < 95 OR c.has_site_mutation OR coalesce(c.site_coverage, 0) < 1
                OR c.n_matched_activity_sequences < c.n_activity_sequences)"""
@@ -96,6 +97,8 @@ SETUP = [
     FROM self s
     JOIN derived.entry_link_details d
       ON d.structure_ligand_instance_id = s.copy AND d.activity_source = 'chembl'
+     -- levels 1-5 as before level 6 (2026-12-15): a similar molecule is another compound
+     AND d.molecule_link_type_id <= 5
     ORDER BY s.pb_entry, d.activity_entry_id, d.molecule_link_type_id, d.has_site_mutation,
              d.site_coverage DESC NULLS LAST, d.identity DESC, d.entry_link_id""",
     "CREATE INDEX ON pc_cl (pb_entry, activity_entry_id)",

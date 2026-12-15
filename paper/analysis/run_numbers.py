@@ -1,7 +1,7 @@
 """Counts of the current build and links, for the manuscript's methods and results.
 
 Usage: uv run python paper/analysis/run_numbers.py [database]   (default linker)
-Writes data/builds/paper_2026-12-11/run_numbers_<database>.json. Read-only.
+Writes data/builds/paper_2026-12-15/run_numbers_<database>.json. Read-only.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 
 from linktothevast.config import get_settings
 
-OUT = Path("data/builds/paper_2026-12-11")
+OUT = Path("data/builds/paper_2026-12-15")
 
 SCALARS = {
     "pdb_entries": "SELECT count(*) FROM pdb_staging.entries",
@@ -33,6 +33,15 @@ SCALARS = {
     "bindingdb_molecules": "SELECT count(*) FROM core.activity_molecules WHERE source = 'bindingdb'",
     "pdbbind_molecules": "SELECT count(*) FROM core.activity_molecules WHERE source = 'pdbbind'",
     "molecule_links": "SELECT count(*) FROM derived.molecule_links",
+    # Level 6 (2026-12-15): similar links and entry links per Tanimoto band.
+    "similar_part_pairs": """SELECT value::bigint FROM derived.run_info
+        WHERE component = 'molecule_links' AND key = 'n_similar_part_pairs'""",
+    "copies_best_similar": """SELECT count(DISTINCT structure_ligand_instance_id)
+        FROM derived.entry_link_details WHERE is_best_link AND molecule_link_type_id = 6""",
+    "copies_only_similar": """SELECT count(*) FROM (SELECT structure_ligand_instance_id
+        FROM derived.entry_link_details GROUP BY 1 HAVING min(molecule_link_type_id) = 6) x""",
+    "pdb_only_similar": """SELECT count(*) FROM (SELECT pdb_id FROM derived.entry_link_details
+        GROUP BY 1 HAVING min(molecule_link_type_id) = 6) x""",
     "tautomeric_stereo_only": "SELECT count(*) FROM derived.molecule_links WHERE tautomeric_stereo_only",
     "copies_with_molecule_link": """SELECT count(*) FROM core.structure_ligand_instances i
         WHERE EXISTS (SELECT 1 FROM core.structure_entries e JOIN derived.molecule_links ml USING (structure_molecule_id)
@@ -72,9 +81,13 @@ SCALARS = {
 CANDIDATES = """WITH t AS (SELECT DISTINCT structure_ligand_instance_id AS copy, activity_source AS src,
     activity_target_id AS tgt, target_type, n_activity_sequences AS nseq,
     n_matched_activity_sequences AS nmatched, molecule_link_type_id AS lvl, is_best_link AS best,
-    site_coverage, has_site_mutation, bit_score, identity
+    site_coverage, has_site_mutation, bit_score, identity, floor(tanimoto * 10) AS band
   FROM derived.entry_link_details WHERE target_rank IS NOT NULL)"""
-CANDIDATE_ORDER = "site_coverage DESC NULLS LAST, has_site_mutation, nmatched DESC, bit_score DESC"
+# Ranking B (2026-12-15): the Tanimoto band comes before the target at levels 5 and 6.
+CANDIDATE_ORDER = (
+    "band DESC NULLS LAST, site_coverage DESC NULLS LAST, has_site_mutation, nmatched DESC, "
+    "bit_score DESC"
+)
 
 TABLES = {
     "molecule_links_by_type": """SELECT t.name, count(*) AS pairs,
@@ -87,6 +100,14 @@ TABLES = {
     "entry_links_by_type": """SELECT t.name, count(*) AS links, count(*) FILTER (WHERE d.is_best_link) AS best
         FROM derived.entry_link_details d JOIN derived.molecule_link_types t USING (molecule_link_type_id)
         GROUP BY t.name, t.molecule_link_type_id ORDER BY t.molecule_link_type_id""",
+    "similar_by_band": """SELECT floor(tanimoto * 10) / 10 AS band,
+        count(*) FILTER (WHERE molecule_link_type_id = 5) AS scaffold_links,
+        count(*) FILTER (WHERE molecule_link_type_id = 6) AS similar_links
+        FROM derived.entry_link_details WHERE molecule_link_type_id >= 5 GROUP BY 1 ORDER BY 1""",
+    "molecule_links_by_band": """SELECT floor(tanimoto * 10) / 10 AS band,
+        count(*) FILTER (WHERE molecule_link_type_id = 5) AS scaffold,
+        count(*) FILTER (WHERE molecule_link_type_id = 6) AS similar
+        FROM derived.molecule_links WHERE molecule_link_type_id >= 5 GROUP BY 1 ORDER BY 1""",
     "best_by_source": """SELECT activity_source, count(*) AS links,
         count(DISTINCT structure_ligand_instance_id) AS copies
         FROM derived.entry_link_details WHERE is_best_link GROUP BY 1 ORDER BY 1""",
@@ -119,6 +140,7 @@ TABLES = {
       a AS (SELECT DISTINCT ON (src, copy) * FROM t WHERE NOT best AND nseq = 1
         ORDER BY src, copy, {CANDIDATE_ORDER})
     SELECT b.src AS activity_source, CASE
+        WHEN b.band IS DISTINCT FROM a.band THEN 'tanimoto_band'
         WHEN b.site_coverage IS DISTINCT FROM a.site_coverage THEN 'site_coverage'
         WHEN b.has_site_mutation IS DISTINCT FROM a.has_site_mutation THEN 'no_mutation'
         WHEN b.nmatched <> a.nmatched THEN 'matched_sequences'
