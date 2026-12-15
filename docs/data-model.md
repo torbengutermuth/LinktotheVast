@@ -9,7 +9,7 @@ databases are described in the
 ## `core` (implemented)
 
 Defined in [`db/models.py`](../src/linktothevast/db/models.py), created
-by Alembic (`migrations/versions/0002_*` to `0006_*`), and filled by
+by Alembic (`migrations/versions/`, from `0002_*` on), and filled by
 `linktothevast build structure` and `build activity`. Each command
 rebuilds its side completely in one transaction, so the generated keys are
 only stable within one build.

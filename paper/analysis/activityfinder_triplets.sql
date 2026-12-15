@@ -14,7 +14,7 @@
 -- quadruplets on 2026-12-10). Taking the best HSP per sequence pair first and keeping every
 -- ligand-assay row on it (af_union below) gives the published counts exactly. Triplets
 -- (PDB ID, ChEMBL ligand, ChEMBL target) are 50,465 in that set; the paper's 46,287 could
--- not be reproduced with any definition tried (docs/comparison-five-resources-2026-12-10.md).
+-- not be reproduced with any definition tried (docs/reports/comparison-five-resources-2026-12-10.md).
 --
 -- Builds the union, checks the counts, and writes one row per quadruplet as TSV inside the
 -- container (docker cp it out afterwards):

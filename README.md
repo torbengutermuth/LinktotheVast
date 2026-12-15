@@ -7,16 +7,26 @@ registered and linked to each other, targets are linked through BLAST sequence
 comparison, and an activity entry is linked to a structure entry when both
 their molecules and their targets are linked.
 
-The project is at an **early stage**: downloading PDB and ChEMBL data, loading
-it into PostgreSQL, the `core` tables of both sides, and molecule links are
-implemented and tested (see [Database setup](#database-setup) and
-[Downloading and loading data](#downloading-and-loading-data)). Sequence
-comparison and target links are implemented, verified on the 1/10 sample, and
-run on the full data
-([`docs/next-blast-matching.md`](docs/next-blast-matching.md)). Entry links with
-binding-site mutations are implemented and run on the full data
-([`docs/cases.md`](docs/cases.md) case 9). Decisions and open questions are tracked in
-[`docs/decisions.md`](docs/decisions.md).
+The whole pipeline runs on the full data: PDB, ChEMBL 37, BindingDB and PDBbind
+v2020.R1 are loaded, both sides are built, and molecule, target and entry links
+are made. Each entry link includes a binding-site comparison and is ranked for a
+best link per ligand copy. Every build gives its molecules, targets and
+activities stable public IDs (`VASTMOL`, `VASTTAR`, `VASTACT`). The data can be
+exported as files (Parquet and TSV) or as a PDBbind-free database dump, and
+browsed in a Streamlit explorer ([`explorer/`](explorer/README.md)), which runs
+publicly at linktothevast.de.
+
+## Where to start
+
+| To learn | Read |
+| --- | --- |
+| how entries are linked | [Linking model](#linking-model) below, then [`docs/decisions.md`](docs/decisions.md) (the rules, D1–D24) |
+| how the code is organized | [`docs/architecture.md`](docs/architecture.md), [`CLAUDE.md`](CLAUDE.md) (module map and invariants), the README in each package under `src/linktothevast/` |
+| the tables | [`docs/data-model.md`](docs/data-model.md) |
+| worked examples (3QRJ, 1O5M, …) with SQL | [`docs/cases.md`](docs/cases.md) |
+| what each source adds, comparisons, run numbers | [`docs/reports/`](docs/reports/README.md) |
+| what is still open | [`todo.md`](todo.md) and the open questions at the end of `docs/decisions.md` |
+| the manuscript and its numbers | [`paper/`](paper/) (`paper/analysis/`, `paper/make_numbers.py`) |
 
 ## Linking model
 
@@ -30,19 +40,22 @@ binding-site mutations are implemented and run on the full data
 | Measurement | Endpoint (IC50, Ki, Kd, EC50, …) with relation, value, and unit, plus assay information as in ChEMBL (assay type, description, organism, cell line/tissue, source document) |
 | Target | One or more protein sequences |
 
-All activity entries are kept, including those whose target has no sequence
-(e.g. cell lines), together with their source metadata, so they can be
-filtered later.
+Every activity that could be linked is kept, whatever its endpoint or assay
+type, with its source metadata, so it can be filtered later. Activities without
+a structure, or on targets without a protein sequence (cell lines, organisms),
+are not stored.
 
 **Structure entry** = molecule + target + structure identifier
 
 | Part | Definition |
 | --- | --- |
 | Molecule | The ligand, as a molecule in the registration system |
-| Target | All protein chains of the structure. For each ligand, the chains close to it are marked. |
+| Target | All protein chains of the structure. For each ligand copy, the chains close to it are recorded. |
 | Structure identifier | PDB ID, e.g. `2RH1` |
 
-Ligands on the [unwanted-ligand list](src/linktothevast/resources/unwanted_ligands.csv)
+Every PDB entry with a protein chain gets a target, also one without a usable
+ligand, so apo structures can be linked to activity targets (D23). Ligands on
+the [unwanted-ligand list](src/linktothevast/resources/unwanted_ligands.csv)
 (ions, solvents, buffers, detergents, and other crystallization additives)
 don't create structure entries.
 
@@ -63,16 +76,17 @@ these types:
 
 Targets are linked to each other in a separate process:
 
-1. Every single sequence is compared with every other sequence using BLAST.
+1. Every structure sequence is compared with every activity sequence using BLAST.
 2. Two targets are linked if at least one sequence of one target has **≥ 90 %
    sequence identity** to a sequence of the other target. The alignment must
-   also cover ≥ 70 % of the shorter sequence, with an E-value ≤ 1e-10.
+   also cover ≥ 70 % of the shorter sequence, with an E-value ≤ 1e-10. A
+   construct that BLAST splits into several pieces (a fusion insert, a deleted
+   loop) is judged on its chained pieces together.
 3. All target links are kept, and each records how many sequences are linked
    on each side. Example: a structure of a receptor complex built from subunits
    α, β, and γ links both to a ChEMBL target for the αβγ complex (three linked
    sequences) and to a ChEMBL target for subunit α alone (one linked sequence).
-   Both links are kept. Choosing the best match among them is planned as a
-   later step.
+   Both links are kept; the best one is chosen per ligand copy (below).
 
 ### Entry links
 
@@ -81,10 +95,12 @@ A structure entry and an activity entry are linked **only if both** of these exi
 - a molecule link between their molecules, and
 - a target link between their targets.
 
-Each entry link records which molecule link type and which target link
-(identity, number of linked sequences) produced it, and whether the matching
-structure chains are close to the ligand, so you can filter links by the
-strength of their evidence.
+Entry links are made per ligand copy, and only through a protein chain the
+copy touches. Each link records the molecule link type, the identity and
+coverage of the matched sequences, and a comparison of the binding site
+(residues within ~5 Å of the ligand that are substituted or missing in the
+activity's sequence), so links can be filtered by the strength of their
+evidence. For each ligand copy and activity source the best link is marked.
 
 Example: a structure entry for PDB `2RH1` with its ligand carazolol links to a
 ChEMBL Ki measurement for carazolol on the human β2 adrenergic receptor. The
@@ -95,6 +111,10 @@ source records carazolol's stereochemistry, for example `identical` or
 
 `processed_identical` and `stereo_subset` were called `parent` and `set_subset`
 until 2026-12-09 (decision D2); older reports use those names.
+
+Licences: PDB data is CC0, ChEMBL CC BY-SA 3.0, BindingDB CC BY 4.0, UniProt CC
+BY 4.0. PDBbind may not be redistributed, so anything that contains PDBbind rows
+(the `linker` database, the internal export) stays private.
 
 ## Components
 
@@ -112,33 +132,6 @@ until 2026-12-09 (decision D2); older reports use those names.
 
 See [`docs/architecture.md`](docs/architecture.md) for the data flow and
 [`docs/data-model.md`](docs/data-model.md) for the tables.
-
-## Roadmap
-
-1. ~~Download infrastructure for PDB and ChEMBL~~ (done).
-2. Answer the open questions in [`docs/decisions.md`](docs/decisions.md)
-   (review of the flagged unwanted-ligand codes, experimental methods).
-3. **Vertical slice:** PDB + ChEMBL for one target family (for example,
-   kinases or aminergic GPCRs), end to end, against a small committed fixture
-   set.
-4. Add BindingDB and PDBbind; measure how many PDBbind pairs the linker recovers.
-   PDBbind v2020's binding data are an activity source (done, D17, verified on
-   test data; the run on the real files is next). BindingDB's non-ChEMBL
-   measurements are the third (D18, full run 2026-12-08: +1,409 PDB entries
-   with a link; see
-   [`docs/bindingdb-integration-report-2026-12-08.md`](docs/bindingdb-integration-report-2026-12-08.md)).
-5. ~~Move staging data into PostgreSQL~~ (done) and scale to full releases.
-6. ~~Structure and activity entries in `core`~~ (done).
-7. ~~Molecule links (D2)~~ (done).
-8. ~~BLAST between the two sequence tables and target links (D3, D15)~~ (done,
-   full run 2026-12-03 -- see
-   [`docs/next-blast-matching.md`](docs/next-blast-matching.md)).
-9. ~~Fewer trivial scaffold links~~ (done: ≥ 7 heavy atoms or a sugar ring, D2).
-10. ~~Entry links (D4) with binding-site mutations~~ (done, verified on the sample).
-11. ~~Best link per ligand copy~~ (done: molecule level, then binding-site
-    coverage, mutations, matched sequences, bit score, identity, target type; D4).
-12. ~~The full run~~ (done 2026-12-03, 1 h 46 min).
-13. Next: validation against PDBbind.
 
 ## Local development
 
@@ -169,7 +162,7 @@ PostgreSQL runs in Docker (`compose.yaml`). One server holds:
 
 | Database | Contents |
 | --- | --- |
-| `linker` | Schemas `pdb_staging` (built by `load pdb`), `core` and `derived` (Alembic migrations) |
+| `linker` | Staging schemas (`pdb_staging`, `pdbbind_staging`, `bindingdb_staging`, `uniprot_staging`, built by the `load` commands), `core`, `derived` and `ids` (Alembic migrations) |
 | `chembl_<version>` | One per ChEMBL release, restored from EBI's dump by `load chembl`, with the tables in topic schemas (`molecule`, `target`, `assay`, `activity`, …) |
 
 Everything that must be joined lives in `linker`, because PostgreSQL cannot
@@ -196,7 +189,7 @@ has newer versions than Ubuntu's packages; either works.
 cp .env.example .env                 # then set POSTGRES_PASSWORD and the same password in DATABASE_URL
 docker compose up -d                 # start (restarts automatically after reboots)
 docker compose ps                    # STATUS should become "healthy"
-uv run alembic upgrade head          # create schemas core and derived
+uv run alembic upgrade head          # create schemas core, derived and ids
 uv run linktothevast db check   # connection, schemas, ChEMBL databases
 ```
 
@@ -241,11 +234,12 @@ uv run linktothevast download bindingdb  # newest BindingDB_All_<YYYYMM>_tsv.zip
 uv run linktothevast load bindingdb    # into schema bindingdb_staging (~6 min)
 uv run linktothevast status            # what is downloaded and complete
 uv run alembic upgrade head                 # create the core tables (once, and after updates)
-uv run linktothevast build structure   # core.structure_* from pdb_staging (~1 min)
+uv run linktothevast build structure   # core.structure_* from pdb_staging (~4 min)
 uv run linktothevast build activity    # core.activity_* from chembl_<version> (+ PDBbind, BindingDB)
 uv run linktothevast link molecules    # derived.molecule_links (D2)
 uv run linktothevast link sequences    # BLAST, derived.sequence_alignments (D3, needs BLAST+)
 uv run linktothevast link targets      # derived.target_links (D3)
+uv run linktothevast link entries      # derived.entry_links + entry_link_details (D4)
 uv run linktothevast download uniprot  # after the builds: UniProt sequences of the targets' accessions (D21)
 uv run linktothevast load uniprot      # into schema uniprot_staging (explorer: differences in UniProt numbering)
 uv run linktothevast export            # files for sharing: Parquet + TSV with a README (D22); --with-pdbbind: internal only
@@ -320,9 +314,9 @@ D3 amendment of 2026-12-11).
 ≥ 70 % of the shorter sequence, E ≤ 1e-10) and fills `derived.target_links`.
 The hits are cached per content under `DATA_DIR/blast/`, so a rebuild of
 `core` only needs `link sequences --reload-only`, and the link thresholds can
-be changed by running `link targets` again. On the 1/10 sample the search
-takes under two minutes; the run book, the sample results, and the pitfalls
-are in [`docs/next-blast-matching.md`](docs/next-blast-matching.md).
+be changed by running `link targets` again. On the full data the search takes
+about 45 minutes; checks and pitfalls are in
+[`sequences/README.md`](src/linktothevast/sequences/README.md).
 
 `link entries` (run last) links each ligand copy of a structure entry to the
 activity entries whose molecule is linked to it, if a sequence pair that
@@ -356,7 +350,8 @@ the directory appears only when complete (`--replace` overwrites an existing exp
 
 #### A sample for fast iteration
 
-The full builds take about an hour. For iterating, build a tenth of the
+A full rebuild takes about five hours (most of it registering 2.7 million
+activity-side molecules). For iterating, build a tenth of the
 molecules into a separate database (decision D14); related molecules (salts,
 stereoisomers, tautomers) stay together, so the links between them survive:
 
@@ -371,14 +366,15 @@ uv run linktothevast build activity --sample 10
 uv run linktothevast link molecules
 uv run linktothevast link sequences
 uv run linktothevast link targets
+uv run linktothevast link entries
 ```
 
 `CHEMBL_DATABASE_URL` keeps ChEMBL on the shared `chembl_<version>` database.
 `build_info` records the sample, and `link molecules` refuses to link sides
-built from different samples. Every sample also contains the PDB entries and
-ChEMBL targets listed in
+built from different samples. Every sample also contains the PDB entries,
+ChEMBL targets and InChIKey blocks listed in
 [`resources/sample_extras.toml`](src/linktothevast/resources/sample_extras.toml)
-(currently 3QRJ and CHEMBL1862, D14); after editing it, rebuild both sides.
+(D14); after editing it, rebuild both sides.
 
 Run `uv run linktothevast --help` for all options.
 
@@ -417,18 +413,23 @@ docker compose run --rm --entrypoint alembic app upgrade head
 
 ```text
 .
-├── docs/                         Architecture, data model, decisions
-├── compose.yaml                  PostgreSQL server (Docker)
-├── explorer/                     Read-only Streamlit browser for the databases (own uv project)
-├── alembic.ini, migrations/      Alembic migrations for schemas core and derived
+├── README.md, CLAUDE.md, todo.md Overview, module map and invariants, open items
+├── docs/                         Decisions, architecture, data model, cases
+│   └── reports/                  Source integration reports, comparisons, run numbers
+├── compose.yaml, Dockerfile      PostgreSQL server and the CLI image (Docker)
+├── alembic.ini, migrations/      Alembic migrations for schemas core, derived and ids
 ├── src/linktothevast/
 │   ├── cli.py                    Command-line interface
 │   ├── config.py                 Settings (DATA_DIR, DATABASE_URL, CHEMBL_DATABASE_URL)
-│   ├── resources/                Unwanted-ligand list
-│   ├── db/                       Engines, URL helpers, declarative base for core tables
-│   ├── ingestion/sources/        Source adapters
-│   ├── molecules/                Registration and molecule linking
-│   ├── sequences/                BLAST comparison and target linking
-│   └── linking/                  Structure/activity entry linking
+│   ├── resources/                Unwanted ligands, scaffold allow-list, sample extras
+│   ├── db/                       Engines, URL helpers, declarative models for core/derived/ids
+│   ├── ingestion/                Downloads, staging loads, core builds, public IDs
+│   ├── molecules/                Registration and molecule representations
+│   ├── sequences/                BLAST comparison, HSP chaining, binding-site comparison
+│   ├── linking/                  Molecule, target and entry links, best-link selection
+│   ├── registry/                 lwreg-style registry, a cross-check on the sample (D19)
+│   └── export/                   File exports (D22)
+├── explorer/                     Streamlit browser and its public deployment (own uv project)
+├── paper/                        Manuscript, analysis scripts, generated numbers
 └── tests/                        Unit tests, live integration tests, fixtures
 ```

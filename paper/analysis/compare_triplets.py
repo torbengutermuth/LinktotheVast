@@ -25,7 +25,7 @@ it. For every reference triplet the script asks each resource whether it has it:
 - PDBbind v2020: an index line for the PDB entry and the ligand code.
 
 Reference triplets LinktotheVast's ChEMBL links miss are assigned the first pipeline step
-that loses them (as in docs/status-report-2026-12-03.md section 5.2).
+that loses them (as in section 5.2 of the status report of 2026-12-03, now in git history).
 """
 
 from __future__ import annotations

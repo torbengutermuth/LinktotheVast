@@ -6,9 +6,8 @@ non-identical column, query character first, with ``-`` for a gap. Together
 with the alignment's start positions it gives the full residue-by-residue
 alignment without storing the aligned strings.
 
-This is what the binding-site comparison needs (see
-``docs/next-blast-matching.md``): a residue of a PDB chain that is close to a
-ligand is known by its position in the SEQRES sequence
+This is what the binding-site comparison (D4, ``sites.py``) needs: a residue
+of a PDB chain that is close to a ligand is known by its position in the SEQRES sequence
 (``pdb_staging.ligand_neighbor_residues.target_seq_id``), and
 :func:`position_map` says which position of the activity (ChEMBL) sequence it
 is aligned to, or that it is aligned to a gap or lies outside the alignment.

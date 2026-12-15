@@ -20,7 +20,7 @@ Why per source: a PDBbind activity's molecule is the CCD component itself and
 its target is the entry's own construct, so on its own complex it is always
 ``identical`` and aligns with the highest bit score. Ranked together, it would
 replace an equally perfect ChEMBL target by construction, not because its data
-are better (``docs/pdbbind-integration-report-2026-12-03.md`` §5). A copy
+are better (``docs/reports/pdbbind-integration-report-2026-12-03.md`` §5). A copy
 therefore has a best ChEMBL link (the same as without PDBbind) and a best
 PDBbind link.
 

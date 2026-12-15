@@ -25,16 +25,22 @@ downloaded by script. See
 
 - **raw**: downloaded files under `DATA_DIR`, keyed by source and release,
   with checksums. Never modified after download.
-- **staging**: source data in queryable form: schema `pdb_staging` of the
-  `linker` database, and one `chembl_<version>` database per ChEMBL release,
-  restored from EBI's dump (decision D6a).
+- **staging**: source data in queryable form: schemas `pdb_staging`,
+  `pdbbind_staging`, `bindingdb_staging` and `uniprot_staging` of the `linker`
+  database, and one `chembl_<version>` database per ChEMBL release, restored
+  from EBI's dump (decision D6a).
 - **core** (schema `core`, managed by Alembic, filled by `linktothevast
   build structure|activity`): one set of tables per side (D10): molecules
-  (standard InChI), unique sequences, targets, and structure or activity
+  (one per registration hash, D19), unique sequences, targets, and structure or activity
   entries, plus ChEMBL assays and documents (see [`data-model.md`](data-model.md)).
 - **derived** (schema `derived`, managed by Alembic): molecule links, BLAST
-  alignments, target links, and entry links, each tagged with the
-  `pipeline_run` that produced it.
+  alignments, target links, and entry links, rebuilt completely by each link
+  step; `derived.run_info` records what produced them.
+- **ids** (schema `ids`, managed by Alembic, never truncated): the stable
+  public IDs `VASTMOL`, `VASTTAR`, `VASTACT` (D20) and the UniProt accessions
+  per `VASTTAR` (D21). `core` rows point to them, so rebuilds keep the
+  numbers.
+- **exports**: files for sharing under `DATA_DIR/exports/` (D22).
 
 ## Components
 
@@ -89,17 +95,28 @@ sets), so a rebuild of `core` only has to map them onto the new keys
 ligand copy of a structure entry to activity entries through molecule links
 **and** a linked sequence pair on a chain the copy touches, and records the
 evidence from both plus the binding-site mutations (D4).
+`linking/selection.py` marks the best link per ligand copy and activity
+source.
+
+### 5. Public IDs, exports and the explorer
+
+`ingestion/public_ids.py` allocates the public IDs inside each build (D20,
+D21). `src/linktothevast/export/` writes the file exports (D22), with a public
+variant that never contains a PDBbind row. The read-only Streamlit explorer
+lives in [`explorer/`](../explorer/README.md), a separate uv project with its
+own deployment; anonymous visitors of the public site read a PDBbind-free copy
+of the database (D24).
 
 ## Data flow
 
 ```text
-PDB/CCD, PDBbind ──────> structure entries ─┐
-ChEMBL, BindingDB, PDBbind > activity entries ┤
-                                              │
+PDB/CCD ────────────────────> structure entries ─┐
+ChEMBL, BindingDB, PDBbind ──> activity entries ──┤
+                                                  │
               molecules ──> registry ──> molecule links ─┐
               sequences ──> BLAST ────> target links ────┤
                                                          │
-             entry links (molecule link AND target link) ─> validation vs PDBbind
+             entry links (molecule link AND target link) ─> best links, exports, explorer
 ```
 
 Molecule linking and target linking do not depend on each other. Entry

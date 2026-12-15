@@ -1,7 +1,7 @@
 """PDBbind vs ChEMBL on PDBbind's own complexes: where values disagree, and where they agree
 although ChEMBL's link is weak.
 
-Follow-up to docs/pdbbind-integration-report-2026-12-03.md §4.3 (2026-12-07).
+Follow-up to docs/reports/pdbbind-integration-report-2026-12-03.md §4.3 (2026-12-07).
 
 Same document: PDBbind's reference is "<pdb>.pdf", i.e. the primary citation of that PDB
 entry; its DOI / PubMed ID (pdb_staging.entries) is matched to core.activity_documents.

@@ -2,7 +2,7 @@
 
 What adding PDBbind v2020.R1 as a second activity source (decision D17) does to
 the linked dataset. The comparison is against the first full run of the same
-day ([`status-report-2026-12-03.md`](status-report-2026-12-03.md)): same PDB
+day ([`runs.md`](runs.md), "first full run"): same PDB
 release (2026-11-26), same ChEMBL 37, same structure build. Only the activity
 side was rebuilt, with PDBbind, and all link steps were run again.
 

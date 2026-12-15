@@ -341,7 +341,7 @@ def main() -> None:
     pdbbind(val, pcv, af, cmp_, put)
 
     # ------------------------------------------------------------------ BindingDB
-    section("BindingDB [val; cmp; bdb: docs/bindingdb-integration-report-2026-12-08.md]")
+    section("BindingDB [val; cmp; bdb: docs/reports/bindingdb-integration-report-2026-12-08.md]")
     bindingdb(val, af, cmp_, put)
 
     section("five-set Venn diagram [venn: venn_five.py; unit (PDB entry, ligand code)]")

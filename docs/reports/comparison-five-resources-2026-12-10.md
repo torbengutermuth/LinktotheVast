@@ -35,9 +35,8 @@ The comparison asks two questions:
 1. For each published ActivityFinder triplet, which resource has it?
 2. Why does LinktotheVast miss the triplets that BioChemGraph finds?
 
-It replaces the comparisons of 2026-12-03 ([`status-report-2026-12-03.md`](status-report-2026-12-03.md)
-§4–5) and 2026-12-08
-([`comparison-activityfinder-biochemgraph-2026-12-08.md`](comparison-activityfinder-biochemgraph-2026-12-08.md)).
+It replaces the comparisons of 2026-12-03 (status report, §4–5) and 2026-12-08 (with all three
+activity sources); both were removed from the repository and remain in its git history.
 Both of those compared ActivityFinder by its *published entity counts*, because its link list
 was not available. The manuscript (`paper/main.tex`, section "Comparison with Other
 Resources") uses the numbers given here.
@@ -86,7 +85,7 @@ Data:
     instances (7).
 - **18 of the 19 molecule misses have the same InChIKey on both sides but different
   registration hashes.** Over the whole dataset this concerns 39 of 35,944 molecule pairs with
-  the same InChIKey. This is [case 20](cases.md) (cimetidine, `SD9`) and needs the owner's
+  the same InChIKey. This is [case 20](../cases.md) (cimetidine, `SD9`) and needs the owner's
   decision.
 - **PDBbind as a self-test:** 16,242 of 16,263 PDBbind activities link to their own complex.
   All 21 misses are ligand codes that the PDB has since remediated.
@@ -516,7 +515,7 @@ LinktotheVast's ChEMBL links have high-quality links beyond BioChemGraph:
 
 ## 5. Same InChIKey, not linked (case 20)
 
-[`cases.md`](cases.md) case 20 has the details and the options.
+[`cases.md`](../cases.md) case 20 has the details and the options.
 
 Over the whole build, 35,944 pairs of a structure molecule and an activity molecule share
 their standard InChIKey. 39 of them are linked only as `scaffold` (7) or not at all (32):
@@ -603,7 +602,7 @@ By best level:
   - 195 have the paper in ChEMBL but no identical-molecule activity linked to the complex;
   - 183 have different numbers from the same paper, 22 of them off by a factor of 1000.
 
-**Links to other complexes** (`validation.py`, `pb_other_*`; details in `todo.md` item 5):
+**Links to other complexes** (`validation.py`, `pb_other_*`; details in `docs/cases.md` case 21):
 
 - 3,973 PDBbind activities (24 %) also link at levels 1–4 to other PDB entries: 39,062 links
   in 8,039 entries.

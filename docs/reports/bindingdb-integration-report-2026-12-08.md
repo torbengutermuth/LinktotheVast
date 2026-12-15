@@ -351,7 +351,7 @@ taken from the InChI or from the source SMILES, never from a stored `&1`
 CXSMILES.
 
 **Side effect, as expected when the chiral-flag question was postponed**
-(`todo.md` §1): the same compound can be `identical` via BindingDB (absolute)
+(then `todo.md` §1, since fixed by D19): the same compound can be `identical` via BindingDB (absolute)
 but `set_subset` via ChEMBL (flag 0). The enantiomer pair of case 15 is
 merged on the ChEMBL side.
 

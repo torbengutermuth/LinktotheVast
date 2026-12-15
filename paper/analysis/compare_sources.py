@@ -3,7 +3,8 @@
 Usage: uv run python compare.py <database>   (linker; BioChemGraph report of 2026-11-29)
 Writes compare_<database>.json next to this file. Read-only except for session temp tables.
 
-The comparison of 2026-12-03 (docs/status-report-2026-12-03.md §4, §5) counted ChEMBL IDs.
+The comparison of 2026-12-03 (the status report of that day, now in git history) counted
+ChEMBL IDs.
 PDBbind and BindingDB rows have no ChEMBL molecule or target, so here the units are
 source-independent:
 - molecule = standard InChIKey of the activity molecule;

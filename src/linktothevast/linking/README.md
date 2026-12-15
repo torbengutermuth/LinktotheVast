@@ -70,9 +70,10 @@ earlier step empties the entry links.
 
 ## Validation
 
-PDBbind pairs serve as ground truth. Each run reports how many PDBbind pairs
-are recovered, broken down by molecule link type and target identity, so the
-effect of threshold changes can be compared.
+PDBbind's and BindingDB's own complexes serve as ground truth (D9): how many
+of them are recovered through another source's activities, by molecule link
+type and target identity. The queries are in `paper/analysis/validation.py`;
+the results in `docs/reports/`.
 
 [`sides.py`](sides.py) holds the check that both sides come from comparable
 builds (the same sample, D14, and the same tautomer limit, D13), shared by

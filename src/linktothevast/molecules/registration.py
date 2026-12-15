@@ -228,8 +228,8 @@ def _remove_hs(mol: Chem.Mol) -> Chem.Mol:
     """Explicit hydrogens removed, also those that define double-bond stereo.
 
     RDKit's default keeps them, so a CCD imine drawn ``[H]/N=C(/N)`` kept its H and
-    C=N stereo and never matched ``N=C(N)`` (``docs/cases.md`` case 13, ``todo.md``
-    §2). Without the H such a bond has no stereo (amidines and guanidines
+    C=N stereo and never matched ``N=C(N)`` (``docs/cases.md`` case 13).
+    Without the H such a bond has no stereo (amidines and guanidines
     interconvert); C=C stereo moves to the remaining neighbour and is kept.
     """
     params = Chem.RemoveHsParameters()

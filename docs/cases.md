@@ -451,7 +451,7 @@ GROUP BY t.molecule_link_type_id, t.name ORDER BY t.molecule_link_type_id;
 ## 9. Link report: the full data
 
 *Added 2026-12-03, `linker` (PDB release 2026-11-26, ChEMBL 37), after the
-first full run (`next-blast-matching.md` §2b). Same definitions as case 8.*
+first full run (`reports/runs.md`). Same definitions as case 8.*
 
 ### At a glance
 
@@ -573,8 +573,8 @@ GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
 ## 10. BioChemGraph comparison: what we miss and what we add
 
 *Added 2026-12-03, `linker` against the BioChemGraph bioactivity reports of
-2026-11-29. Full numbers in
-[`status-report-2026-12-03.md`](status-report-2026-12-03.md) §5.*
+2026-11-29. The full comparison of that day was superseded by
+[`reports/comparison-five-resources-2026-12-10.md`](reports/comparison-five-resources-2026-12-10.md).*
 
 We recover 19,914 of BioChemGraph's 21,583 (PDB, ChEMBL target, ChEMBL
 molecule) triplets (92.3 %). Four cases explain most of the differences:
@@ -612,7 +612,7 @@ WHERE p.smiles LIKE '%[H]%' LIMIT 20;
 ## 11. PDBbind against ChEMBL: 1BL6 and 1IEP (best-link selection, D17)
 
 After adding PDBbind v2020.R1 (full run, 2026-12-03; report in
-[`pdbbind-integration-report-2026-12-03.md`](pdbbind-integration-report-2026-12-03.md)),
+[`reports/pdbbind-integration-report-2026-12-03.md`](reports/pdbbind-integration-report-2026-12-03.md)),
 a ligand copy can be linked to a ChEMBL target and to the PDBbind target of its
 own entry. Both are often perfect, and the target ranking (D4) then decides by
 bit score.
@@ -646,7 +646,7 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ORDER BY 1, target_rank;
 ## 12. PDBbind and ChEMBL from the same paper: disagreements and weak links
 
 Follow-up of 2026-12-07
-([`pdbbind-chembl-value-agreement-2026-12-07.md`](pdbbind-chembl-value-agreement-2026-12-07.md)).
+([`reports/pdbbind-chembl-value-agreement-2026-12-07.md`](reports/pdbbind-chembl-value-agreement-2026-12-07.md)).
 PDBbind's reference `<pdb>.pdf` names a PDB entry, and that entry's primary
 citation (DOI, PubMed ID) finds the ChEMBL document. So PDBbind and ChEMBL
 values can be compared within the same paper.
@@ -689,7 +689,7 @@ WHERE p.source = 'pdbbind' AND p.pdbbind_pdb_id IN ('3VQU', '1M2Q', '4R4T', '4NI
 ## 13. 1U6Q: explicit imine hydrogen hides a stereo match (molecule linking)
 
 Found 2026-12-07 while attributing PDBbind/ChEMBL differences
-([`pdbbind-chembl-value-agreement-2026-12-07.md`](pdbbind-chembl-value-agreement-2026-12-07.md) §5.4).
+([`reports/pdbbind-chembl-value-agreement-2026-12-07.md`](reports/pdbbind-chembl-value-agreement-2026-12-07.md) §5.4).
 CCD **745** (1U6Q, an amidine) and ChEMBL's compound have the same InChI
 connectivity (`NQRIWXVAIWPBEM`), and PDBbind and ChEMBL give it the same value
 from the same paper. Yet the molecules link only as `scaffold`. The CCD stereo
@@ -767,8 +767,8 @@ acid. The (R) enantiomer binds tightly, the (S) one weakly:
   agrees with PDBbind.
 - The flag is no exception here: where a BindingDB name has a CIP label, the
   drawing agrees with it for 98.3 % of `|r|` monomers and 98.5 % of the
-  others (`docs/bindingdb-integration-report-2026-12-08.md` §6).
-- **ChEMBL** has the same problem through its chiral flag (`todo.md` §1):
+  others (`docs/reports/bindingdb-integration-report-2026-12-08.md` §6).
+- **ChEMBL** has the same problem through its chiral flag (fixed since by D19, case 17):
   both compounds have chiral flag 0, so both are `&1` with one CXSMILES, and
   ChEMBL's values (0.6 to 810 nM) link to both structures as `set_subset`. A
   third ChEMBL molecule without stereo (IC50 2.97 nM) also links as
@@ -1120,7 +1120,7 @@ ORDER BY 1, 2;
 
 ## 19. BindingDB 704137 and 704138: the canonical tautomer merges two enantiomers (D13, D19)
 
-Found in the full run of 2026-12-09 (`docs/decisions.md` D19, "Full run"). Among
+Found in the full run of 2026-12-09 (numbers in `docs/reports/runs.md`, 2026-12-09). Among
 the molecules merged by registration hash, 15 groups have InChIKeys that differ
 only in the stereo layer. 14 of them are stereoisomers that should stay apart.
 
@@ -1188,8 +1188,7 @@ drawing again, as before D19.
 **Full data (2026-12-10):** the rebuilt `linker` splits all 14 groups as well; of the
 merges that differ only in the InChIKey's stereo layer, 3158/3159 is the only one left
 (15 before). Two ChEMBL molecule links more (`stereo_subset` 5,417, `stereo_different`
-6,525); entry links and best links unchanged in every type (D19 "Full run with the fourth
-step").
+6,525); entry links and best links unchanged in every type (`docs/reports/runs.md`, 2026-12-10).
 
 **Look it up** (in `linker`): the merges are listed in
 `data/builds/activity/molecule_duplicates.csv` and
@@ -1199,7 +1198,7 @@ same first InChIKey block).
 ## 20. Cimetidine is not linked to itself: same InChIKey, different registration (D19)
 
 Found in the comparison with BioChemGraph (2026-12-10,
-`docs/comparison-five-resources-2026-12-10.md`): BioChemGraph links `SD9` in 9R10 to CHEMBL30
+`docs/reports/comparison-five-resources-2026-12-10.md`): BioChemGraph links `SD9` in 9R10 to CHEMBL30
 (cimetidine; target CHEMBL1743126) by identical InChIKeys
 (`AQIXAKUUQRKLND-UHFFFAOYSA-N` on both sides), but `derived.molecule_links` has **no link
 at all** between them, not even `scaffold` (cimetidine has a ring).
@@ -1259,8 +1258,8 @@ WHERE NOT EXISTS (SELECT 1 FROM derived.molecule_links l
 ## 21. 2VT4: a PDBbind value reaches β1-receptor structures that PDBbind lacks (D17)
 
 A case where PDBbind as an activity source of LinktotheVast gives PDBbind's curated values
-more reach than PDBbind itself has. Found on 2026-12-10 in the full build (`todo.md` item 5;
-paper section "PDBbind").
+more reach than PDBbind itself has. Found on 2026-12-10 in the full build (queries `pb_other_*` in
+`paper/analysis/validation.py`; paper section "PDBbind").
 
 **2VT4** is the turkey β1-adrenergic receptor (SIFTS: P07700, chains A–D) with cyanopindolol
 (`P32`, four copies). It has **no line in the PDBbind v2020 index**, and neither ChEMBL nor
@@ -1322,7 +1321,7 @@ levels to the value of another complex.
   links show as `identical`.
 - A ChEMBL compound curated as a racemate would link as `stereo_subset`.
 - Using the notes ("racemic mixture" → register as a racemate; "Incomplete ligand",
-  "Different protein in assay" → flags) is `todo.md` item 7.
+  "Different protein in assay" → flags) is open (`todo.md`, "PDBbind's index notes").
 
 **Look it up** (in `linker`):
 
@@ -1400,8 +1399,8 @@ anyway; the site check would flag an `identical` link on this protein the same w
   (94.9 %, 96.4 % coverage).
 
 This is the GPCR-fusion group of the comparison report
-(`docs/comparison-five-resources-2026-12-10.md` §4.2) and the open decision on merging HSPs
-(D3/D15, `todo.md` item 3, case 10).
+(`docs/reports/comparison-five-resources-2026-12-10.md` §4.2) and the open decision on merging HSPs
+(D3/D15, case 10; decided 2026-12-11: chained HSPs, D3).
 
 **Decided and implemented on 2026-12-11** (owner: "fix 4 and flag links without binding
 site coverage"; D3 amendment, D4):

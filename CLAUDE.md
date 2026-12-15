@@ -11,48 +11,13 @@ molecules are linked (RDKit-based registry: `identical` / `processed_identical` 
 (BLAST, ≥ 90 % identity, ≥ 70 % coverage of the shorter sequence, E ≤ 1e-10, over the
 pair's chained HSPs since 2026-12-11).
 
-**Status:** early. Implemented: downloading PDB and ChEMBL, loading them into
-PostgreSQL (`pdb_staging`, `chembl_<v>`), and building the `core` tables
-(`structure_*`, `activity_*`: molecules identified by RDKit registration hash, with
-standard InChI, CXSMILES and parts, targets as protein sequences, entries; decisions D10,
-D11, D19, `docs/data-model.md`). Molecule
-registration lives in `molecules/registration.py`. Molecule links
-(`derived.molecule_links`, D2/D13, `linking/molecule_links.py`) are
-implemented. The BLAST comparison (`sequences/`, `link sequences`) and target
-links (`linking/target_links.py`, `link targets`, D3/D15) are implemented and
-verified on the 1/10 sample (2026-12-03, results in
-`docs/next-blast-matching.md` §2a) and run on the full data (§2b). Activity
-targets have one variant target per variant sequence (D16). Entry links with
-binding-site mutations (`linking/entry_links.py`, `link entries`, D4) are
-implemented, verified on the sample, and run on the full data (2026-12-03,
-`docs/cases.md` case 9). PDBbind v2020's binding data are a second activity
-source (D17, `ingestion/sources/pdbbind/`, `download|load pdbbind`, built
-inside `build activity`). The data are v2020.R1 (`data/pdbbind/2020/index.tar.gz`,
-downloaded by hand), loaded into `pdbbind_staging` and run on the full data on
-2026-12-03 (`docs/pdbbind-integration-report-2026-12-03.md`). Best links are
-ranked per activity source (D4 step 4); `link entries --selection-only`
-re-ranks existing links in about a minute. BindingDB is the third activity source (D18,
-`ingestion/sources/bindingdb/`, `download|load bindingdb`, built inside `build activity`
-without its ChEMBL imports; release 202612 loaded into `bindingdb_staging` and run on the full
-data 2026-12-08, `docs/bindingdb-integration-report-2026-12-08.md`; stereo read as absolute).
-Molecule registration (D19, Proposed, branch `lwreg`, sample and full data 2026-12-09): the `core`
-builds register molecules with RDKit's registration hash instead of `chembl_structure_pipeline`
-(ChEMBL from `canonical_smiles`, stereo absolute unless `chirality = 0`; molecules deduplicated
-by hash, migration 0017), and `link molecules` joins `identical`/`processed_identical` on the
-hashes (D19 "Full run", 2026-12-09). The canonical tautomer merged 14 groups of
-stereoisomers there (`docs/cases.md` case 19); the fix (D19
-fourth step: among the canonical skeleton's stereo forms the one closest to the drawing) and
-stable public IDs (D20, schema `ids`, migration 0018) with UniProt accessions per VASTTAR (D21,
-SIFTS as fourth PDB part, migration 0019; their UniProt sequences in `uniprot_staging`,
-`download|load uniprot`) are built on the sample and the full `linker` (2026-12-10, at 0019,
-data release `2026.12`; D19 "Full run with the fourth step"). `registry build|compare` (schema `registry`, lwreg's tables, sample
-only) is the cross-check (`docs/cases.md` case 17). On 2026-12-11 the D3 amendment (chained HSPs, `sequences/hsp_chain.py`), the
-`site_outside_match` flag (D4) and the ChEMBL family/name tables for the explorer (migrations
-0020, 0021) were run on the sample and the full `linker` (link steps again; the ChEMBL tables
-filled once for the existing builds, filled by `build activity` from now on). On 2026-12-12 the structure side
-was widened to every PDB entry with a protein chain (D23, migration 0022,
-`core.structure_pdb_entries`): entries without a usable ligand get chains, sequences, a target
-and target links, but no structure entries; run on the sample and the full `linker`.
+**Status:** the whole pipeline runs on the full data (`linker`, Alembic head 0022, data
+release `2026.12`): PDB, ChEMBL 37, BindingDB 202612 and PDBbind v2020.R1 are loaded, both
+`core` sides are built with RDKit registration (D19), and molecule, target and entry links,
+public IDs (D20), UniProt accessions (D21), the file exports (D22) and the structure side for
+every PDB entry with a protein chain (D23) are in place. The public explorer (D24) runs at
+linktothevast.de. Open work is in `todo.md`; the rules are in `docs/decisions.md`, the numbers of
+each run in `docs/reports/runs.md`.
 
 ## Commands
 
@@ -92,7 +57,7 @@ uv run linktothevast export [--with-pdbbind] [--out DIR] [--replace]   # D22: Pa
 docker compose up -d                     # PostgreSQL 18 (compose.yaml), from the repo root
 docker compose build app                 # CLI image (Dockerfile), profile "cli"
 docker compose run --rm app <command>    # e.g. status, load pdb; DB host is "postgres"
-uv run alembic upgrade head              # migrations for schemas core, derived
+uv run alembic upgrade head              # migrations for schemas core, derived, ids
 uv run alembic revision --autogenerate -m "..."
 
 cd explorer && uv run streamlit run app.py   # read-only data browser (own uv project, explorer/README.md)
@@ -119,38 +84,28 @@ The repo already has thorough docs. Read them instead of re-deriving, and
 **keep them in sync when behaviour changes** (every commit so far updated
 docs alongside code):
 
-- `README.md`: linking model, CLI usage, roadmap
+- `README.md`: linking model, CLI usage, where to start
+- `todo.md`: only what is still open (owner decisions, data issues, public site)
 - `docs/cases.md`: worked structure/activity cases (3QRJ, 1O5M, 1NSG, ...)
   with numbers and lookup queries; **append every new case discussed**
-- `docs/pdbbind-integration-report-2026-12-03.md`: what PDBbind (D17) adds,
-  validation against PDBbind (D9), and the best-link side effect
-- `docs/pdbbind-chembl-value-agreement-2026-12-07.md`: PDBbind vs ChEMBL
-  values on the same complexes, same-paper matching via the reference entry's
-  citation, and agreeing values behind weak links
-- `docs/bindingdb-integration-report-2026-12-08.md`: what BindingDB (D18) adds,
-  validation against its own complexes (D9), overlap with ChEMBL (same papers;
-  patents ChEMBL imported from BindingDB, Q12), and why `|r|` is ignored
-- `docs/status-report-2026-12-03.md`: state after the first full run, dataset
-  overview, comparison with ActivityFinder and BioChemGraph, issues found
-- `docs/comparison-activityfinder-biochemgraph-2026-12-08.md`: the same
-  comparison with all three activity sources (source-independent units)
-- `docs/comparison-five-resources-2026-12-10.md`: ActivityFinder's published triplets
-  (reconstructed from its ActivityDB dump) and BioChemGraph's against LinktotheVast,
-  BindingDB and PDBbind on the D19 build, with every BioChemGraph miss explained; the
-  scripts behind the manuscript's numbers are in `paper/analysis/`, and
-  `paper/make_numbers.py` writes `paper/numbers.tex` from their output
-- `docs/next-blast-matching.md`: what the BLAST step does, the run book for
-  the first real run, the verification SQL, and the risks (written 2026-12-02)
-- `docs/decisions.md`: accepted/proposed decisions D1–D24 and open questions
+- `docs/reports/`: dated snapshots, not updated afterwards (index in its README):
+  `runs.md` (the numbers of every run behind a decision; add a section for each new run),
+  the PDBbind (D17) and BindingDB (D18) integration reports, the PDBbind/ChEMBL value
+  agreement, and the five-resource comparison behind the manuscript (scripts in
+  `paper/analysis/`; `paper/make_numbers.py` writes `paper/numbers.tex`)
+- `docs/decisions.md`: the current rule of each decision D1–D24 (amendments folded in,
+  replaced rules under *History*, run numbers in `reports/runs.md`) and open questions
   (Q10: 34 `review` unwanted-ligand codes; Q11: experimental methods;
   Q12: BindingDB patent rows that ChEMBL imported). Check
   here before making a design choice. Decisions marked *Accepted* belong to
   the project owner; don't silently change them.
 - `docs/architecture.md`: storage layers (raw → staging → core → derived), component boundaries
-- `docs/data-model.md`: proposed PostgreSQL schema for `core`/`derived` (not implemented)
+- `docs/data-model.md`: the PostgreSQL schema of `core`/`derived`/`ids`
 - `src/linktothevast/ingestion/README.md`: PDB/ChEMBL download and load details, `pdb_staging` table list, chain-ID conventions
 - `src/linktothevast/db/README.md`: database/schema layout, migrations workflow
 - `src/linktothevast/resources/README.md`: unwanted-ligand CSV columns and `status` semantics
+- `src/linktothevast/sequences/README.md`: BLAST run, checks after a run (SQL), pitfalls
+- `explorer/README.md`: the Streamlit explorer, its public deployment and server updates
 - `tests/README.md`: test layout and fixture refresh
 
 ## Architecture (implemented parts)
@@ -281,7 +236,7 @@ Key invariants to preserve when touching ingestion:
 - **Core builds** (`build structure|activity`) stage into session `TEMP`
   tables, then TRUNCATE and refill one side's `core` tables in a single
   transaction; generated keys are only stable within a build. Only linkable
-  activities are kept (structure that standardizes + protein-sequence target).
+  activities are kept (structure that registers + protein-sequence target).
   Molecules without a linkable part (D12) are not stored, so they give no
   entries; downstream code must use only parts with `is_linkable`.
   Builds `TRUNCATE ... CASCADE`, which also empties `derived.molecule_links`,
@@ -302,8 +257,8 @@ Key invariants to preserve when touching ingestion:
   `core` rows only point to them, so a rebuild keeps every number. Change `core` tables in `db/models.py` plus an Alembic migration;
   `test_migrations_match_the_models` runs `alembic check`.
 - **Activity sources (D17, D18):** activity-side rows have a `source` (`chembl`,
-  `pdbbind`, `bindingdb`). Molecules are unique per (source, InChIKey), never merged across
-  sources (source IDs `pdbbind:<comp_id>` in the shared standardization step;
+  `pdbbind`, `bindingdb`). Molecules are unique per (source, registration hash), never merged
+  across sources (source IDs `pdbbind:<comp_id>` in the shared registration step;
   `insert_molecules(..., by_source=True)`). PDBbind rows are numbered after
   ChEMBL's, in the same build, and only reach `pdbbind_staging` through temp
   tables, so `build activity` works without it. Adding PDBbind changes the
@@ -312,7 +267,7 @@ Key invariants to preserve when touching ingestion:
   than the activity build's PDBbind rows (`linking/sides.py`). BindingDB rows
   (`bindingdb:<monomer_id>`) leave out `Curation/DataSource = ChEMBL`; BindingDB
   SMILES are ChemAxon CXSMILES, read with absolute stereo
-  (`standardize.CXSMILES`); their `|r|` flag carries no information in
+  (`registration.CXSMILES`); their `|r|` flag carries no information in
   BindingDB (D18, report §6) and is ignored, as RDKit does.
 - **Unwanted ligands:** only `status = exclude` codes are excluded. `review`
   codes are deliberately kept until the owner decides them (Q10).
