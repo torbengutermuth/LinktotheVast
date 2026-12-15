@@ -27,7 +27,7 @@ Every session is opened with `default_transaction_read_only=on` and a
 | **Entry links** | `derived.entry_link_details` (with the activity's `VASTACT…`, D20) filtered by activity target, PDB IDs, ligand (CCD), activity molecule, link type, source, best links, and binding-site mutation. Select a row to see both molecules drawn, the activity value, assay, document, and every column. |
 | **Compare molecules** | Two molecules (any identifier above, or `a:<id>` / `s:<id>` for core keys) drawn in the same orientation. Atoms outside their maximum common substructure are yellow; common atoms whose CIP label differs are green. Also shows Tanimoto similarity, a property table with differences marked (formula, weight, stereocentres, enhanced stereo, InChIKey blocks, scaffold), and what the database holds for the pair: molecule links and entry links (structure × activity), targets measured for both with the pChEMBL difference (activity × activity), or shared PDB entries (structure × structure). |
 | **Compare targets** | Two targets (ChEMBL target ID, UniProt accession, name, PDB ID, `a:<id>` / `s:<id>`): metadata side by side; a pairwise alignment of every sequence pair (Biopython, global with free end gaps, BLOSUM62) with identity, coverage, and substitutions numbered in A or B; for a structure × activity pair, the stored D3 target link, BLAST matches, and entry links. For two activity targets it shows the molecules measured on both, with a pChEMBL scatter plot (selectivity); for two structure targets, their shared ligands. |
-| **Tables & SQL** | Any table of any database, with a column filter, a free `WHERE` condition, sorting, and paging, plus a SQL box. |
+| **Tables & SQL** | Any table of any database, with a column filter, a free `WHERE` condition, sorting, and paging, plus a SQL box. On a public explorer only after a login. |
 | **About & licences** | What the data are, versions, licences and attribution of each source. |
 
 ChEMBL gives one target ID to a protein and all its variants (CHEMBL1862 is
@@ -144,7 +144,7 @@ the local explorer connects with `DATABASE_URL` and shows everything.
 |---|---|---|
 | PostgreSQL role | `explorer_public` | `explorer_licensed` |
 | reads | views in `pub_core`, `pub_derived`, `pub_ids` (the `core`/`derived`/`ids` tables without PDBbind rows), `pdb_staging`, `bindingdb_staging` | `core`, `derived`, `ids`, all staging schemas incl. `pdbbind_staging` |
-| free SQL, free `WHERE` | no | yes |
+| the Tables & SQL page (raw tables, free SQL, free `WHERE`) | no | yes |
 
 [`deploy/sql/linker_access.sql`](deploy/sql/linker_access.sql) creates the
 views. They drop PDBbind activity entries and their details, PDBbind

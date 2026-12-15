@@ -1,8 +1,9 @@
 """Tables & SQL: browse any table of any database, or run read-only SQL.
 
-On a public explorer, anonymous visitors browse what their role may read (the PDBbind-free
-pub_core / pub_derived views, staging, ChEMBL) with column filters only; free SQL and the
-free WHERE condition need a login."""
+On a public explorer only logged-in users have this page (app.py leaves it out of the
+navigation for anonymous visitors, and the page stops for them too, e.g. after a logout or
+from an old link): raw tables and free SQL are the most expensive thing a visitor can ask
+for, and the other pages show the same data."""
 
 from __future__ import annotations
 
@@ -16,15 +17,12 @@ from common import databases, licensed, query, run, show_table, sidebar
 linker_db = sidebar()
 st.title("Tables & SQL")
 
+if not licensed():
+    st.info("Tables & SQL is for logged-in users (sidebar).")
+    st.stop()
+
 dbs = databases()
-if licensed():
-    browse, sql_tab = st.tabs(["Browse a table", "SQL"])
-else:
-    browse, sql_tab = st.container(), None
-    st.caption(
-        "core and derived appear as pub_core and pub_derived: the same tables without PDBbind "
-        "rows. Free SQL needs a login (sidebar)."
-    )
+browse, sql_tab = st.tabs(["Browse a table", "SQL"])
 
 
 def quote(name: str) -> str:
@@ -80,12 +78,8 @@ with browse:
     val = c[2].text_input("Value", key="tb_val")
     order = c[3].selectbox("Order by", ["(none)", *cols.column_name], key="tb_order")
     c = st.columns([4, 1, 1, 1, 1])
-    raw_where = (
-        c[0].text_input(
-            "Extra WHERE condition (SQL)", key="tb_where", placeholder="e.g. source = 'bindingdb'"
-        )
-        if licensed()
-        else ""
+    raw_where = c[0].text_input(
+        "Extra WHERE condition (SQL)", key="tb_where", placeholder="e.g. source = 'bindingdb'"
     )
     desc = c[1].checkbox("Descending", key="tb_desc")
     page_size = c[2].selectbox("Rows", [25, 50, 100, 250, 500], index=2, key="tb_size")
@@ -139,29 +133,28 @@ with browse:
             n = run(db, f"SELECT count(*) FROM {quote(schema)}.{quote(table)} {where_sql}", params)
         st.write(f"{int(n.iat[0, 0]):,} rows")
 
-if sql_tab is not None:
-    with sql_tab:
-        c = st.columns([1, 1, 1])
-        db = c[0].selectbox("Database", dbs, index=dbs.index(linker_db), key="sql_db")
-        max_rows = c[1].number_input("Max rows", 10, 100_000, 1000, step=500, key="sql_max")
-        draw = c[2].checkbox("Draw molecules", True, key="sql_draw")
-        sql = st.text_area(
-            "Read-only SQL",
-            height=180,
-            key="sql_text",
-            placeholder="SELECT pdb_id, comp_id, chembl_activity_id "
-            "FROM derived.entry_link_details WHERE is_best_link LIMIT 20",
-        )
-        st.caption(
-            "Sessions are read-only with a 5-minute statement timeout. ChEMBL tables are found "
-            "without a schema prefix (the database's search_path covers its topic schemas)."
-        )
-        if st.button("Run", type="primary", key="sql_run") and sql.strip():
-            start = time.time()
-            try:
-                df = run(db, sql, max_rows=int(max_rows))
-            except exc.DBAPIError as e:
-                st.error(str(e.orig).strip())
-            else:
-                st.caption(f"{len(df)} rows in {time.time() - start:.1f} s")
-                show_table(df, draw=draw, key="sql_rows", height=650)
+with sql_tab:
+    c = st.columns([1, 1, 1])
+    db = c[0].selectbox("Database", dbs, index=dbs.index(linker_db), key="sql_db")
+    max_rows = c[1].number_input("Max rows", 10, 100_000, 1000, step=500, key="sql_max")
+    draw = c[2].checkbox("Draw molecules", True, key="sql_draw")
+    sql = st.text_area(
+        "Read-only SQL",
+        height=180,
+        key="sql_text",
+        placeholder="SELECT pdb_id, comp_id, chembl_activity_id "
+        "FROM derived.entry_link_details WHERE is_best_link LIMIT 20",
+    )
+    st.caption(
+        "Sessions are read-only with a 5-minute statement timeout. ChEMBL tables are found "
+        "without a schema prefix (the database's search_path covers its topic schemas)."
+    )
+    if st.button("Run", type="primary", key="sql_run") and sql.strip():
+        start = time.time()
+        try:
+            df = run(db, sql, max_rows=int(max_rows))
+        except exc.DBAPIError as e:
+            st.error(str(e.orig).strip())
+        else:
+            st.caption(f"{len(df)} rows in {time.time() - start:.1f} s")
+            show_table(df, draw=draw, key="sql_rows", height=650)
