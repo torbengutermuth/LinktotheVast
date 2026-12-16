@@ -269,8 +269,8 @@ def main() -> None:
     put("tUniprot", "2\\,min")
     put("tTotal", "6\\,h\\,3\\,min", "4 h 43 min of 2026-12-10, link steps of 2026-12-15")
     put("tAF", "123.5\\,h", "[af]")
-    put("nUnitTests", "297", "uv run pytest --collect-only (2026-12-10)")
-    put("nIntegrationTests", "17", "uv run pytest --collect-only -m postgres")
+    put("nUnitTests", "338", "uv run pytest tests/unit --collect-only (2026-12-15)")
+    put("nIntegrationTests", "18", "uv run pytest --collect-only -m postgres")
 
     # ------------------------------------------------------------------ dataset
     section("dataset, all methods [cmp: compare_sources]")

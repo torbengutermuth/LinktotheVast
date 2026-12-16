@@ -45,15 +45,18 @@ integration}
 
 % ======================================================================== abstract
 \begin{abstract}
-Protein--ligand structures and the binding data measured for the same complexes live in
-separate resources. Linking them is the basis of structure-based affinity models and of many
-analyses in medicinal chemistry, yet existing links are either manual and not scalable or automated but retain significant shortcomings. We present \ltv, an open
+Protein--ligand structures and the binding data measured for the same complexes are usually
+kept in separate resources. Linking them is the basis of structure-based affinity models and of
+many analyses in medicinal chemistry, yet existing links are either manual and not scalable or
+automated but retain significant shortcomings. We present \ltv, an open
 pipeline that links every ligand copy in the Protein Data Bank (PDB) to measured activities
 from ChEMBL, BindingDB, and PDBbind, and records for each link how well molecule, target, and
-binding site agree. Molecules are registered with RDKit's registration hash and compared on
-five levels (identical, identical after salt stripping, stereo subset, other stereoisomer, and
-Bemis--Murcko scaffold) by comparison of precomputed hashes and representations, and on a sixth
-by fingerprint similarity (Tanimoto $\geq$\,\thrTanimoto); targets are linked through BLAST alignments of all chain sequences
+binding site agree. Molecules are registered with RDKit's registration hash and compared on six
+levels of decreasing specificity: five by equality of precomputed hashes and representations
+(identical molecules, identical parts after mixtures are split and neutralized, a subset of the
+same stereoisomers, another stereo relation, and a shared Bemis--Murcko scaffold) and one by
+fingerprint similarity (Morgan, Tanimoto $\geq$\,\thrTanimoto); targets are linked through
+BLAST alignments of all chain sequences
 ($\geq$\,\thrIdentity identity over $\geq$\,\thrCoverage of the shorter sequence); and every
 link requires the ligand to touch a matched chain, whose binding-site residues are checked for
 mutations against the measured protein. On PDB release \pdbRelease, ChEMBL~\chemblVersion,
@@ -64,8 +67,8 @@ molecules, targets, and activities. At the four specific molecule levels the dat
 high-quality subset retains \nPdbHq PDB entries with \nActHq activities. On the
 (PDB entry, ChEMBL molecule, ChEMBL target) triplets of the ActivityFinder publication,
 \ltv's ChEMBL links contain \tAfFoundSpecificPct at the four specific levels, and with any
-source it links \tAfFoundPairSpecificPct of their PDB entry--ligand pairs at these levels; it recovers \bcgFoundPct of BioChemGraph's links
-and \pbSelfLinkedPct of PDBbind's complexes.
+source it links \tAfFoundPairSpecificPct of their PDB entry--ligand pairs at these levels; it
+recovers \bcgFoundPct of BioChemGraph's links and \pbSelfLinkedPct of PDBbind's complexes.
 \end{abstract}
 
 % ======================================================================== introduction
@@ -91,8 +94,11 @@ recorded. StrAcTable\cite{Gutermuth2026StrAcTable} builds on such links to assem
 structure--activity tables automatically. Each approach makes a trade-off between recall and
 reliability, and most of them return links without saying how good each one is.
 
-\ltv expands the mehodology first developed by ActivityFinder: it keeps every link that passes generous rules and annotates each with what it would take to trust it --- how the molecules relate, how well the sequences align, whether the ligand touches the matched chain, and whether the residues around the ligand are those of the measured protein. 
-Filtering then becomes a query instead of a rebuild. 
+\ltv expands the methodology first developed by ActivityFinder: it keeps every link that
+passes generous rules and annotates each with what it would take to trust it --- how the
+molecules relate, how well the sequences align, whether the ligand touches the matched chain,
+and whether the residues around the ligand are those of the measured protein.
+Filtering then becomes a query instead of a rebuild.
 The pipeline treats ChEMBL, BindingDB, and PDBbind as activity sources, runs on
 a single desktop computer in \tTotal, and is open source.
 
@@ -208,18 +214,24 @@ UniProt & \uniprotRelease & CC BY 4.0 & sequences of the annotated accessions \\
 For each PDB entry, every non-polymer ligand instance becomes a ligand copy of a structure
 entry; copies of the same CCD component in one entry share the entry. The structure target is
 the set of all distinct protein sequences of the entry, and entries with the same sequence set
-share one target (\nStructureTargets targets for \nStructureEntries structure entries). For
-each copy and each protein chain it touches, the minimum distance and the neighbouring residues
-are stored; this contact information is what later restricts links to chains at the ligand.
+share one target. Targets and chain sequences are built for every PDB entry with a protein
+chain, whether or not it holds a ligand that can be linked (\nStructureTargets targets over
+\nStructureSequences distinct sequences), so that an entry is in the database even when nothing
+links to it. For each copy and each protein chain it touches, the minimum distance and the
+neighbouring residues are stored; this contact information is what later restricts links to
+chains at the ligand.
 
 Ligands on an exclusion list of buffer components, ions, solvents, and crystallization
 additives (started from the ActivityFinder supporting information) do not form structure
-entries. Covalently bound ligands are kept and flagged, as is the RCSB ``ligand of interest''
-annotation; neither influences linking. Experimental method and resolution are recorded but
-not filtered, so that all methods (X-ray, cryo-EM, NMR, neutron) are available. From the
-\nPdbEntries entries of the release, the build yields \nStructureEntries structure entries with
-\nLigandCopies ligand copies, \nStructureMolecules distinct ligand molecules, and
-\nStructureSequences distinct chain sequences.
+entries; codes on that list which can also be a genuine ligand --- imatinib (\texttt{STI}),
+benzamidine (\texttt{BEN}), glutathione (\texttt{GSH}) --- are marked for review and
+deliberately kept. Covalently bound ligands are kept and flagged, as is the RCSB ``ligand of
+interest'' annotation; neither influences linking. Experimental method and resolution are
+recorded but not filtered, so that all methods (X-ray, cryo-EM, NMR, neutron) are available.
+From the
+\nPdbEntries entries of the release, the build yields \nStructureEntries structure entries in
+\nStructurePdbEntries PDB entries, with \nLigandCopies ligand copies and
+\nStructureMolecules distinct ligand molecules.
 
 \subsection{Activity Entries}
 
@@ -337,8 +349,9 @@ count and each structure part is compared with a window of them. The search foun
 A molecule pair without a more specific link receives level 6 with its most similar part pair;
 similar molecules with the same scaffold stay at level 5. Every molecule link stores the
 coefficient of its compared parts (scaffold links included, whatever its value), so a stricter
-similarity is a filter: the explorer offers a slider from 0.5 to 1.0 in steps of 0.1, and the
-exports and SQL take any value. The floor of 0.5 is a link-time parameter and needs no rebuild.
+similarity is a filter: \ltv's web explorer offers a slider from 0.5 to 1.0 in steps of 0.1,
+and the file exports and SQL take any value. The floor of 0.5 is a link-time parameter and needs
+no rebuild.
 
 \begin{table}
 \caption{Molecule Link Levels and Their Counts (Distinct Molecule Pairs, All Sources)}
@@ -452,8 +465,9 @@ match. Links that are still tied share the first rank, and all of them are best 
 link also stores its rank within its own level, so that after a filter on the level or on the
 coefficient the best remaining link is found again: rank 1 at the most specific remaining
 level. Because the bands end at multiples of 0.1, a filter at such a value removes whole bands
-from the end of the order and leaves the ranks of the rest intact. The ranking is done per source because a PDBbind
-entry, whose target is the crystallized construct itself, would otherwise win every
+from the end of the order and leaves the ranks of the rest intact. The ranking is done per
+source because a PDBbind entry, whose target is the crystallized construct itself, would
+otherwise win every
 comparison by construction; ranked together, it displaced the ChEMBL best link of
 \pbDisplacedCopies copies, \pbDisplacedPerfect of them perfect matches.
 
@@ -502,6 +516,11 @@ worker processes). For iteration, every build can be restricted to a determinist
 sample of molecules, chosen by a hash of the InChIKey connectivity block, so that a molecule
 and its salts and stereoisomers are always in the sample together; named compounds can be
 added to the sample on both sides.
+
+The result is published in two forms: a web explorer that browses structure and activity
+entries, their links, and every annotation of a link, and file exports of the link tables as
+Parquet and gzipped TSV with a generated data dictionary. Because PDBbind does not allow
+redistribution, both leave every PDBbind row out; the variant with PDBbind stays local.
 
 \begin{table}
 \caption{Steps of a Full Run and Their Wall-Clock Time}
@@ -1218,9 +1237,11 @@ filtered, and several can be addressed without changing the design.
 \section{Data and Software Availability}
 
 The source code of \ltv, including all commands to reproduce the dataset and the scripts that
-produced the numbers in this article, is available at [REPOSITORY URL TO BE ADDED]. ChEMBL and
+produced the numbers in this article, is available at [REPOSITORY URL TO BE ADDED]. The dataset
+can be browsed at \url{https://linktothevast.de}. ChEMBL and
 BindingDB data are redistributable under their licences (CC BY-SA 3.0 and CC BY 4.0); the
-derived links for these sources will be deposited at [DEPOSITION TO BE ADDED]. PDBbind does
+derived links for these sources, as Parquet and gzipped TSV files with a data dictionary, will
+be deposited at [DEPOSITION TO BE ADDED]. PDBbind does
 not permit redistribution; links involving PDBbind can be regenerated with the code from a
 licensed copy of PDBbind.
 
