@@ -178,12 +178,14 @@ metric(c[3], "Linked act. entries", entry_distinct.a_entries)
 metric(c[4], "Entry-linked molecules", entry_distinct.a_mol)
 metric(c[5], "Entry-linked targets", entry_distinct.a_tgt)
 
+#: Link types most specific first (the level order of D2), not by count, in every chart.
+level_order = link_types(db)
 left, mid, right = st.columns(3, gap="large")
 with left:
     bar_chart(
         mol_links,
         "link_type",
-        sort=link_types(db),
+        sort=level_order,
         log=True,
         title="Molecule links by type (log scale)",
     )
@@ -199,6 +201,7 @@ with mid:
         "link_type",
         color="source",
         colors=source_colors(),
+        sort=level_order,
         title="Entry links by link type",
     )
     best = entry[entry.is_best_link].groupby(["link_type", "source"], as_index=False).n.sum()
@@ -207,6 +210,7 @@ with mid:
         "link_type",
         color="source",
         colors=source_colors(),
+        sort=level_order,
         title="Best entry links by link type",
     )
 with right:

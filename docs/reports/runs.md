@@ -385,3 +385,34 @@ entry links next to 77,082 at levels 1–5; `link molecules` 2 min, `link entrie
 - Explorer: "best links only" under a level or Tanimoto filter by one grouped pass over
   (copy, source, level), 135 ms on the sample against 2.9 s for a correlated subquery.
 
+
+## 2026-12-16: activity build without ChEMBL source 37 (D18)
+
+Branch `experimental`, migration 0023, local `linker` only (the server and the 2026-12-15 dumps
+still hold the build with source 37). New activity build (`build_info.chembl_excluded_sources =
+37:BINDINGDB`) on the 2026-12-12 structure build, then every link step. The first attempt
+(2026-12-15) stopped at 2 GB free disk while numbering the activities: the build keeps the old
+and the new activity tables until it commits and needs about 30 GB of free space.
+
+| full | with source 37 (2026-12-15) | without |
+| --- | ---: | ---: |
+| activity entries ChEMBL / BindingDB / PDBbind | 10,836,726 / 1,590,236 / 16,263 | 8,414,702 / 1,590,236 / 16,263 |
+| activity molecules (fingerprinted parts) | (2,059,826) | 2,300,933 (2,051,770) |
+| activity sequences compared | | 23,113 (BLAST searched again: `data/blast/b9d5e84eac02`) |
+| molecule links | 10,391,090 | 9,841,040 |
+| `identical` / `scaffold` / `similar` molecule links | 35,775 / 7,901,083 / 2,436,159 | 35,443 / 7,606,879 / 2,181,157 |
+| part pairs with Tanimoto ≥ 0.5 | 2,069,063 | 2,066,725 |
+| ligand copies with a molecule link | 572,861 | 572,861 |
+| entry links | 10,837,585 | 7,961,525 (5,076,103 `similar`) |
+| best links (ligand copies) | 577,417 (116,183) | 555,532 (116,177) |
+| best links ChEMBL / BindingDB / PDBbind | 441,322 / 64,657 / 71,438 | 419,437 / 64,657 / 71,438 |
+| `linker` database | 39 GB | 34 GB |
+
+- The ChEMBL side lost exactly the 2,422,024 activities that D18 predicted from the 2026-12-14
+  build; BindingDB and PDBbind are unchanged, and so are their best links.
+- `similar` entry links per Tanimoto band: 0.5: 2,992,963; 0.6: 1,448,464; 0.7: 502,779;
+  0.8: 109,000; 0.9: 18,378; 1.0: 4,519. 50,696 ligand copies have a ChEMBL or BindingDB link at
+  levels 1–4.
+- Times (10 workers): `build activity` 173 min, `link molecules` 69 min (Tanimoto search
+  57 min), `link sequences` 46 min (blastp 42 min), `link targets` 40 s, `link entries` 59 min
+  (binding sites 21 min, best links 30 min); 5 h 49 min in all.
